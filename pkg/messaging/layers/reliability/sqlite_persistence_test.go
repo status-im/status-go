@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	sdsStateMigration        = "1793010000_add_sds_channel_state.up.sql"
-	sdsHistoryOrderMigration = "1793010001_preserve_sds_history_insertion_order.up.sql"
+	sdsStateMigration          = "1793010000_add_sds_channel_state.up.sql"
+	sdsHistoryOrderMigration   = "1793010001_preserve_sds_history_insertion_order.up.sql"
+	sdsRetrievalHintsMigration = "1793650000_add_sds_retrieval_hints.up.sql"
 )
 
 func newSDSStateTestDB(t *testing.T) *sql.DB {
@@ -24,6 +25,7 @@ func newSDSStateTestDB(t *testing.T) *sql.DB {
 
 	applySDSMigration(t, db, sdsStateMigration)
 	applySDSMigration(t, db, sdsHistoryOrderMigration)
+	applySDSMigration(t, db, sdsRetrievalHintsMigration)
 	return db
 }
 
@@ -89,4 +91,48 @@ func TestSQLiteSDSHistoryOrderMigrationPreservesExistingEntries(t *testing.T) {
 	data, err := NewSQLitePersistence(db).LoadChannel("channel")
 	require.NoError(t, err)
 	require.Equal(t, [][]byte{{5}, {1}}, data.MessageHistory)
+}
+
+func TestSQLiteSDSRetrievalHintsFollowHistoryLifecycle(t *testing.T) {
+	db := newSDSStateTestDB(t)
+	hints := NewSQLiteRetrievalHintPersistence(db)
+	history := NewSQLitePersistence(db)
+
+	require.NoError(t, history.UpdateHistory("channel-a", sds.HistoryUpdate{
+		Append: []sds.HistoryMessage{{MessageID: "message-a", Data: []byte("a")}},
+	}))
+	require.NoError(t, history.UpdateHistory("channel-b", sds.HistoryUpdate{
+		Append: []sds.HistoryMessage{{MessageID: "message-a", Data: []byte("a")}},
+	}))
+	require.NoError(t, hints.SaveSDSRetrievalHints("channel-a", "message-a", [][]byte{
+		[]byte("hash-a"),
+		[]byte("hash-shared"),
+	}))
+	require.NoError(t, hints.SaveSDSRetrievalHints("channel-b", "message-a", [][]byte{
+		[]byte("hash-b"),
+		[]byte("hash-shared"),
+	}))
+
+	restartedStore := NewSQLiteRetrievalHintPersistence(db)
+	got, err := restartedStore.LoadSDSRetrievalHints("channel-a", "message-a")
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{[]byte("hash-a"), []byte("hash-shared")}, got)
+	got, err = restartedStore.LoadSDSRetrievalHints("channel-b", "message-a")
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{[]byte("hash-b"), []byte("hash-shared")}, got)
+
+	require.NoError(t, history.UpdateHistory("channel-a", sds.HistoryUpdate{
+		Evict: []string{"message-a"},
+	}))
+	got, err = restartedStore.LoadSDSRetrievalHints("channel-a", "message-a")
+	require.NoError(t, err)
+	require.Empty(t, got)
+	got, err = restartedStore.LoadSDSRetrievalHints("channel-b", "message-a")
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{[]byte("hash-b"), []byte("hash-shared")}, got)
+
+	require.NoError(t, history.DropChannel("channel-b"))
+	got, err = restartedStore.LoadSDSRetrievalHints("channel-b", "message-a")
+	require.NoError(t, err)
+	require.Empty(t, got)
 }
