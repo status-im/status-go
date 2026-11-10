@@ -19,6 +19,7 @@ func TestMigrateSDSStateFromDevelop(t *testing.T) {
 	require.NoError(t, messaging.SQLiteMigrate(db, 0))
 	// Develop has no SDS reliability migrations or persisted state.
 	_, err = db.Exec(`
+		DROP TABLE sds_received_messages;
 		DROP TABLE sds_pending_retrieval_hints;
 		DROP TABLE sds_retrieval_hints;
 		DROP TABLE sds_channel_history;
