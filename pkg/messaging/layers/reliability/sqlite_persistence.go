@@ -6,10 +6,13 @@ import (
 	"time"
 
 	"github.com/waku-org/sds-go-bindings/sds"
+
+	"github.com/status-im/status-go/pkg/messaging/types"
 )
 
 type SQLitePersistence struct {
-	db *sql.DB
+	db  *sql.DB
+	now func() time.Time
 }
 
 const pendingSDSHintRetention = 30 * 24 * time.Hour
@@ -18,7 +21,7 @@ var _ sds.PersistenceCallbacks = (*SQLitePersistence)(nil)
 var _ SDSRetrievalHintPersistence = (*SQLitePersistence)(nil)
 
 func NewSQLitePersistence(db *sql.DB) *SQLitePersistence {
-	return &SQLitePersistence{db: db}
+	return &SQLitePersistence{db: db, now: time.Now}
 }
 
 // NewSQLiteRetrievalHintPersistence opens the hint store independently of an SDS manager.
@@ -180,6 +183,44 @@ func (p *SQLitePersistence) DropChannel(channelID string) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit SDS channel drop: %w", err)
+	}
+	return nil
+}
+
+func (p *SQLitePersistence) SaveSDSMessageReceived(channelID, messageID string) error {
+	if channelID == "" || messageID == "" {
+		return fmt.Errorf("save received SDS message: empty channel or message ID")
+	}
+	_, err := p.db.Exec(
+		`INSERT OR IGNORE INTO sds_received_messages (channel_id, message_id, received_at) VALUES (?, ?, ?)`,
+		channelID, messageID, p.now().Unix(),
+	)
+	if err != nil {
+		return fmt.Errorf("save received SDS message: %w", err)
+	}
+	return nil
+}
+
+func (p *SQLitePersistence) IsSDSMessageReceived(channelID, messageID string) (bool, error) {
+	var received bool
+	err := p.db.QueryRow(
+		`SELECT EXISTS(SELECT 1 FROM sds_received_messages
+		 WHERE channel_id = ? AND message_id = ? AND received_at > ?)`,
+		channelID, messageID, p.now().Add(-types.StoreMessageRetention).Unix(),
+	).Scan(&received)
+	if err != nil {
+		return false, fmt.Errorf("check received SDS message: %w", err)
+	}
+	return received, nil
+}
+
+func (p *SQLitePersistence) DeleteExpiredSDSReceivedMessages() error {
+	_, err := p.db.Exec(
+		`DELETE FROM sds_received_messages WHERE received_at <= ?`,
+		p.now().Add(-types.StoreMessageRetention).Unix(),
+	)
+	if err != nil {
+		return fmt.Errorf("delete expired received SDS messages: %w", err)
 	}
 	return nil
 }
