@@ -115,6 +115,8 @@ type StatusBackend struct {
 	secretCache profileSecretCache
 
 	reEncryptionMu sync.Mutex
+	// creationMu serializes profile creation, so its first-profile check sees every earlier creation finished.
+	creationMu sync.Mutex
 
 	shutdownTasks []func() error
 }
@@ -317,6 +319,9 @@ func (b *StatusBackend) OpenAccounts() error {
 // the node and releases the file; the next OpenAccounts then reads the directory that
 // UpdateRootDataDir set. Existing callers are unaffected: they never close it.
 func (b *StatusBackend) CloseAccounts() error {
+	// Waits for an in-flight profile creation, which uses the database throughout.
+	b.creationMu.Lock()
+	defer b.creationMu.Unlock()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -1264,6 +1269,22 @@ func (b *StatusBackend) changeDatabasePasswordSerialized(keyUID, password, newPa
 	b.reEncryptionMu.Lock()
 	defer b.reEncryptionMu.Unlock()
 
+	marked, err := b.isZeroOnboarded(keyUID)
+	if err != nil {
+		return nil, err
+	}
+	// A new DEK would lock out the client's stored one if clearing the mark then failed.
+	if marked && (rekey || !envelope.Exists(b.rootDataDir, keyUID)) {
+		return nil, ErrZeroOnboardedRekeyNotAllowed
+	}
+	restart, err = b.changeDatabasePasswordLocked(keyUID, password, newPassword, rekey)
+	if err != nil || !marked {
+		return restart, err
+	}
+	return restart, b.clearZeroOnboarded(keyUID)
+}
+
+func (b *StatusBackend) changeDatabasePasswordLocked(keyUID, password, newPassword string, rekey bool) (restart func(), err error) {
 	if envelope.Exists(b.rootDataDir, keyUID) {
 		if !rekey {
 			// Fast path: nothing that is open (databases, keystore, node) changes.
@@ -2125,8 +2146,15 @@ func (b *StatusBackend) StartNodeWithChatKeyOrMnemonic(
 	keycardData *requests.KeycardData, // nil for regular account, not nil for account with already set keycard
 	restoreAccount bool,
 ) (*multiaccounts.Account, error) {
+	b.creationMu.Lock()
+	defer b.creationMu.Unlock()
+
 	// very important to update root data dir here
 	b.UpdateRootDataDir(request.RootDataDir)
+
+	if err := b.validateZeroOnboardedCreation(request, keycardData, restoreAccount); err != nil {
+		return nil, err
+	}
 
 	var (
 		isKeycard               = request.KeycardInstanceUID != ""
@@ -2236,6 +2264,7 @@ func (b *StatusBackend) StartNodeWithChatKeyOrMnemonic(
 	if err != nil {
 		return nil, err
 	}
+	multiAccount.ZeroOnboarded = request.ZeroOnboarded
 
 	if multiAccount.Name == "" {
 		multiAccount.Name = settings.Name
@@ -2311,14 +2340,27 @@ func (b *StatusBackend) StartNodeWithAccountAndInitialConfig(
 	nodecfg *params.NodeConfig,
 	keypair *accsmanagementtypes.Keypair,
 	chatKey *ecdsa.PrivateKey,
-) error {
-	err := b.ensureDBsOpened(*multiAccount, password)
+) (err error) {
+	err = b.ensureDBsOpened(*multiAccount, password)
 	if err != nil {
 		return err
 	}
 
-	err = b.SaveAccount(*multiAccount)
-	if err != nil {
+	if multiAccount.ZeroOnboarded {
+		if err = b.saveZeroOnboardedAccount(*multiAccount); err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil {
+				err = b.discardZeroOnboardedProfile(multiAccount.KeyUID, err)
+			}
+		}()
+		if zeroOnboardedCreationFailHook != nil {
+			if err = zeroOnboardedCreationFailHook(); err != nil {
+				return err
+			}
+		}
+	} else if err = b.SaveAccount(*multiAccount); err != nil {
 		return err
 	}
 
@@ -2829,12 +2871,16 @@ func (b *StatusBackend) SelectAccount(loginParams LoginParams, privateKey *ecdsa
 	return nil
 }
 
+// GetActiveAccount returns a copy, so callers can read it while the session account changes.
 func (b *StatusBackend) GetActiveAccount() (*multiaccounts.Account, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.account == nil {
 		return nil, errors.New("master key account is nil in the StatusBackend")
 	}
 
-	return b.account, nil
+	acc := *b.account
+	return &acc, nil
 }
 
 func (b *StatusBackend) LocalPairingStarted() error {
@@ -2860,9 +2906,10 @@ func (b *StatusBackend) initProtocol() error {
 		return err
 	}
 	identity := chatAccount.PrivateKey()
-	acc, err := b.GetActiveAccount()
-	if err != nil {
-		return err
+	// Called under b.mu. The messenger keeps the session account itself and updates its name and color in place.
+	acc := b.account
+	if acc == nil {
+		return errors.New("master key account is nil in the StatusBackend")
 	}
 	params := ext.InitProtocolParams{
 		Identity:               identity,
