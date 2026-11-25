@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/status-im/status-go/internal/db/dbsetup"
 	"github.com/status-im/status-go/internal/db/multiaccounts/common"
@@ -32,6 +33,9 @@ type Account struct {
 
 	// HasAcceptedTerms will be set to true when the first account is created.
 	HasAcceptedTerms bool `json:"hasAcceptedTerms"`
+
+	// ZeroOnboarded marks a profile created silently with a generated password; only ClearZeroOnboarded clears it.
+	ZeroOnboarded bool `json:"zeroOnboarded,omitempty"`
 }
 
 // KeycardPairingSecureChannelV2 is stored as KeycardPairing for keycards that have no pairing
@@ -145,7 +149,7 @@ func (db *Database) GetAccountKDFIterationsNumber(keyUID string) (kdfIterationsN
 }
 
 func (db *Database) GetAccounts() (rst []Account, err error) {
-	rows, err := db.db.Query("SELECT  a.name, a.loginTimestamp, a.identicon, a.colorHash, a.colorId, a.customizationColor, a.customizationColorClock, a.keycardPairing, a.keyUid, a.kdfIterations, a.hasAcceptedTerms, ii.name, ii.image_payload, ii.width, ii.height, ii.file_size, ii.resize_target, ii.clock FROM accounts AS a LEFT JOIN identity_images AS ii ON ii.key_uid = a.keyUid ORDER BY loginTimestamp DESC")
+	rows, err := db.db.Query("SELECT  a.name, a.loginTimestamp, a.identicon, a.colorHash, a.colorId, a.customizationColor, a.customizationColorClock, a.keycardPairing, a.keyUid, a.kdfIterations, a.hasAcceptedTerms, a.zeroOnboarded, ii.name, ii.image_payload, ii.width, ii.height, ii.file_size, ii.resize_target, ii.clock FROM accounts AS a LEFT JOIN identity_images AS ii ON ii.key_uid = a.keyUid ORDER BY loginTimestamp DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +184,7 @@ func (db *Database) GetAccounts() (rst []Account, err error) {
 			&acc.KeyUID,
 			&acc.KDFIterations,
 			&acc.HasAcceptedTerms,
+			&acc.ZeroOnboarded,
 			&iiName,
 			&ii.Payload,
 			&iiWidth,
@@ -244,7 +249,7 @@ func (db *Database) GetAccountsCount() (int, error) {
 }
 
 func (db *Database) GetAccount(keyUID string) (*Account, error) {
-	rows, err := db.db.Query("SELECT  a.name, a.loginTimestamp, a.identicon, a.colorHash, a.colorId, a.customizationColor, a.customizationColorClock, a.keycardPairing, a.keyUid, a.kdfIterations, a.hasAcceptedTerms, ii.key_uid, ii.name, ii.image_payload, ii.width, ii.height, ii.file_size, ii.resize_target, ii.clock FROM accounts AS a LEFT JOIN identity_images AS ii ON ii.key_uid = a.keyUid WHERE a.keyUid = ? ORDER BY loginTimestamp DESC", keyUID)
+	rows, err := db.db.Query("SELECT  a.name, a.loginTimestamp, a.identicon, a.colorHash, a.colorId, a.customizationColor, a.customizationColorClock, a.keycardPairing, a.keyUid, a.kdfIterations, a.hasAcceptedTerms, a.zeroOnboarded, ii.key_uid, ii.name, ii.image_payload, ii.width, ii.height, ii.file_size, ii.resize_target, ii.clock FROM accounts AS a LEFT JOIN identity_images AS ii ON ii.key_uid = a.keyUid WHERE a.keyUid = ? ORDER BY loginTimestamp DESC", keyUID)
 	if err != nil {
 		return nil, err
 	}
@@ -281,6 +286,7 @@ func (db *Database) GetAccount(keyUID string) (*Account, error) {
 			&acc.KeyUID,
 			&acc.KDFIterations,
 			&acc.HasAcceptedTerms,
+			&acc.ZeroOnboarded,
 			&iiKeyUID,
 			&iiName,
 			&ii.Payload,
@@ -321,7 +327,18 @@ func (db *Database) GetAccount(keyUID string) (*Account, error) {
 	return acc, nil
 }
 
+var ErrOtherAccountsExist = errors.New("other accounts exist")
+
 func (db *Database) SaveAccount(account Account) error {
+	return db.saveAccount(account, false)
+}
+
+// SaveFirstAccount saves the account only if no account with another key UID exists, in one statement.
+func (db *Database) SaveFirstAccount(account Account) error {
+	return db.saveAccount(account, true)
+}
+
+func (db *Database) saveAccount(account Account, onlyIfFirst bool) error {
 	colorHash, err := json.Marshal(account.ColorHash)
 	if err != nil {
 		return err
@@ -331,9 +348,18 @@ func (db *Database) SaveAccount(account Account) error {
 		account.KDFIterations = dbsetup.ReducedKDFIterationsNumber
 	}
 
-	_, err = db.db.Exec("INSERT OR REPLACE INTO accounts (name, identicon, colorHash, colorId, customizationColor, customizationColorClock, keycardPairing, keyUid, kdfIterations, loginTimestamp, hasAcceptedTerms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", account.Name, account.Identicon, colorHash, account.ColorID, account.CustomizationColor, account.CustomizationColorClock, account.KeycardPairing, account.KeyUID, account.KDFIterations, account.Timestamp, account.HasAcceptedTerms)
+	result, err := db.db.Exec("INSERT OR REPLACE INTO accounts (name, identicon, colorHash, colorId, customizationColor, customizationColorClock, keycardPairing, keyUid, kdfIterations, loginTimestamp, hasAcceptedTerms, zeroOnboarded) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT zeroOnboarded FROM accounts WHERE keyUid = ?), ?) WHERE NOT ? OR NOT EXISTS (SELECT 1 FROM accounts WHERE keyUid != ?)", account.Name, account.Identicon, colorHash, account.ColorID, account.CustomizationColor, account.CustomizationColorClock, account.KeycardPairing, account.KeyUID, account.KDFIterations, account.Timestamp, account.HasAcceptedTerms, account.KeyUID, account.ZeroOnboarded, onlyIfFirst, account.KeyUID)
 	if err != nil {
 		return err
+	}
+	if onlyIfFirst {
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if inserted == 0 {
+			return ErrOtherAccountsExist
+		}
 	}
 
 	if account.Images == nil {
@@ -364,6 +390,11 @@ func (db *Database) UpdateAccount(account Account) error {
 	}
 
 	_, err = db.db.Exec("UPDATE accounts SET name = ?, identicon = ?, colorHash = ?, colorId = ?, customizationColor = ?, customizationColorClock = ?, keycardPairing = ?, kdfIterations = ?, hasAcceptedTerms = ? WHERE keyUid = ?", account.Name, account.Identicon, colorHash, account.ColorID, account.CustomizationColor, account.CustomizationColorClock, account.KeycardPairing, account.KDFIterations, account.HasAcceptedTerms, account.KeyUID)
+	return err
+}
+
+func (db *Database) ClearZeroOnboarded(keyUID string) error {
+	_, err := db.db.Exec("UPDATE accounts SET zeroOnboarded = FALSE WHERE keyUid = ?", keyUID)
 	return err
 }
 
