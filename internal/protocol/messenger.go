@@ -3549,7 +3549,11 @@ func (m *Messenger) processStatusMessage(
 		logger.Warn("discarding malformed SDS application message", zap.Error(msg.ApplicationDecodeError))
 		return nil
 	}
-	deduplicateSDS := msg.SDSWrapped && shouldDeduplicateSDSMessage(msg.ApplicationLayer)
+	// Chat messages already have a durable duplicate check in messageExists.
+	// Community topics can also carry oversized messages that bypass SDS.
+	deduplicateSDS := (msg.SDSWrapped && shouldDeduplicateSDSMessage(msg.ApplicationLayer)) ||
+		(!msg.SDSWrapped && types.IsCommunityChatTopic(filter.ChatID()) &&
+			m.shouldSkipDuplicate(msg.ApplicationLayer.Type))
 	if deduplicateSDS {
 		if messageState.processedSDSMessages[messageID] {
 			return nil
