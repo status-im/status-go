@@ -689,6 +689,7 @@ type DecryptMessageResponse struct {
 	Installations      []*multidevice.Installation
 	SharedSecrets      []*sharedsecret.Secret
 	HashRatchetInfo    []*HashRatchetInfo
+	HashRatchetGroupID []byte
 }
 
 func (p *Protocol) HandleHashRatchetKeysPayload(ctx context.Context, groupID []byte, encodedKeys []byte, myIdentityKey *ecdsa.PrivateKey, theirIdentityKey *ecdsa.PublicKey) ([]*HashRatchetInfo, error) {
@@ -877,6 +878,9 @@ func (p *Protocol) HandleMessage(
 		}
 		if dmProtocol != nil {
 			hrHeader := dmProtocol.HRHeader
+			if hrHeader != nil && hrHeader.SeqNo != 0 && dmProtocol.DRHeader == nil && dmProtocol.DHHeader == nil {
+				response.HashRatchetGroupID = hrHeader.GroupId
+			}
 			if hrHeader != nil && hrHeader.SeqNo == 0 {
 				var hashRatchetKeys []*HashRatchetInfo
 				if hrHeader.Keys != nil {
