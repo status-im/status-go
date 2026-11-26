@@ -32,6 +32,7 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 	overrides := bindings.Overrides{
 		"reliability":      false,
 		"backfill-enabled": false,
+		"quic-support":     false,
 	}
 	if params.NodeKey != nil {
 		overrides["nodekey"] = hex.EncodeToString(crypto.FromECDSA(params.NodeKey))
