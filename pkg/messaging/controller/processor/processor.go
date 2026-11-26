@@ -374,6 +374,7 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 	case nil:
 		m.EncryptionLayer.Payload = response.DecryptedMessage
 		m.EncryptionLayer.SenderInstallation = response.SenderInstallation
+		m.EncryptionLayer.HashRatchetGroupID = response.HashRatchetGroupID
 		m.EncryptionLayer.Installations = adapters.FromEncryptionInstallations(response.Installations)
 		m.EncryptionLayer.HashRatchetInfo = adapters.FromEncryptionHashRatchets(response.HashRatchetInfo)
 
@@ -400,13 +401,13 @@ func (r *Processor) processSDSLayer(msg *messagingtypes.Message) error {
 	return r.processSDSLayerWithReliability(msg, r.stack.Reliability)
 }
 
-func (r *Processor) processSDSLayerWithReliability(msg *messagingtypes.Message, reliability sdsLayerReliability) error {
+func (r *Processor) processSDSLayerWithReliability(msg *messagingtypes.Message, sdsLayer sdsLayerReliability) error {
 	if len(msg.EncryptionLayer.Payload) <= 0 {
 		return nil
 	}
 
-	unwrappedPayload, sdsMessageID, channelID, isSDS, err := reliability.UnwrapPayloadFromSDSWithContext(
-		msg.EncryptionLayer.Payload, crypto.FromECDSAPub(msg.SigPubKey()),
+	unwrappedPayload, sdsMessageID, channelID, isSDS, err := sdsLayer.UnwrapPayloadFromSDSWithContext(
+		msg.EncryptionLayer.Payload, reliability.BuildSDSAuthorizationContext(msg.SigPubKey(), msg.EncryptionLayer.HashRatchetGroupID),
 	)
 	if err != nil {
 		return err
@@ -418,7 +419,7 @@ func (r *Processor) processSDSLayerWithReliability(msg *messagingtypes.Message, 
 		if msg.SegmentationLayer.Segmented {
 			envelopeHashes = msg.SegmentationLayer.Hashes
 		}
-		if err := reliability.RecordSDSMessageReceived(channelID, sdsMessageID, envelopeHashes); err != nil {
+		if err := sdsLayer.RecordSDSMessageReceived(channelID, sdsMessageID, envelopeHashes); err != nil {
 			r.logger.Error("failed to persist received SDS message and retrieval hints",
 				zap.String("channelID", channelID),
 				zap.String("messageID", types.EncodeHex(sdsMessageID)),

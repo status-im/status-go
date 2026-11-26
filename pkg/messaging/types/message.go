@@ -35,6 +35,7 @@ type EncryptionLayer struct {
 	SenderInstallation string `json:"-"`
 	Installations      []*Installation
 	HashRatchetInfo    []*HashRatchetInfo
+	HashRatchetGroupID []byte `json:"-"`
 }
 
 // Message encapsulates layers of the protocol
