@@ -4,7 +4,9 @@
 package envelope
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -52,6 +54,8 @@ type wrappedKeyFile struct {
 	KeyUID          string          `json:"keyUid"`
 	DBKdfIterations int             `json:"dbKdfIterations"`
 	Crypto          geth.CryptoJSON `json:"crypto"`
+	// ZeroOnboardedTag is set only by WriteZeroOnboarded; every other write drops it.
+	ZeroOnboardedTag string `json:"zeroOnboardedTag,omitempty"`
 }
 
 // Path returns the wrapped-DEK file path for the given profile.
@@ -87,15 +91,41 @@ func Generate() (string, error) {
 
 // Write wraps dekHex with kek and atomically writes the wrapped-DEK file, replacing any existing one.
 func Write(rootDataDir, keyUID, dekHex, kek string, dbKdfIterations int) error {
-	return writeToPath(Path(rootDataDir, keyUID), keyUID, dekHex, kek, dbKdfIterations)
+	return writeToPath(Path(rootDataDir, keyUID), keyUID, dekHex, kek, dbKdfIterations, false)
+}
+
+// WriteZeroOnboarded is Write for a zero-onboarded profile: the file also carries a tag derived from the DEK, so
+// the zero-onboarded state ends in the same atomic write as any later password change.
+func WriteZeroOnboarded(rootDataDir, keyUID, dekHex, kek string, dbKdfIterations int) error {
+	return writeToPath(Path(rootDataDir, keyUID), keyUID, dekHex, kek, dbKdfIterations, true)
 }
 
 // WritePending writes the pending (rekey-in-progress) envelope.
 func WritePending(rootDataDir, keyUID, dekHex, kek string, dbKdfIterations int) error {
-	return writeToPath(PendingPath(rootDataDir, keyUID), keyUID, dekHex, kek, dbKdfIterations)
+	return writeToPath(PendingPath(rootDataDir, keyUID), keyUID, dekHex, kek, dbKdfIterations, false)
 }
 
-func writeToPath(path, keyUID, dekHex, kek string, dbKdfIterations int) error {
+// HasZeroOnboardedTag reports whether the profile's envelope carries the zero-onboarded tag for dekHex.
+func HasZeroOnboardedTag(rootDataDir, keyUID, dekHex string) (bool, error) {
+	dek, err := hex.DecodeString(dekHex)
+	if err != nil || len(dek) != DekLength {
+		return false, fmt.Errorf("envelope: DEK must be %d hex-encoded bytes", DekLength)
+	}
+	file, err := readFile(Path(rootDataDir, keyUID))
+	if err != nil {
+		return false, err
+	}
+	return hmac.Equal([]byte(file.ZeroOnboardedTag), []byte(zeroOnboardedTag(keyUID, dek))), nil
+}
+
+// zeroOnboardedTag can't be forged without the DEK, unlike a flag in the unencrypted accounts database.
+func zeroOnboardedTag(keyUID string, dek []byte) string {
+	mac := hmac.New(sha256.New, dek)
+	mac.Write([]byte("status-zero-onboarded:" + keyUID))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func writeToPath(path, keyUID, dekHex, kek string, dbKdfIterations int, zeroOnboarded bool) error {
 	dek, err := hex.DecodeString(dekHex)
 	if err != nil || len(dek) != DekLength {
 		return fmt.Errorf("envelope: DEK must be %d hex-encoded bytes", DekLength)
@@ -107,12 +137,16 @@ func writeToPath(path, keyUID, dekHex, kek string, dbKdfIterations int) error {
 		return err
 	}
 
-	content, err := json.Marshal(wrappedKeyFile{
+	file := wrappedKeyFile{
 		Version:         fileVersion,
 		KeyUID:          keyUID,
 		DBKdfIterations: dbKdfIterations,
 		Crypto:          cryptoJSON,
-	})
+	}
+	if zeroOnboarded {
+		file.ZeroOnboardedTag = zeroOnboardedTag(keyUID, dek)
+	}
+	content, err := json.Marshal(file)
 	if err != nil {
 		return err
 	}
@@ -130,18 +164,26 @@ func UnwrapPending(rootDataDir, keyUID, kek string) (dekHex string, dbKdfIterati
 	return unwrapFromPath(PendingPath(rootDataDir, keyUID), kek)
 }
 
-func unwrapFromPath(path, kek string) (dekHex string, dbKdfIterations int, err error) {
+func readFile(path string) (*wrappedKeyFile, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return "", 0, err
+		return nil, err
 	}
 
 	var file wrappedKeyFile
 	if err := json.Unmarshal(content, &file); err != nil {
-		return "", 0, fmt.Errorf("envelope: malformed wrapped-DEK file: %w", err)
+		return nil, fmt.Errorf("envelope: malformed wrapped-DEK file: %w", err)
 	}
 	if file.Version != fileVersion {
-		return "", 0, fmt.Errorf("envelope: unsupported wrapped-DEK file version %d", file.Version)
+		return nil, fmt.Errorf("envelope: unsupported wrapped-DEK file version %d", file.Version)
+	}
+	return &file, nil
+}
+
+func unwrapFromPath(path, kek string) (dekHex string, dbKdfIterations int, err error) {
+	file, err := readFile(path)
+	if err != nil {
+		return "", 0, err
 	}
 
 	noteKDFDerivation()
@@ -160,19 +202,10 @@ func unwrapFromPath(path, kek string) (dekHex string, dbKdfIterations int, err e
 // ReadDBKdfIterations returns the profile's database kdf_iter without needing the KEK
 // (the value is plaintext metadata in the wrapped-DEK file).
 func ReadDBKdfIterations(rootDataDir, keyUID string) (int, error) {
-	content, err := os.ReadFile(Path(rootDataDir, keyUID))
+	file, err := readFile(Path(rootDataDir, keyUID))
 	if err != nil {
 		return 0, err
 	}
-
-	var file wrappedKeyFile
-	if err := json.Unmarshal(content, &file); err != nil {
-		return 0, fmt.Errorf("envelope: malformed wrapped-DEK file: %w", err)
-	}
-	if file.Version != fileVersion {
-		return 0, fmt.Errorf("envelope: unsupported wrapped-DEK file version %d", file.Version)
-	}
-
 	return file.DBKdfIterations, nil
 }
 

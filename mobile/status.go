@@ -1347,6 +1347,37 @@ func setZeroOnboardedProfilePassword(requestJSON string) string {
 	return makeJSONResponse(err)
 }
 
+// ExportZeroOnboardedSessionDEK returns the logged-in zero-onboarded profile's DEK; refused for every other profile.
+func ExportZeroOnboardedSessionDEK(requestJSON string) string {
+	return callWithResponse(exportZeroOnboardedSessionDEK, requestJSON)
+}
+
+func exportZeroOnboardedSessionDEK(requestJSON string) string {
+	var request requests.ExportZeroOnboardedSessionDEK
+	err := json.Unmarshal([]byte(requestJSON), &request)
+	if err != nil {
+		return makeJSONResponse(err)
+	}
+
+	if err := request.Validate(); err != nil {
+		return makeJSONResponse(err)
+	}
+
+	dek, err := statusBackend.ExportZeroOnboardedSessionDEK(request.KeyUID)
+	if err != nil {
+		return makeJSONResponse(err)
+	}
+
+	respJSON, err := json.Marshal(struct {
+		DEK string `json:"dek"`
+	}{DEK: dek})
+	if err != nil {
+		return makeJSONResponse(err)
+	}
+
+	return string(respJSON)
+}
+
 // Deprecated: Use ConvertToKeycardAccountV2 instead.
 func ConvertToKeycardAccount(accountData, settingsJSON, keycardUID, password, newPassword string) string {
 	return convertToKeycardAccount(accountData, settingsJSON, keycardUID, password, newPassword)

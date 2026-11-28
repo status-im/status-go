@@ -59,21 +59,9 @@ func (b *StatusBackend) SetZeroOnboardedProfilePassword(keyUID, newPassword stri
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	// Security-critical: without both checks this would replace any profile's password without the old one.
-	if b.account == nil || b.account.KeyUID != keyUID || b.multiaccountsDB == nil {
-		return ErrZeroOnboardedProfileNotActive
-	}
-	acc, err := b.multiaccountsDB.GetAccount(keyUID)
+	dek, err := b.requireActiveZeroOnboarded(keyUID)
 	if err != nil {
 		return err
-	}
-	if acc == nil || !acc.ZeroOnboarded {
-		return ErrNotZeroOnboardedProfile
-	}
-
-	dek, ok := b.sessionSecret(keyUID)
-	if !ok {
-		return ErrZeroOnboardedNoSessionSecret
 	}
 	if envelope.PendingExists(b.rootDataDir, keyUID) {
 		return ErrZeroOnboardedRekeyPending
@@ -139,6 +127,71 @@ func (b *StatusBackend) isZeroOnboarded(keyUID string) (bool, error) {
 		return false, err
 	}
 	return acc.ZeroOnboarded, nil
+}
+
+// ExportZeroOnboardedSessionDEK returns the logged-in zero-onboarded profile's DEK; refused for every other profile.
+func (b *StatusBackend) ExportZeroOnboardedSessionDEK(keyUID string) (string, error) {
+	b.reEncryptionMu.Lock()
+	defer b.reEncryptionMu.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	dek, err := b.requireActiveZeroOnboarded(keyUID)
+	if err != nil {
+		return "", err
+	}
+	if envelope.PendingExists(b.rootDataDir, keyUID) {
+		return "", ErrZeroOnboardedRekeyPending
+	}
+	return dek, nil
+}
+
+// requireActiveZeroOnboarded is security-critical (its callers skip the password); hold reEncryptionMu and b.mu while
+// relying on it, so logout and CloseAccounts can't run in between. It returns the session DEK. The stored mark counts only together with the envelope tag made from that DEK: the
+// accounts database is unencrypted, and a password change drops the tag in the same write that commits the password.
+func (b *StatusBackend) requireActiveZeroOnboarded(keyUID string) (string, error) {
+	if b.account == nil || b.account.KeyUID != keyUID || b.multiaccountsDB == nil {
+		return "", ErrZeroOnboardedProfileNotActive
+	}
+	acc, err := b.multiaccountsDB.GetAccount(keyUID)
+	if err != nil {
+		return "", err
+	}
+	if acc == nil || !acc.ZeroOnboarded || acc.KeycardPairing != "" {
+		return "", ErrNotZeroOnboardedProfile
+	}
+	dek, ok := b.sessionSecret(keyUID)
+	if !ok {
+		return "", ErrZeroOnboardedNoSessionSecret
+	}
+	tagged, err := envelope.HasZeroOnboardedTag(b.rootDataDir, keyUID, dek)
+	if err != nil {
+		return "", err
+	}
+	if !tagged {
+		return "", ErrNotZeroOnboardedProfile
+	}
+	return dek, nil
+}
+
+// dropUnbackedZeroOnboardedMark clears a mark the envelope no longer backs, e.g. left by a password change that
+// couldn't clear it, so the profile shows as a regular one from this login on.
+func (b *StatusBackend) dropUnbackedZeroOnboardedMark(acc *multiaccounts.Account) {
+	if !acc.ZeroOnboarded {
+		return
+	}
+	dek, ok := b.sessionSecret(acc.KeyUID)
+	if !ok {
+		return
+	}
+	if tagged, err := envelope.HasZeroOnboardedTag(b.rootDataDir, acc.KeyUID, dek); err != nil || tagged {
+		return
+	}
+	if err := b.multiaccountsDB.ClearZeroOnboarded(acc.KeyUID); err != nil {
+		b.logger.Error("failed to clear the zero-onboarded mark", zap.Error(err))
+		return
+	}
+	acc.ZeroOnboarded = false
 }
 
 func (b *StatusBackend) clearZeroOnboarded(keyUID string) error {
