@@ -926,6 +926,7 @@ func (b *StatusBackend) loginAccount(request *requests.Login) error {
 	if err != nil {
 		return errors.Wrap(err, "failed to update account color hash and color id")
 	}
+	b.dropUnbackedZeroOnboardedMark(multiAccount)
 	b.account = multiAccount
 
 	chatAddr, err := accountsDB.GetChatAddress()
@@ -1067,6 +1068,7 @@ func (b *StatusBackend) startNodeWithAccount(acc multiaccounts.Account, password
 		acc = *multiAccount
 	}
 
+	b.dropUnbackedZeroOnboardedMark(&acc)
 	b.account = &acc
 
 	err = b.StartNode(b.config)
@@ -1279,6 +1281,9 @@ func (b *StatusBackend) changeDatabasePasswordSerialized(keyUID, password, newPa
 	}
 	restart, err = b.changeDatabasePasswordLocked(keyUID, password, newPassword, rekey)
 	if err != nil || !marked {
+		return restart, err
+	}
+	if err := reEncryptionCrash("change-password:before-mark-clear"); err != nil {
 		return restart, err
 	}
 	return restart, b.clearZeroOnboarded(keyUID)
@@ -2286,7 +2291,11 @@ func (b *StatusBackend) StartNodeWithChatKeyOrMnemonic(
 		if err != nil {
 			return nil, err
 		}
-		if err := envelope.Write(b.rootDataDir, keyUID, dek, request.Password, sqlite.ReducedKDFIterationsNumber); err != nil {
+		writeEnvelope := envelope.Write
+		if request.ZeroOnboarded {
+			writeEnvelope = envelope.WriteZeroOnboarded
+		}
+		if err := writeEnvelope(b.rootDataDir, keyUID, dek, request.Password, sqlite.ReducedKDFIterationsNumber); err != nil {
 			return nil, err
 		}
 		// The DEK is known right here - prime the session cache so the login below resolves it

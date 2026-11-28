@@ -237,3 +237,29 @@ func TestUnwrapForeignScryptParams(t *testing.T) {
 	require.EqualValues(t, scryptN, rewritten.Crypto.KDFParams["n"])
 	require.EqualValues(t, scryptP, rewritten.Crypto.KDFParams["p"])
 }
+
+func TestZeroOnboardedTag(t *testing.T) {
+	dir := t.TempDir()
+	dek, err := Generate()
+	require.NoError(t, err)
+	otherDEK, err := Generate()
+	require.NoError(t, err)
+
+	require.NoError(t, WriteZeroOnboarded(dir, testKeyUID, dek, testKEK, 3200))
+	tagged, err := HasZeroOnboardedTag(dir, testKeyUID, dek)
+	require.NoError(t, err)
+	require.True(t, tagged)
+	tagged, err = HasZeroOnboardedTag(dir, testKeyUID, otherDEK)
+	require.NoError(t, err)
+	require.False(t, tagged)
+
+	unwrapped, _, err := Unwrap(dir, testKeyUID, testKEK)
+	require.NoError(t, err)
+	require.Equal(t, dek, unwrapped)
+
+	// Any rewrap, i.e. any password change, drops the tag.
+	require.NoError(t, Rewrap(dir, testKeyUID, testKEK, otherKEK))
+	tagged, err = HasZeroOnboardedTag(dir, testKeyUID, dek)
+	require.NoError(t, err)
+	require.False(t, tagged)
+}
