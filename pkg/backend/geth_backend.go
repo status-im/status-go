@@ -1255,21 +1255,25 @@ func (b *StatusBackend) ChangeDatabasePassword(keyUID string, password string, n
 	if err != nil {
 		return err
 	}
-	restart, err := b.changeDatabasePasswordSerialized(keyUID, password, newPassword, rekey)
+	restart, err := b.changeDatabasePasswordSerialized(keyUID, password, newPassword, rekey, acc != nil && acc.ZeroOnboarded)
 	if restart != nil {
 		restart()
 	}
-	if err != nil || acc == nil || !acc.ZeroOnboarded {
-		return err
-	}
-	return b.clearZeroOnboarded(keyUID)
+	return err
 }
 
 // changeDatabasePasswordSerialized holds the re-encryption lock for the whole mutation, returns the node-restart step
 // (when one is needed) to run after unlocking the lock.
-func (b *StatusBackend) changeDatabasePasswordSerialized(keyUID, password, newPassword string, rekey bool) (restart func(), err error) {
+func (b *StatusBackend) changeDatabasePasswordSerialized(keyUID, password, newPassword string, rekey,
+	zeroOnboarded bool) (restart func(), err error) {
 	b.reEncryptionMu.Lock()
 	defer b.reEncryptionMu.Unlock()
+	// Before the unlock, so no zero-onboarded call sees the mark once the password changed
+	defer func() {
+		if err == nil && zeroOnboarded {
+			err = b.clearZeroOnboarded(keyUID)
+		}
+	}()
 
 	if envelope.Exists(b.rootDataDir, keyUID) {
 		if !rekey {
@@ -1313,6 +1317,10 @@ func (b *StatusBackend) isCurrentAccountOpen(keyUID string) (bool, error) {
 
 // restartNodeAfterReEncryption preserves the historical restart-after-password-change behavior.
 func (b *StatusBackend) restartNodeAfterReEncryption(acc *multiaccounts.Account, password string) {
+	// acc predates the password change, which may have cleared the zero-onboarded mark
+	if stored, err := b.multiaccountsDB.GetAccount(acc.KeyUID); err == nil && stored != nil {
+		acc.ZeroOnboarded = stored.ZeroOnboarded
+	}
 	err := b.StopNode()
 	if err != nil {
 		b.logger.Error("failed to stop node", zap.Error(err))

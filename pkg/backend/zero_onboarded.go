@@ -42,27 +42,16 @@ func (b *StatusBackend) SetZeroOnboardedProfilePassword(keyUID, newPassword stri
 	b.reEncryptionMu.Lock()
 	defer b.reEncryptionMu.Unlock()
 
-	// Security-critical: without both checks this would replace any profile's password without the old one.
-	b.mu.Lock()
-	isActive := b.account != nil && b.account.KeyUID == keyUID
-	b.mu.Unlock()
-	if !isActive {
-		return ErrZeroOnboardedProfileNotActive
-	}
-	acc, err := b.multiaccountsDB.GetAccount(keyUID)
-	if err != nil {
+	if err := b.requireActiveZeroOnboarded(keyUID); err != nil {
 		return err
 	}
-	if !acc.ZeroOnboarded {
-		return ErrNotZeroOnboardedProfile
-	}
 
+	if envelope.PendingExists(b.rootDataDir, keyUID) {
+		return ErrZeroOnboardedRekeyPending
+	}
 	dek, ok := b.sessionSecret(keyUID)
 	if !ok {
 		return ErrZeroOnboardedNoSessionSecret
-	}
-	if envelope.PendingExists(b.rootDataDir, keyUID) {
-		return ErrZeroOnboardedRekeyPending
 	}
 	dbKdfIterations, err := envelope.ReadDBKdfIterations(b.rootDataDir, keyUID)
 	if err != nil {
@@ -74,6 +63,43 @@ func (b *StatusBackend) SetZeroOnboardedProfilePassword(keyUID, newPassword stri
 	}
 	b.refreshSecretCacheKEK(keyUID, newPassword)
 	return b.clearZeroOnboarded(keyUID)
+}
+
+// ExportZeroOnboardedSessionDEK returns the logged-in zero-onboarded profile's DEK; refused for every other profile.
+func (b *StatusBackend) ExportZeroOnboardedSessionDEK(keyUID string) (string, error) {
+	b.reEncryptionMu.Lock()
+	defer b.reEncryptionMu.Unlock()
+
+	if err := b.requireActiveZeroOnboarded(keyUID); err != nil {
+		return "", err
+	}
+	if envelope.PendingExists(b.rootDataDir, keyUID) {
+		return "", ErrZeroOnboardedRekeyPending
+	}
+	dek, ok := b.sessionSecret(keyUID)
+	if !ok {
+		return "", ErrZeroOnboardedNoSessionSecret
+	}
+	return dek, nil
+}
+
+// requireActiveZeroOnboarded is security-critical (its callers skip the password); hold reEncryptionMu while relying on it.
+func (b *StatusBackend) requireActiveZeroOnboarded(keyUID string) error {
+	b.mu.Lock()
+	isActive := b.account != nil && b.account.KeyUID == keyUID
+	b.mu.Unlock()
+	if !isActive {
+		return ErrZeroOnboardedProfileNotActive
+	}
+	// The stored mark is the authority
+	acc, err := b.multiaccountsDB.GetAccount(keyUID)
+	if err != nil {
+		return err
+	}
+	if acc == nil || !acc.ZeroOnboarded || acc.KeycardPairing != "" {
+		return ErrNotZeroOnboardedProfile
+	}
+	return nil
 }
 
 func (b *StatusBackend) clearZeroOnboarded(keyUID string) error {

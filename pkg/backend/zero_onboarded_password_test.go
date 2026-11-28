@@ -193,3 +193,137 @@ func TestChangeDatabasePasswordLeavesRegularProfileMarkAlone(t *testing.T) {
 	_, _, err = envelope.Unwrap(b.rootDataDir, acc.KeyUID, zeroOnboardedNewPassword)
 	require.NoError(t, err)
 }
+
+func TestExportZeroOnboardedSessionDEK(t *testing.T) {
+	b, keyUID, dek := zeroOnboardedProfileLoggedInWithDEK(t)
+	defer func() { require.NoError(t, b.Logout()) }()
+
+	exported, err := b.ExportZeroOnboardedSessionDEK(keyUID)
+	require.NoError(t, err)
+	require.Equal(t, dek, exported)
+}
+
+// The app may lose the generated password before it stored the DEK, while this first session stays up.
+func TestExportZeroOnboardedSessionDEKRightAfterCreation(t *testing.T) {
+	b := NewStatusBackend(testutils.MustCreateTestLogger())
+	acc, err := b.CreateAccountAndLogin(newCreateAccountRequest(t, t.TempDir(), true))
+	require.NoError(t, err)
+
+	exported, err := b.ExportZeroOnboardedSessionDEK(acc.KeyUID)
+	require.NoError(t, err)
+	dek, err := b.ExportProfileDEK(acc.KeyUID, zeroOnboardedGeneratedPassword)
+	require.NoError(t, err)
+	require.Equal(t, dek, exported)
+
+	require.NoError(t, b.Logout())
+	require.NoError(t, b.LoginAccount(&requests.Login{KeyUID: acc.KeyUID, DEK: exported}))
+	require.NoError(t, b.Logout())
+}
+
+func TestExportZeroOnboardedSessionDEKRefusedForWrongKeyUID(t *testing.T) {
+	b, _, _ := zeroOnboardedProfileLoggedInWithDEK(t)
+	defer func() { require.NoError(t, b.Logout()) }()
+
+	exported, err := b.ExportZeroOnboardedSessionDEK("0xnot-the-active-profile")
+	require.ErrorIs(t, err, ErrZeroOnboardedProfileNotActive)
+	require.Empty(t, exported)
+}
+
+func TestExportZeroOnboardedSessionDEKRefusedWithoutSession(t *testing.T) {
+	b, keyUID, _ := zeroOnboardedProfileLoggedInWithDEK(t)
+	require.NoError(t, b.Logout())
+
+	exported, err := b.ExportZeroOnboardedSessionDEK(keyUID)
+	require.ErrorIs(t, err, ErrZeroOnboardedProfileNotActive)
+	require.Empty(t, exported)
+}
+
+func TestExportZeroOnboardedSessionDEKRefusedForRegularProfile(t *testing.T) {
+	b := NewStatusBackend(testutils.MustCreateTestLogger())
+	acc, err := b.CreateAccountAndLogin(newCreateAccountRequest(t, t.TempDir(), false))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, b.Logout()) }()
+
+	exported, err := b.ExportZeroOnboardedSessionDEK(acc.KeyUID)
+	require.ErrorIs(t, err, ErrNotZeroOnboardedProfile)
+	require.Empty(t, exported)
+}
+
+func TestExportZeroOnboardedSessionDEKRefusedOncePasswordSet(t *testing.T) {
+	b, keyUID, _ := zeroOnboardedProfileLoggedInWithDEK(t)
+	defer func() { require.NoError(t, b.Logout()) }()
+	require.NoError(t, b.SetZeroOnboardedProfilePassword(keyUID, zeroOnboardedNewPassword))
+
+	exported, err := b.ExportZeroOnboardedSessionDEK(keyUID)
+	require.ErrorIs(t, err, ErrNotZeroOnboardedProfile)
+	require.Empty(t, exported)
+}
+
+func TestExportZeroOnboardedSessionDEKRefusedOncePasswordChanged(t *testing.T) {
+	b, keyUID, dek := zeroOnboardedProfileLoggedInWithDEK(t)
+	defer func() { require.NoError(t, b.Logout()) }()
+	require.NoError(t, b.ChangeDatabasePassword(keyUID, clientHashOf(dek), zeroOnboardedNewPassword, false))
+
+	exported, err := b.ExportZeroOnboardedSessionDEK(keyUID)
+	require.ErrorIs(t, err, ErrNotZeroOnboardedProfile)
+	require.Empty(t, exported)
+}
+
+// The stored mark is the authority: a session copy alone must not unlock the export.
+func TestExportZeroOnboardedSessionDEKRefusedWhenStoredMarkCleared(t *testing.T) {
+	b, keyUID, _ := zeroOnboardedProfileLoggedInWithDEK(t)
+	defer func() { require.NoError(t, b.Logout()) }()
+	require.NoError(t, b.multiaccountsDB.ClearZeroOnboarded(keyUID))
+
+	exported, err := b.ExportZeroOnboardedSessionDEK(keyUID)
+	require.ErrorIs(t, err, ErrNotZeroOnboardedProfile)
+	require.Empty(t, exported)
+}
+
+func TestExportZeroOnboardedSessionDEKRefusedForKeycardProfile(t *testing.T) {
+	b, keyUID, _ := zeroOnboardedProfileLoggedInWithDEK(t)
+	defer func() { require.NoError(t, b.Logout()) }()
+	_, err := b.multiaccountsDB.DB().Exec(`UPDATE accounts SET keycardPairing = ? WHERE keyUid = ?`, "pairing", keyUID)
+	require.NoError(t, err)
+
+	exported, err := b.ExportZeroOnboardedSessionDEK(keyUID)
+	require.ErrorIs(t, err, ErrNotZeroOnboardedProfile)
+	require.Empty(t, exported)
+}
+
+// The session's DEK may be replaced once the interrupted rekey completes
+func TestExportZeroOnboardedSessionDEKRefusedWithRekeyPending(t *testing.T) {
+	b, keyUID, dek := zeroOnboardedProfileLoggedInWithDEK(t)
+	defer func() { require.NoError(t, b.Logout()) }()
+	require.NoError(t, envelope.WritePending(b.rootDataDir, keyUID, dek, zeroOnboardedNewPassword, 3200))
+
+	exported, err := b.ExportZeroOnboardedSessionDEK(keyUID)
+	require.ErrorIs(t, err, ErrZeroOnboardedRekeyPending)
+	require.Empty(t, exported)
+}
+
+// A password change clears the mark before the re-encryption lock is released, so the export never sees both
+func TestChangeDatabasePasswordClearsMarkUnderReEncryptionLock(t *testing.T) {
+	b, keyUID, dek := zeroOnboardedProfileLoggedInWithDEK(t)
+	defer func() { require.NoError(t, b.Logout()) }()
+
+	_, err := b.changeDatabasePasswordSerialized(keyUID, clientHashOf(dek), zeroOnboardedNewPassword, false, true)
+	require.NoError(t, err)
+
+	requireStoredZeroOnboarded(t, b, keyUID, false)
+	_, err = b.ExportZeroOnboardedSessionDEK(keyUID)
+	require.ErrorIs(t, err, ErrNotZeroOnboardedProfile)
+}
+
+// The node restart after a rekey must not bring back the session copy of the mark
+func TestChangeDatabasePasswordWithRekeyClearsSessionMark(t *testing.T) {
+	b, keyUID, _ := zeroOnboardedProfileLoggedInWithDEK(t)
+	defer func() { require.NoError(t, b.Logout()) }()
+
+	require.NoError(t, b.ChangeDatabasePassword(keyUID, zeroOnboardedGeneratedPassword, zeroOnboardedNewPassword, true))
+
+	requireStoredZeroOnboarded(t, b, keyUID, false)
+	active, err := b.GetActiveAccount()
+	require.NoError(t, err)
+	require.False(t, active.ZeroOnboarded)
+}
