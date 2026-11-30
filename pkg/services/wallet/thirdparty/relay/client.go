@@ -82,9 +82,7 @@ func (c *Client) requestOptions() []thirdparty.RequestOption {
 	return []thirdparty.RequestOption{thirdparty.WithHeader(apiKeyHeader, c.apiKey)}
 }
 
-// useAPIKey reports whether requests to the current host should present the API key.
-// Testnet quotes succeed without one. The testnet host rejects the referrer that belongs
-// to the mainnet key, so a build that has a key must not send either on that host.
+// Relay rejects a referrer that isn't backed by an API key, so both go together.
 func (c *Client) useAPIKey() bool {
-	return c.apiKey != "" && c.baseURL != TestnetBaseURL
+	return c.apiKey != ""
 }
