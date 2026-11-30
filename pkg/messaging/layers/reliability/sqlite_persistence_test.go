@@ -46,28 +46,34 @@ func applySDSMigration(t *testing.T, db *sql.DB, name string) {
 	require.NoError(t, err)
 }
 
+func testSDSReceiptMessageID(id byte) string {
+	return fmt.Sprintf("0x%064x", id)
+}
+
 func TestSQLiteReceivedSDSMessagesSurviveHistoryEviction(t *testing.T) {
 	db := newSDSStateTestDB(t)
 	store := NewSQLiteRetrievalHintPersistence(db)
 	history := NewSQLitePersistence(db)
+	receivedID := testSDSReceiptMessageID(1)
+	outgoingID := testSDSReceiptMessageID(2)
 	require.NoError(t, history.UpdateHistory("channel", sds.HistoryUpdate{
 		Append: []sds.HistoryMessage{{MessageID: "outgoing", Data: []byte("outgoing")}},
 	}))
 	require.NoError(t, store.SaveSDSRetrievalHints("channel", "outgoing", [][]byte{[]byte("hash")}))
-	received, err := store.IsSDSMessageReceived("channel", "outgoing")
+	received, err := store.IsSDSMessageReceived("channel", outgoingID)
 	require.NoError(t, err)
 	require.False(t, received, "outgoing retrieval hints do not prove receipt")
-	require.NoError(t, store.SaveSDSMessageReceived("channel", "received"))
-	require.NoError(t, store.SaveSDSMessageReceived("channel", "received"))
-	require.NoError(t, history.UpdateHistory("channel", sds.HistoryUpdate{Evict: []string{"received"}}))
+	require.NoError(t, store.SaveSDSMessageReceived("channel", receivedID))
+	require.NoError(t, store.SaveSDSMessageReceived("channel", receivedID))
+	require.NoError(t, history.UpdateHistory("channel", sds.HistoryUpdate{Evict: []string{receivedID}}))
 	require.NoError(t, history.DropChannel("channel"))
-	received, err = NewSQLiteRetrievalHintPersistence(db).IsSDSMessageReceived("channel", "received")
+	received, err = NewSQLiteRetrievalHintPersistence(db).IsSDSMessageReceived("channel", receivedID)
 	require.NoError(t, err)
 	require.True(t, received)
-	received, err = store.IsSDSMessageReceived("other-channel", "received")
+	received, err = store.IsSDSMessageReceived("other-channel", receivedID)
 	require.NoError(t, err)
 	require.False(t, received)
-	require.Error(t, store.SaveSDSMessageReceived("", "received"))
+	require.Error(t, store.SaveSDSMessageReceived("", receivedID))
 	require.Error(t, store.SaveSDSMessageReceived("channel", ""))
 }
 func TestSQLiteSDSPersistenceStoresLoadsAndDropsChannelState(t *testing.T) {
@@ -132,12 +138,14 @@ func TestSQLiteReceivedSDSMessageTTL(t *testing.T) {
 	now := start
 	store := &SQLitePersistence{db: db, now: func() time.Time { return now }}
 	require.Equal(t, 31*24*time.Hour, types.StoreMessageRetention)
-	require.NoError(t, store.SaveSDSMessageReceived("channel", "old"))
+	oldID := testSDSReceiptMessageID(1)
+	recentID := testSDSReceiptMessageID(2)
+	require.NoError(t, store.SaveSDSMessageReceived("channel", oldID))
 
 	now = start.Add(types.StoreMessageRetention - time.Second)
-	require.NoError(t, store.SaveSDSMessageReceived("channel", "old"))
-	require.NoError(t, store.SaveSDSMessageReceived("channel", "recent"))
-	received, err := store.IsSDSMessageReceived("channel", "old")
+	require.NoError(t, store.SaveSDSMessageReceived("channel", oldID))
+	require.NoError(t, store.SaveSDSMessageReceived("channel", recentID))
+	received, err := store.IsSDSMessageReceived("channel", oldID)
 	require.NoError(t, err)
 	require.True(t, received)
 	require.NoError(t, store.DeleteExpiredSDSReceivedMessages())
@@ -145,7 +153,7 @@ func TestSQLiteReceivedSDSMessageTTL(t *testing.T) {
 	// Reopening storage preserves the original receipt time, even after a duplicate.
 	store = &SQLitePersistence{db: db, now: func() time.Time { return now }}
 	now = start.Add(types.StoreMessageRetention)
-	received, err = store.IsSDSMessageReceived("channel", "old")
+	received, err = store.IsSDSMessageReceived("channel", oldID)
 	require.NoError(t, err)
 	require.False(t, received, "expiry must apply before periodic deletion")
 	var count int
@@ -154,7 +162,7 @@ func TestSQLiteReceivedSDSMessageTTL(t *testing.T) {
 	require.NoError(t, store.DeleteExpiredSDSReceivedMessages())
 	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM sds_received_messages").Scan(&count))
 	require.Equal(t, 1, count)
-	received, err = store.IsSDSMessageReceived("channel", "recent")
+	received, err = store.IsSDSMessageReceived("channel", recentID)
 	require.NoError(t, err)
 	require.True(t, received)
 	require.NoError(t, store.DeleteExpiredSDSReceivedMessages())
@@ -170,8 +178,9 @@ func TestSQLiteReceivedSDSMessageErrors(t *testing.T) {
 	store := NewSQLiteRetrievalHintPersistence(db)
 	_, err := db.Exec("DROP TABLE sds_received_messages")
 	require.NoError(t, err)
-	require.Error(t, store.SaveSDSMessageReceived("channel", "message"))
-	received, err := store.IsSDSMessageReceived("channel", "message")
+	messageID := testSDSReceiptMessageID(1)
+	require.Error(t, store.SaveSDSMessageReceived("channel", messageID))
+	received, err := store.IsSDSMessageReceived("channel", messageID)
 	require.Error(t, err)
 	require.False(t, received)
 	require.Error(t, store.DeleteExpiredSDSReceivedMessages())

@@ -71,7 +71,8 @@ func TestMissingDepsFetcher_ExpiredReceiptUsesNormalRecovery(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, SQLiteMigrate(db, 0))
 	store := reliability.NewSQLiteRetrievalHintPersistence(db)
-	require.NoError(t, store.SaveSDSMessageReceived("channel", "expired"))
+	expiredMessageID := cryptotypes.EncodeHex(crypto.Keccak256([]byte("expired")))
+	require.NoError(t, store.SaveSDSMessageReceived("channel", expiredMessageID))
 	_, err = db.Exec("UPDATE sds_received_messages SET received_at = ?",
 		time.Now().Add(-types.StoreMessageRetention).Unix())
 	require.NoError(t, err)
