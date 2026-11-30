@@ -248,7 +248,7 @@ func TestProcessedSDSMessagePersistence(t *testing.T) {
 	require.False(t, processed)
 }
 
-func (s *MessengerSDSProcessingSuite) TestInvalidApplicationMessageRemainsRetryable() {
+func (s *MessengerSDSProcessingSuite) TestInvalidApplicationMessageIsConfirmed() {
 	sender, err := sds.NewReliabilityManager(zap.NewNop(), nil)
 	s.Require().NoError(err)
 	wrapped, err := sender.WrapOutgoingMessage([]byte{0xff}, "malformed-application", "sds-malformed")
@@ -265,13 +265,14 @@ func (s *MessengerSDSProcessingSuite) TestInvalidApplicationMessageRemainsRetrya
 		Hash:    crypto.Keccak256(wrapped),
 		Payload: wrapped,
 	}
-	for i := 0; i < 2; i++ {
-		response, err := s.m.handleRetrievedMessages(map[messagingtypes.ChatFilter][]*messagingtypes.ReceivedMessage{
-			{}: {envelope},
-		}, false, false)
-		s.Require().NoError(err)
-		s.Require().Empty(response.Messages())
-	}
-	s.Require().Equal(2, logs.FilterMessage("failed to process application message").Len(),
-		"the malformed envelope must not be transport-confirmed after its first delivery")
+	response, err := s.m.handleRetrievedMessages(map[messagingtypes.ChatFilter][]*messagingtypes.ReceivedMessage{
+		{}: {envelope},
+	}, false, false)
+	s.Require().NoError(err)
+	s.Require().Empty(response.Messages())
+	s.Require().Equal(1, logs.FilterMessage("discarding malformed SDS application message").Len())
+	var confirmed bool
+	err = s.m.database.QueryRow("SELECT EXISTS(SELECT 1 FROM transport_message_cache WHERE id = ?)", cryptotypes.EncodeHex(envelope.Hash)).Scan(&confirmed)
+	s.Require().NoError(err)
+	s.Require().True(confirmed)
 }

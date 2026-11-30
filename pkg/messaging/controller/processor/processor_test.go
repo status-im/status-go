@@ -49,7 +49,7 @@ type ProcessorSuite struct {
 	logger      *zap.Logger
 }
 
-func (s *ProcessorSuite) newStandaloneReliability(persistence ...sds.PersistenceCallbacks) *reliability.Reliability {
+func (s *ProcessorSuite) newStandaloneReliability(persistence sds.PersistenceCallbacks) *reliability.Reliability {
 	db, err := testutils.SetupTestMemorySQLDB(testutils.NewTestDBInitializer(nil))
 	s.Require().NoError(err)
 
@@ -68,7 +68,7 @@ func (s *ProcessorSuite) newStandaloneReliability(persistence ...sds.Persistence
 		identity,
 		func(string, []string, string) error { return nil },
 		s.logger,
-		persistence...,
+		persistence,
 	)
 	s.Require().NoError(err)
 
@@ -91,7 +91,7 @@ func (p *failingSDSLoadPersistence) LoadChannel(string) (sds.ChannelData, error)
 func (*failingSDSLoadPersistence) DropChannel(string) error { return nil }
 
 func (s *ProcessorSuite) TestSDSLoadFailureStopsProcessingAndAllowsRetry() {
-	sender := s.newStandaloneReliability()
+	sender := s.newStandaloneReliability(nil)
 	wrapped, _, err := sender.WrapPayloadForSDS(s.testPayload, "channel")
 	s.Require().NoError(err)
 	persistence := &failingSDSLoadPersistence{loadError: errors.New("injected read failure")}
@@ -189,6 +189,7 @@ func (s *ProcessorSuite) SetupTest() {
 		identity,
 		func(string, []string, string) error { return nil },
 		s.logger,
+		nil,
 	)
 	s.Require().NoError(err)
 
@@ -578,8 +579,8 @@ func (s *ProcessorSuite) TestSDSWrappedMessages() {
 }
 
 func (s *ProcessorSuite) TestSDSMissingDependencyTriggersFetchHintsAndRecoversPayloads() {
-	senderReliability := s.newStandaloneReliability()
-	receiverReliability := s.newStandaloneReliability()
+	senderReliability := s.newStandaloneReliability(nil)
+	receiverReliability := s.newStandaloneReliability(nil)
 
 	channelID := "community123general"
 	oldPayload := []byte("old-community-message")
