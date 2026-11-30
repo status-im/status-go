@@ -56,7 +56,7 @@ func relayTxStep(id string, to common.Address, data string, value *big.Int, gas 
 	if gas != nil {
 		txData.Gas = &bigint.BigInt{Int: gas}
 	}
-	return relay.Step{ID: id, Kind: relay.StepKindTransaction, Items: []relay.StepItem{{Status: "incomplete", Data: txData}}}
+	return relay.Step{ID: id, Kind: relay.StepKindTransaction, Status: "incomplete", Data: txData}
 }
 
 func relayQuoteWith(steps ...relay.Step) relay.Quote {
@@ -271,6 +271,12 @@ func TestRelayErrors(t *testing.T) {
 	require.Equal(t, ErrRelayCustomError, err)
 	require.Contains(t, err.Error(), "SANCTIONED_CURRENCY")
 
+	// a missing or unrecognised API key (keyless build, testnet host)
+	client.EXPECT().FetchQuote(gomock.Any(), gomock.Any()).Return(relay.Quote{}, &relay.APIError{Code: "UNAUTHORIZED_QUOTE", Message: "Unauthorized: Check API Key or API session"})
+	_, err = processor.GetContractAddress(p)
+	require.Equal(t, ErrRelayCustomError, err)
+	require.Contains(t, err.Error(), "UNAUTHORIZED_QUOTE")
+
 	client.EXPECT().FetchQuote(gomock.Any(), gomock.Any()).Return(relay.Quote{}, errors.New("network down"))
 	_, err = processor.GetContractAddress(p)
 	require.Equal(t, ErrRelayCustomError, err)
@@ -354,24 +360,32 @@ func TestRelayUnsupportedQuote(t *testing.T) {
 	eth := relayNativeToken(walletCommon.BaseMainnet)
 	amountIn := big.NewInt(1000)
 
-	signatureStep := relay.Step{ID: "authorize", Kind: relay.StepKindSignature, Items: []relay.StepItem{{}}}
+	signatureStep := relay.Step{ID: "authorize", Kind: relay.StepKindSignature}
+	approveData, err := walletCommon.PackApprovalInputData(amountIn, &relayTestSpender)
+	require.NoError(t, err)
+	approveHex := hexutil.Encode(approveData)
 
 	testCases := []struct {
-		name  string
-		quote relay.Quote
+		name   string
+		detail string
+		quote  relay.Quote
 	}{
-		{"signature step", relayQuoteWith(signatureStep, relayTxStep("swap", relayTestRouter, "0xabcd", big.NewInt(0), nil, walletCommon.BaseMainnet))},
-		{"no transaction step", relayQuoteWith()},
-		{"only an approve step", relayQuoteWith(relayTxStep("approve", relayTestUsdc, "0x095ea7b3", big.NewInt(0), nil, walletCommon.BaseMainnet))},
-		{"approve after the main step", relayQuoteWith(
+		{"signature step", "authorize step of kind", relayQuoteWith(signatureStep, relayTxStep("swap", relayTestRouter, "0xabcd", big.NewInt(0), nil, walletCommon.BaseMainnet))},
+		{"no transaction step", "no transaction step", relayQuoteWith()},
+		{"only an approve step", "no transaction step", relayQuoteWith(relayTxStep("approve", relayTestUsdc, approveHex, big.NewInt(0), nil, walletCommon.BaseMainnet))},
+		{"approve after the main step", "approve step after the main step", relayQuoteWith(
 			relayTxStep("swap", relayTestRouter, "0xabcd", big.NewInt(0), nil, walletCommon.BaseMainnet),
-			relayTxStep("approve", relayTestUsdc, "0x095ea7b3", big.NewInt(0), nil, walletCommon.BaseMainnet))},
-		{"main step on another chain", relayQuoteWith(relayTxStep("swap", relayTestRouter, "0xabcd", big.NewInt(0), nil, walletCommon.OptimismMainnet))},
+			relayTxStep("approve", relayTestUsdc, approveHex, big.NewInt(0), nil, walletCommon.BaseMainnet))},
+		{"main step on another chain", "main step on chain 10", relayQuoteWith(relayTxStep("swap", relayTestRouter, "0xabcd", big.NewInt(0), nil, walletCommon.OptimismMainnet))},
 		// only the first main step would be built and sent, leaving the quoted route half executed
-		{"two main transaction steps", relayQuoteWith(
+		{"two main transaction steps", "2 transaction steps", relayQuoteWith(
 			relayTxStep("swap", relayTestRouter, "0xabcd", big.NewInt(0), nil, walletCommon.BaseMainnet),
 			relayTxStep("send", relayTestSpender, "0xef01", big.NewInt(0), nil, walletCommon.BaseMainnet))},
-		{"step without items", relayQuoteWith(relay.Step{ID: "swap", Kind: relay.StepKindTransaction})},
+		{"transaction step without tx data", "main step on chain 0", relayQuoteWith(relay.Step{ID: "swap", Kind: relay.StepKindTransaction})},
+		{"two approve steps", "2 approve steps", relayQuoteWith(
+			relayTxStep("approve", relayTestUsdc, approveHex, big.NewInt(0), nil, walletCommon.BaseMainnet),
+			relayTxStep("approve", relayTestUsdc, approveHex, big.NewInt(0), nil, walletCommon.BaseMainnet),
+			relayTxStep("swap", relayTestRouter, "0xabcd", big.NewInt(0), nil, walletCommon.BaseMainnet))},
 	}
 
 	for _, tc := range testCases {
@@ -386,6 +400,7 @@ func TestRelayUnsupportedQuote(t *testing.T) {
 			_, err := processor.GetContractAddress(relayInputParams(&fromToken, &toToken, amountIn))
 			require.Error(t, err)
 			require.Equal(t, ErrRelayCustomError, err)
+			require.Contains(t, err.Error(), tc.detail)
 		})
 	}
 }
@@ -486,8 +501,7 @@ func TestRelayEstimateGas(t *testing.T) {
 	})
 }
 
-// While the allowance is not granted the main step cannot be simulated and Relay
-// quotes no gas limit for it either; the stand-in is read off what the quote carries.
+// While the allowance is not granted the main step cannot be simulated; the stand-in is read off the quote.
 func TestRelayGasBeforeApproval(t *testing.T) {
 	amountIn := big.NewInt(1000)
 	fromToken := relayUsdcToken(walletCommon.EthereumMainnet)
@@ -514,8 +528,8 @@ func TestRelayGasBeforeApproval(t *testing.T) {
 		processor, _ := newRelayTestProcessor(t, ctrl)
 		toToken := relayNativeToken(walletCommon.OptimismMainnet) // a bridge: bridge gas factor
 		quote := relayQuoteWith(relayTxStep("deposit", relayTestRouter, "0xabcd", big.NewInt(0), nil, walletCommon.EthereumMainnet))
-		quote.Steps[0].Items[0].Data.MaxFeePerGas = &bigint.BigInt{Int: big.NewInt(2_000_000_000)} // 2 gwei
-		quote.Fees.Gas = relay.CurrencyAmount{
+		quote.Steps[0].Data.MaxFeePerGas = &bigint.BigInt{Int: big.NewInt(2_000_000_000)} // 2 gwei
+		quote.OriginGas = relay.CurrencyAmount{
 			Currency: relay.Currency{Address: walletCommon.ZeroAddress().Hex()},
 			Amount:   &bigint.BigInt{Int: big.NewInt(600_000_000_000_000)}, // 300k gas at 2 gwei
 		}
@@ -532,8 +546,8 @@ func TestRelayGasBeforeApproval(t *testing.T) {
 		processor, _ := newRelayTestProcessor(t, ctrl)
 		toToken := relayNativeToken(walletCommon.EthereumMainnet)
 		quote := relayQuoteWith(relayTxStep("swap", relayTestRouter, "0xabcd", big.NewInt(0), nil, walletCommon.EthereumMainnet))
-		quote.Steps[0].Items[0].Data.MaxFeePerGas = &bigint.BigInt{Int: big.NewInt(2_000_000_000)}
-		quote.Fees.Gas = relay.CurrencyAmount{
+		quote.Steps[0].Data.MaxFeePerGas = &bigint.BigInt{Int: big.NewInt(2_000_000_000)}
+		quote.OriginGas = relay.CurrencyAmount{
 			Currency: relay.Currency{Address: fromToken.Address.Hex()},
 			Amount:   &bigint.BigInt{Int: big.NewInt(600_000_000_000_000)},
 		}

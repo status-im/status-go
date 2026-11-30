@@ -21,7 +21,7 @@ func TestReferrerForStage(t *testing.T) {
 }
 
 // Keyed rate limits only apply to requests presenting the API key header, so
-// every endpoint has to carry it — not just /quote/v2.
+// every endpoint has to carry it — not just /quote/v3.
 func TestApiKeyHeaderAppliedToAllEndpoints(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -51,7 +51,7 @@ func TestApiKeyHeaderAppliedToAllEndpoints(t *testing.T) {
 			_, err = client.FetchQuote(context.Background(), relay.QuoteParams{})
 			require.NoError(t, err)
 
-			for _, path := range []string{"/chains", "/quote/v2"} {
+			for _, path := range []string{"/chains", "/quote/v3"} {
 				got, requested := headerByPath[path]
 				require.True(t, requested, "%s was not requested", path)
 				require.Equal(t, tc.apiKey, got, "unexpected x-api-key on %s", path)
