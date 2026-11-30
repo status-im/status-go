@@ -78,3 +78,29 @@ func (s *MessengerCommunitiesSuite) TestRepeatedEncryptionKeysRequestIsServed() 
 	deliver(second, "second keys request")
 	s.Require().True(served(), "a later identical keys request must reach the handler again")
 }
+
+// Leaving a community should not keep its SDS channel state forever.
+func (s *MessengerCommunitiesSuite) TestLeaveCommunityDropsSDSChannelState() {
+	community, chat := s.createCommunity()
+	s.advertiseCommunityTo(community, s.owner, s.alice)
+	s.joinCommunity(community, s.owner, s.alice)
+
+	message := buildTestMessage(*chat)
+	_, err := s.alice.SendChatMessage(s.T().Context(), message)
+	s.Require().NoError(err)
+
+	count := func() int {
+		var rows int
+		s.Require().NoError(s.alice.database.QueryRow(
+			`SELECT (SELECT COUNT(*) FROM sds_channel_metadata WHERE channel_id = ?) +
+			        (SELECT COUNT(*) FROM sds_channel_history WHERE channel_id = ?)`,
+			community.IDString(), community.IDString(),
+		).Scan(&rows))
+		return rows
+	}
+	s.Require().NotZero(count(), "sending in the community must persist SDS channel state")
+
+	_, err = s.alice.LeaveCommunity(community.ID())
+	s.Require().NoError(err)
+	s.Require().Zero(count(), "leaving the community must drop its SDS channel state")
+}

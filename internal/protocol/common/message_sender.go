@@ -35,7 +35,9 @@ func encodeCommunityID(communityID []byte) string {
 // history. Community descriptions are superseded by clock, so recovering old
 // ones is useless and makes receivers walk the whole chain via store queries.
 func skipSDS(messageType protobuf.ApplicationMetadataMessage_Type) bool {
-	return messageType == protobuf.ApplicationMetadataMessage_COMMUNITY_DESCRIPTION
+	// Leave notifications can be resent after the community's SDS state is removed.
+	return messageType == protobuf.ApplicationMetadataMessage_COMMUNITY_DESCRIPTION ||
+		messageType == protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_LEAVE
 }
 
 type MessageSender struct {

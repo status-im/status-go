@@ -83,6 +83,17 @@ func (r *Reliability) recoverCorruptSDSChannel(manager *sds.ReliabilityManager, 
 	return errors.Wrapf(manager.EnsureChannel(corrupt.ChannelID), "failed to reload SDS channel %q after clearing corrupt state", corrupt.ChannelID)
 }
 
+// RemoveCommunitySDSChannel deletes the community's persisted and cached SDS state.
+func (r *Reliability) RemoveCommunitySDSChannel(communityID string) error {
+	r.sdsOpsMu.Lock()
+	defer r.sdsOpsMu.Unlock()
+
+	if r.sdsManager == nil {
+		return ErrSDSManagerUnavailable
+	}
+	return r.sdsManager.RemoveChannel(BuildChannelID(communityID))
+}
+
 // Wrap message with SDS protocol https://github.com/vacp2p/rfc-index/blob/main/vac/raw/sds.md
 func (r *Reliability) WrapPayloadForSDS(payload []byte, channelID string) ([]byte, []byte, error) {
 	r.sdsOpsMu.Lock()

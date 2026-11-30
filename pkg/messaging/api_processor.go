@@ -28,6 +28,11 @@ func (a *API) ConfirmMessagesProcessed(ids []string, timestamp uint64) error {
 	return a.core.stack.Transport.ConfirmMessagesProcessed(ids, timestamp)
 }
 
+// RemoveCommunitySDSChannel deletes the community's SDS state.
+func (a *API) RemoveCommunitySDSChannel(communityID string) error {
+	return a.core.stack.Reliability.RemoveCommunitySDSChannel(communityID)
+}
+
 func (a *API) CleanMessagesProcessed(timestamp uint64) error {
 	return a.core.stack.Transport.CleanMessagesProcessed(timestamp)
 }
