@@ -13,7 +13,7 @@ import (
 	walletcommon "github.com/status-im/status-go/pkg/services/wallet/common"
 )
 
-func TestKeyedSepoliaQuoteOmitsAPIKeyAndReferrer(t *testing.T) {
+func TestKeyedQuoteCarriesAPIKeyAndReferrerOnBothHosts(t *testing.T) {
 	client := NewClient(walletcommon.EthereumMainnet, ReferrerDev, "mainnet-key")
 	params := QuoteParams{
 		FromChainID: walletcommon.EthereumSepolia,
@@ -35,9 +35,9 @@ func TestKeyedSepoliaQuoteOmitsAPIKeyAndReferrer(t *testing.T) {
 
 	testnet := quoteRequest(t, client, params)
 	require.Equal(t, TestnetBaseURL+quotePath, testnet.URL.String())
-	require.Empty(t, testnet.Header.Get(apiKeyHeader))
+	require.Equal(t, "mainnet-key", testnet.Header.Get(apiKeyHeader))
 	body := decodeQuoteBody(t, testnet)
-	require.NotContains(t, body, "referrer")
+	require.Equal(t, ReferrerDev, body["referrer"])
 	require.Contains(t, body, "appFees")
 }
 
