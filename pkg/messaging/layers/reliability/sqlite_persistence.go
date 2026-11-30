@@ -7,6 +7,7 @@ import (
 
 	"github.com/waku-org/sds-go-bindings/sds"
 
+	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/pkg/messaging/types"
 )
 
@@ -188,12 +189,16 @@ func (p *SQLitePersistence) DropChannel(channelID string) error {
 }
 
 func (p *SQLitePersistence) SaveSDSMessageReceived(channelID, messageID string) error {
-	if channelID == "" || messageID == "" {
-		return fmt.Errorf("save received SDS message: empty channel or message ID")
+	if channelID == "" {
+		return fmt.Errorf("save received SDS message: empty channel ID")
 	}
-	_, err := p.db.Exec(
+	messageIDBytes, err := decodeSDSReceiptMessageID(messageID)
+	if err != nil {
+		return fmt.Errorf("save received SDS message: %w", err)
+	}
+	_, err = p.db.Exec(
 		`INSERT OR IGNORE INTO sds_received_messages (channel_id, message_id, received_at) VALUES (?, ?, ?)`,
-		channelID, messageID, p.now().Unix(),
+		channelID, messageIDBytes, p.now().Unix(),
 	)
 	if err != nil {
 		return fmt.Errorf("save received SDS message: %w", err)
@@ -202,16 +207,34 @@ func (p *SQLitePersistence) SaveSDSMessageReceived(channelID, messageID string) 
 }
 
 func (p *SQLitePersistence) IsSDSMessageReceived(channelID, messageID string) (bool, error) {
+	if channelID == "" {
+		return false, fmt.Errorf("check received SDS message: empty channel ID")
+	}
+	messageIDBytes, err := decodeSDSReceiptMessageID(messageID)
+	if err != nil {
+		return false, fmt.Errorf("check received SDS message: %w", err)
+	}
 	var received bool
-	err := p.db.QueryRow(
+	err = p.db.QueryRow(
 		`SELECT EXISTS(SELECT 1 FROM sds_received_messages
 		 WHERE channel_id = ? AND message_id = ? AND received_at > ?)`,
-		channelID, messageID, p.now().Add(-types.StoreMessageRetention).Unix(),
+		channelID, messageIDBytes, p.now().Add(-types.StoreMessageRetention).Unix(),
 	).Scan(&received)
 	if err != nil {
 		return false, fmt.Errorf("check received SDS message: %w", err)
 	}
 	return received, nil
+}
+
+func decodeSDSReceiptMessageID(messageID string) ([]byte, error) {
+	decoded, err := cryptotypes.DecodeHex(messageID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid message ID: %w", err)
+	}
+	if len(decoded) != 32 {
+		return nil, fmt.Errorf("invalid message ID length: got %d bytes, want 32", len(decoded))
+	}
+	return decoded, nil
 }
 
 func (p *SQLitePersistence) DeleteExpiredSDSReceivedMessages() error {
