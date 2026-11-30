@@ -23,6 +23,17 @@ func TestMessengerSDSProcessingSuite(t *testing.T) {
 	suite.Run(t, new(MessengerSDSProcessingSuite))
 }
 
+func TestSDSJoinRequestDeduplicationRequiresNonce(t *testing.T) {
+	for _, nonce := range [][]byte{nil, []byte("per-send nonce")} {
+		payload, err := proto.Marshal(&protobuf.CommunityRequestToJoin{RequestNonce: nonce})
+		require.NoError(t, err)
+		require.Equal(t, len(nonce) > 0, shouldDeduplicateSDSMessage(common.ApplicationLayer{
+			Type:    protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_JOIN,
+			Payload: payload,
+		}))
+	}
+}
+
 type MessengerSDSProcessingSuite struct {
 	MessengerBaseTestSuite
 }
