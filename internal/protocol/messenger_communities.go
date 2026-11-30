@@ -2263,6 +2263,8 @@ func (m *Messenger) LeaveCommunity(communityID cryptotypes.HexBytes) (*Messenger
 	if err != nil {
 		return nil, err
 	}
+	// Run after the leave notification and resend bookkeeping.
+	defer m.removeCommunitySDSChannel(communityID.String())
 
 	community, ok := mr.communities[communityID.String()]
 	if !ok {
@@ -2320,6 +2322,12 @@ func (m *Messenger) LeaveCommunity(communityID cryptotypes.HexBytes) (*Messenger
 	}
 
 	return mr, nil
+}
+
+func (m *Messenger) removeCommunitySDSChannel(communityID string) {
+	if err := m.messaging.RemoveCommunitySDSChannel(communityID); err != nil {
+		m.logger.Warn("failed to remove community SDS channel", zap.String("communityID", communityID), zap.Error(err))
+	}
 }
 
 func (m *Messenger) leaveCommunity(communityID cryptotypes.HexBytes) (*MessengerResponse, error) {
@@ -3672,6 +3680,7 @@ func (m *Messenger) handleSyncInstallationCommunity(ctx context.Context, message
 				logger.Debug("m.leaveCommunity error", zap.Error(err))
 				return err
 			}
+			m.removeCommunitySDSChannel(cryptotypes.HexBytes(syncCommunity.Id).String())
 		}
 
 		if mr != nil {

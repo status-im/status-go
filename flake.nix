@@ -32,7 +32,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # We cannot do follows since the nim-unwrapped-2_0 doesn't exist in this nixpkgs version above
-    nim-sds.url = "git+https://github.com/logos-messaging/nim-sds?submodules=1&rev=e28e9fddcd347fa445686babb01a52cbd00db1de&ref=fix/sds-corrupt-state-recovery";
+    nim-sds.url = "git+https://github.com/logos-messaging/nim-sds?submodules=1&rev=099c5a20b8dbe91024353773a7e4bc0f3416404f&ref=fix/sds-corrupt-state-recovery";
     # nimble 0.20.1 in the nixpkgs above cannot resolve nim-sds through the bindings.
     nixpkgs-nimble.url = "github:NixOS/nixpkgs/34ab99075ac4f7e40cf037eef32cb1c360bb85e9";
   };
