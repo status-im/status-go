@@ -15,7 +15,7 @@ srcDir = "internal/nimble/src"
 requires "nim == 2.2.12"
 
 # nim-sds, whose C ABI go.mod's sds-go-bindings must match.
-requires "https://github.com/logos-messaging/nim-sds#ac613a72ae17402e898f3d996651f8746d8b0baf"
+requires "https://github.com/logos-messaging/nim-sds#e28e9fddcd347fa445686babb01a52cbd00db1de"
 
 # The native token library, v0.2.0, whose Go wrapper go.mod pins at this commit.
 requires "https://github.com/status-im/nim-token-lists#4df3308a32b0f3da18ef0d37d26fa9f1195f8b9e"
@@ -27,4 +27,4 @@ requires "chronos#0de7b335d0ad5557ad5ba71a4b7662f7b201750e"
 # which configures it without its test executables.
 requires "https://github.com/logos-storage/nim-leopard#3a24aa1f4b7ce227e8d30c51357ae241cf6b478d"
 # liblogosdelivery, which a caller builds with plain nim c.
-requires "https://github.com/logos-messaging/logos-delivery#e03b9754af7f639283a953bc3f9f6c79064211ee"
+requires "https://github.com/jrainville/logos-delivery#985856482536d1afa18ab46e2d3d7397b52a6b61"

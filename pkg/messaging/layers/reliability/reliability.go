@@ -80,20 +80,13 @@ type Reliability struct {
 	sdsOpsMu sync.Mutex
 }
 
-func NewReliability(datasyncPersistence mvdsnode.Persistence, identity *ecdsa.PrivateKey, missingDepsHandler MissingDependenciesHandler, logger *zap.Logger, persistence ...sds.PersistenceCallbacks) (*Reliability, error) {
-	if len(persistence) > 1 {
-		return nil, errors.New("at most one SDS persistence callback set is allowed")
-	}
-	var sdsPersistence sds.PersistenceCallbacks
-	if len(persistence) == 1 {
-		sdsPersistence = persistence[0]
-	}
+func NewReliability(datasyncPersistence mvdsnode.Persistence, identity *ecdsa.PrivateKey, missingDepsHandler MissingDependenciesHandler, logger *zap.Logger, persistence sds.PersistenceCallbacks) (*Reliability, error) {
 	return newReliabilityWithSDSFactory(
 		datasyncPersistence,
 		identity,
 		missingDepsHandler,
 		logger,
-		sdsPersistence,
+		persistence,
 		func(logger *zap.Logger, persistence sds.PersistenceCallbacks) (*sds.ReliabilityManager, error) {
 			return sds.NewReliabilityManager(logger, persistence)
 		},

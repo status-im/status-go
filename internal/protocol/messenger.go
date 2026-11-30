@@ -3519,6 +3519,20 @@ func (m *Messenger) handleRetrievedMessages(chatWithMessages map[types.ChatFilte
 	return response, nil
 }
 
+func shouldDeduplicateSDSMessage(messageType protobuf.ApplicationMetadataMessage_Type) bool {
+	// These events have a clock that identifies the operation. Control requests
+	// may be sent again with identical signed content.
+	switch messageType {
+	case protobuf.ApplicationMetadataMessage_EMOJI_REACTION,
+		protobuf.ApplicationMetadataMessage_EDIT_MESSAGE,
+		protobuf.ApplicationMetadataMessage_DELETE_MESSAGE,
+		protobuf.ApplicationMetadataMessage_PIN_MESSAGE:
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *Messenger) processStatusMessage(
 	hash []byte,
 	messageState *ReceivedMessageState,
@@ -3528,12 +3542,12 @@ func (m *Messenger) processStatusMessage(
 	logger *zap.Logger) error {
 	messageID := cryptotypes.EncodeHex(msg.ApplicationLayer.ID)
 
-	if msg.SDSWrapped && (len(msg.ApplicationLayer.ID) == 0 || msg.ApplicationLayer.Payload == nil) {
-		return errors.New("SDS application message could not be decoded")
+	if msg.SDSWrapped && msg.ApplicationDecodeError != nil {
+		// A repeat delivery of the same application bytes cannot fix decoding.
+		logger.Warn("discarding malformed SDS application message", zap.Error(msg.ApplicationDecodeError))
+		return nil
 	}
-	// Chat messages already have a durable duplicate check in messageExists.
-	deduplicateSDS := msg.SDSWrapped && msg.ApplicationLayer.Type != protobuf.ApplicationMetadataMessage_CHAT_MESSAGE &&
-		m.shouldSkipDuplicate(msg.ApplicationLayer.Type)
+	deduplicateSDS := msg.SDSWrapped && shouldDeduplicateSDSMessage(msg.ApplicationLayer.Type)
 	if deduplicateSDS {
 		if messageState.processedSDSMessages[messageID] {
 			return nil

@@ -34,7 +34,7 @@ func newTestReliability(t *testing.T) *Reliability {
 	t.Helper()
 	key, err := crypto.GenerateKey()
 	require.NoError(t, err)
-	r, err := NewReliability(newTestPersistence(t), key, func(string, []string, string) error { return nil }, zap.NewNop())
+	r, err := NewReliability(newTestPersistence(t), key, func(string, []string, string) error { return nil }, zap.NewNop(), nil)
 	require.NoError(t, err)
 	return r
 }
@@ -106,7 +106,7 @@ func TestNewReliabilityRequiresMissingDepsHandler(t *testing.T) {
 	key, err := crypto.GenerateKey()
 	require.NoError(t, err)
 
-	r, err := NewReliability(newTestPersistence(t), key, nil, zap.NewNop())
+	r, err := NewReliability(newTestPersistence(t), key, nil, zap.NewNop(), nil)
 	require.Error(t, err)
 	require.Nil(t, r)
 }
@@ -301,7 +301,7 @@ func TestReliabilityBuildNodeFailureLeavesNoZombie(t *testing.T) {
 	// Fail the 2nd NewPersistentNode (the recreate in SetPaused); the 1st (Start)
 	// succeeds.
 	persistence := &epochFailsOnNthBuild{Persistence: newTestPersistence(t), n: 2}
-	r, err := NewReliability(persistence, key, func(string, []string, string) error { return nil }, zap.NewNop())
+	r, err := NewReliability(persistence, key, func(string, []string, string) error { return nil }, zap.NewNop(), nil)
 	require.NoError(t, err)
 	t.Cleanup(r.Stop)
 

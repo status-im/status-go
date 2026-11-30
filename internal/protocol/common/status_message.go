@@ -20,7 +20,8 @@ type ApplicationLayer struct {
 // StatusMessage adds application layer on top of the messaging
 type StatusMessage struct {
 	messagingtypes.Message
-	ApplicationLayer ApplicationLayer `json:"applicationLayer"`
+	ApplicationLayer       ApplicationLayer `json:"applicationLayer"`
+	ApplicationDecodeError error            `json:"-"`
 }
 
 // SigPubKey returns the most important signature, from the application layer to transport
@@ -38,8 +39,7 @@ func NewStatusMessages(messages []*messagingtypes.Message) []*StatusMessage {
 		statusMessage := &StatusMessage{
 			Message: *m,
 		}
-		// Ignoring error as message might not be wrapped into app layer
-		_ = processMessageApplicationLayer(statusMessage)
+		statusMessage.ApplicationDecodeError = processMessageApplicationLayer(statusMessage)
 		statusMessages = append(statusMessages, statusMessage)
 	}
 	return statusMessages
