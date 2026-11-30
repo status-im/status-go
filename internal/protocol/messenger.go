@@ -3519,15 +3519,17 @@ func (m *Messenger) handleRetrievedMessages(chatWithMessages map[types.ChatFilte
 	return response, nil
 }
 
-func shouldDeduplicateSDSMessage(messageType protobuf.ApplicationMetadataMessage_Type) bool {
-	// These events have a clock that identifies the operation. Control requests
-	// may be sent again with identical signed content.
-	switch messageType {
+func shouldDeduplicateSDSMessage(application common.ApplicationLayer) bool {
+	switch application.Type {
 	case protobuf.ApplicationMetadataMessage_EMOJI_REACTION,
 		protobuf.ApplicationMetadataMessage_EDIT_MESSAGE,
 		protobuf.ApplicationMetadataMessage_DELETE_MESSAGE,
 		protobuf.ApplicationMetadataMessage_PIN_MESSAGE:
 		return true
+	case protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_JOIN:
+		// Legacy join requests can be byte-identical across independent sends.
+		var request protobuf.CommunityRequestToJoin
+		return proto.Unmarshal(application.Payload, &request) == nil && len(request.RequestNonce) > 0
 	default:
 		return false
 	}
@@ -3547,7 +3549,7 @@ func (m *Messenger) processStatusMessage(
 		logger.Warn("discarding malformed SDS application message", zap.Error(msg.ApplicationDecodeError))
 		return nil
 	}
-	deduplicateSDS := msg.SDSWrapped && shouldDeduplicateSDSMessage(msg.ApplicationLayer.Type)
+	deduplicateSDS := msg.SDSWrapped && shouldDeduplicateSDSMessage(msg.ApplicationLayer)
 	if deduplicateSDS {
 		if messageState.processedSDSMessages[messageID] {
 			return nil
