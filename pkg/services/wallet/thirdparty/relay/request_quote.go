@@ -29,19 +29,14 @@ type StepCheck struct {
 	Method   string `json:"method"`
 }
 
-type StepItem struct {
-	Status string     `json:"status"`
-	Data   StepTxData `json:"data"`
-	Check  StepCheck  `json:"check"`
-}
-
 type Step struct {
 	ID          string     `json:"id"`
 	Action      string     `json:"action"`
 	Description string     `json:"description"`
 	Kind        string     `json:"kind"`
-	RequestID   string     `json:"requestId"`
-	Items       []StepItem `json:"items"`
+	Status      string     `json:"status"`
+	Data        StepTxData `json:"data"`
+	Check       StepCheck  `json:"check"`
 }
 
 type Currency struct {
@@ -57,14 +52,6 @@ type CurrencyAmount struct {
 	Amount        *bigint.BigInt `json:"amount"`
 	MinimumAmount *bigint.BigInt `json:"minimumAmount"`
 	AmountUsd     string         `json:"amountUsd"`
-}
-
-type Fees struct {
-	Gas            CurrencyAmount `json:"gas"`
-	Relayer        CurrencyAmount `json:"relayer"`
-	RelayerGas     CurrencyAmount `json:"relayerGas"`
-	RelayerService CurrencyAmount `json:"relayerService"`
-	App            CurrencyAmount `json:"app"`
 }
 
 // RouteLeg describes one side of the route; Router names the swap source used on that leg
@@ -92,10 +79,11 @@ type Details struct {
 }
 
 type Quote struct {
-	RequestID string  `json:"requestId"`
-	Steps     []Step  `json:"steps"`
-	Fees      Fees    `json:"fees"`
-	Details   Details `json:"details"`
+	RequestID string `json:"requestId"`
+	Steps     []Step `json:"steps"`
+	// OriginGas is omitted by Relay when zero or paid by the solver.
+	OriginGas CurrencyAmount `json:"originGas"`
+	Details   Details        `json:"details"`
 }
 
 // APIError is Relay's `{message, errorCode}` error payload.
@@ -162,7 +150,7 @@ func (c *Client) quoteRequestBody(p QuoteParams) map[string]interface{} {
 }
 
 func (c *Client) FetchQuote(ctx context.Context, p QuoteParams) (Quote, error) {
-	response, err := c.httpClient.DoPostRequest(ctx, c.baseURL+"/quote/v2", c.quoteRequestBody(p), nil, c.requestOptions()...)
+	response, err := c.httpClient.DoPostRequest(ctx, c.baseURL+quotePath, c.quoteRequestBody(p), nil, c.requestOptions()...)
 	if err != nil {
 		return Quote{}, err
 	}

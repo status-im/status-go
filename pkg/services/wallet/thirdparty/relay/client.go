@@ -17,6 +17,8 @@ const (
 
 	apiKeyHeader = "x-api-key"
 
+	quotePath = "/quote/v3"
+
 	appFeeBps = "65" // 0.65%
 )
 

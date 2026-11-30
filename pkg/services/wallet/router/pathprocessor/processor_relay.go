@@ -153,9 +153,6 @@ func validateRelayQuote(quote *relay.Quote, params ProcessorInputParams) error {
 		if step.Kind != relay.StepKindTransaction {
 			return fmt.Errorf("unsupported relay quote: %s step of kind %q", step.ID, step.Kind)
 		}
-		if len(step.Items) != 1 {
-			return fmt.Errorf("unsupported relay quote: %s step has %d items", step.ID, len(step.Items))
-		}
 		if step.ID == relay.StepIDApprove {
 			approvals++
 			if mains > 0 {
@@ -176,8 +173,8 @@ func validateRelayQuote(quote *relay.Quote, params ProcessorInputParams) error {
 	if err != nil {
 		return err
 	}
-	if main.Items[0].Data.ChainID != params.FromToken.ChainID {
-		return fmt.Errorf("unsupported relay quote: main step on chain %d, expected %d", main.Items[0].Data.ChainID, params.FromToken.ChainID)
+	if main.Data.ChainID != params.FromToken.ChainID {
+		return fmt.Errorf("unsupported relay quote: main step on chain %d, expected %d", main.Data.ChainID, params.FromToken.ChainID)
 	}
 	return nil
 }
@@ -236,7 +233,7 @@ func (s *RelayProcessor) GetContractAddress(params ProcessorInputParams) (common
 	}
 
 	if approve := relayApproveStep(quote); approve != nil {
-		data := approve.Items[0].Data
+		data := approve.Data
 		if !strings.EqualFold(data.To, params.FromToken.Address.Hex()) {
 			return common.Address{}, createRelayErrorResponse(fmt.Errorf("unsupported relay quote: approve step targets %s, expected the token %s", data.To, params.FromToken.Address.Hex()))
 		}
@@ -251,7 +248,7 @@ func (s *RelayProcessor) GetContractAddress(params ProcessorInputParams) (common
 	if err != nil {
 		return common.Address{}, createRelayErrorResponse(err)
 	}
-	to := common.HexToAddress(main.Items[0].Data.To)
+	to := common.HexToAddress(main.Data.To)
 	if !params.FromToken.IsNative() && to == params.FromToken.Address {
 		return walletCommon.ZeroAddress(), nil
 	}
@@ -311,7 +308,7 @@ func (s *RelayProcessor) PackTxInputData(params ProcessorInputParams) ([]byte, e
 	if err != nil {
 		return []byte{}, createRelayErrorResponse(err)
 	}
-	return types.Hex2Bytes(main.Items[0].Data.Data), nil
+	return types.Hex2Bytes(main.Data.Data), nil
 }
 
 // relayStepValue is the native value the main step sends: the quoted one, else the amount for a native input and zero for an ERC20 one.
@@ -325,20 +322,15 @@ func relayStepValue(data relay.StepTxData, params ProcessorInputParams) *big.Int
 	return big.NewInt(0)
 }
 
-// An ERC20 step cannot be simulated until the approval is mined, and Relay quotes
-// no gas limit for it either (its own simulation fails the same way). This stands in
-// for the fee shown until the route is re-evaluated after the approval.
+// Gas limit assumed for an ERC20 step that cannot be simulated until its approval is mined.
 const relayDefaultERC20GasLimit = 500_000
 
-// relayFallbackGas is the gas limit for a step the node cannot estimate yet: the limit
-// Relay quoted on the step, else the one behind Relay's origin-chain gas fee (fee /
-// fee cap it quoted, when the fee is in the native token), else a conservative
-// default. The second value names the source.
+// Gas limit for a step the node cannot estimate yet: quoted step gas, else origin gas / fee cap, else the default.
 func relayFallbackGas(quote *relay.Quote, data relay.StepTxData) (uint64, string) {
 	if gas, ok := relayStepGas(data); ok {
 		return gas, "quoted"
 	}
-	fee := quote.Fees.Gas
+	fee := quote.OriginGas
 	feeCap := data.MaxFeePerGas
 	feeInNative := strings.EqualFold(fee.Currency.Address, walletCommon.ZeroAddress().Hex())
 	if feeInNative && fee.Amount != nil && fee.Amount.Int != nil && fee.Amount.Sign() > 0 &&
@@ -367,7 +359,7 @@ func (s *RelayProcessor) EstimateGas(params ProcessorInputParams, input []byte) 
 	if err != nil {
 		return 0, createRelayErrorResponse(err)
 	}
-	data := main.Items[0].Data
+	data := main.Data
 	to := common.HexToAddress(data.To)
 
 	ethClient, err := s.ethClientGetter.EthClient(params.FromToken.ChainID)
@@ -411,7 +403,7 @@ func (s *RelayProcessor) GasBeforeApproval(params ProcessorInputParams) (uint64,
 	if err != nil {
 		return 0, false
 	}
-	gas, source := relayFallbackGas(quote, main.Items[0].Data)
+	gas, source := relayFallbackGas(quote, main.Data)
 	logutils.ZapLogger().Debug("relay: main step not estimable before approval, using a stand-in gas limit",
 		zap.String("requestId", quote.RequestID),
 		zap.Uint64("gasLimit", gas),
@@ -447,7 +439,7 @@ func (s *RelayProcessor) BuildTransactionV2(sendArgs *wallettypes.SendTxArgs, la
 	if err != nil {
 		return nil, 0, createRelayErrorResponse(err)
 	}
-	data := main.Items[0].Data
+	data := main.Data
 
 	if data.Value == nil || data.Value.Int == nil {
 		return nil, 0, ErrConvertingAmountToBigInt

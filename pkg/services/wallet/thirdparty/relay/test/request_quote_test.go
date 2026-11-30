@@ -17,73 +17,77 @@ import (
 )
 
 const sampleQuoteResponse = `{
-	"requestId": "0x92b99e6e1ee1deeb9531b5ad7f87091b3d71254b3176de9e8b5f6c6d0bd3a331",
+	"requestId": "0x1796029653ec2cd558c3845e6310c51fb35d45490517b3d0d7cdf1b74c7ca828",
 	"steps": [
 		{
 			"id": "approve",
-			"action": "Approve USDC",
-			"description": "Approve the router to spend USDC",
+			"action": "Confirm transaction in your wallet",
+			"description": "Sign an approval for USDC",
 			"kind": "transaction",
-			"requestId": "0x92b99e6e1ee1deeb9531b5ad7f87091b3d71254b3176de9e8b5f6c6d0bd3a331",
-			"items": [
-				{
-					"status": "incomplete",
-					"data": {
-						"from": "0x0CccD55A5Ac261Ea29136831eeaA93bfE07f5Db6",
-						"to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
-						"data": "0x095ea7b3",
-						"value": "0",
-						"maxFeePerGas": "12205661344",
-						"maxPriorityFeePerGas": "2037863396",
-						"chainId": 8453
-					}
-				}
-			]
+			"status": "incomplete",
+			"data": {
+				"from": "0x0000000000000000000000000000000000000003",
+				"to": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+				"data": "0x095ea7b3",
+				"value": "0",
+				"chainId": 1,
+				"gas": "60563",
+				"maxFeePerGas": "320309700",
+				"maxPriorityFeePerGas": "102695154"
+			}
 		},
 		{
 			"id": "swap",
 			"action": "Confirm transaction in your wallet",
-			"description": "Depositing funds to the relayer to execute the swap",
+			"description": "Swapping USDC for ETH",
 			"kind": "transaction",
-			"requestId": "0x92b99e6e1ee1deeb9531b5ad7f87091b3d71254b3176de9e8b5f6c6d0bd3a331",
-			"items": [
-				{
-					"status": "incomplete",
-					"data": {
-						"from": "0x0CccD55A5Ac261Ea29136831eeaA93bfE07f5Db6",
-						"to": "0xaaaaaaae92cc1ceef79a038017889fdd26d23d4d",
-						"data": "0x00fad611",
-						"value": "1000000000000000000",
-						"gas": 210000,
-						"maxFeePerGas": "12205661344",
-						"maxPriorityFeePerGas": "2037863396",
-						"chainId": 8453
-					},
-					"check": {
-						"endpoint": "/intents/status?requestId=0x92b99e6e1ee1deeb9531b5ad7f87091b3d71254b3176de9e8b5f6c6d0bd3a331",
-						"method": "GET"
-					}
-				}
-			]
+			"status": "incomplete",
+			"data": {
+				"from": "0x0000000000000000000000000000000000000003",
+				"to": "0x5567954cd026cebfe486062cb75848e0f1c12e58",
+				"data": "0xf9e4bab4",
+				"value": "0",
+				"chainId": 1,
+				"gas": "393279",
+				"maxFeePerGas": "320309700",
+				"maxPriorityFeePerGas": "102695154"
+			},
+			"check": {
+				"endpoint": "/intents/status/v3?requestId=0x1796029653ec2cd558c3845e6310c51fb35d45490517b3d0d7cdf1b74c7ca828",
+				"method": "GET"
+			}
 		}
 	],
 	"fees": {
-		"gas": {"currency": {"chainId": 8453, "address": "0x0000000000000000000000000000000000000000", "symbol": "ETH", "decimals": 18}, "amount": "20000000000000", "amountUsd": "0.05"},
-		"relayer": {"currency": {"chainId": 8453, "address": "0x0000000000000000000000000000000000000000", "symbol": "ETH", "decimals": 18}, "amount": "30000000000000", "amountUsd": "0.07"},
-		"app": {"currency": {"chainId": 8453, "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "symbol": "USDC", "decimals": 6}, "amount": "6200", "amountUsd": "0.0062"}
+		"swap": {"usd": "0", "amount": "0", "amountFormatted": "0"},
+		"execution": {"usd": "0", "amount": "0", "amountFormatted": "0"},
+		"platform": {"usd": "0", "amount": "0", "amountFormatted": "0"},
+		"app": {"usd": "-0.010725", "amount": "10725", "amountFormatted": "0.010725"},
+		"sponsored": {"usd": "0", "amount": "0", "amountFormatted": "0"},
+		"currency": {"chainId": 1, "address": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "symbol": "USDC", "decimals": 6}
 	},
 	"details": {
 		"operation": "swap",
-		"sender": "0x0CccD55A5Ac261Ea29136831eeaA93bfE07f5Db6",
-		"recipient": "0x0CccD55A5Ac261Ea29136831eeaA93bfE07f5Db6",
-		"timeEstimate": 15,
-		"currencyIn": {"currency": {"chainId": 8453, "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "symbol": "USDC", "decimals": 6}, "amount": "1000000", "amountUsd": "1.00"},
-		"currencyOut": {"currency": {"chainId": 8453, "address": "0x0000000000000000000000000000000000000000", "symbol": "ETH", "decimals": 18}, "amount": "300000000000000", "minimumAmount": "298500000000000", "amountUsd": "0.99"},
-		"rate": "0.0003",
+		"sender": "0x0000000000000000000000000000000000000003",
+		"recipient": "0x0000000000000000000000000000000000000003",
+		"currencyIn": {"currency": {"chainId": 1, "address": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "symbol": "USDC", "decimals": 6}, "amount": "1000000", "amountUsd": null, "minimumAmount": "1000000"},
+		"currencyOut": {"currency": {"chainId": 1, "address": "0x0000000000000000000000000000000000000000", "symbol": "ETH", "decimals": 18}, "amount": "300000000000000", "amountUsd": null, "minimumAmount": "298500000000000"},
+		"totalImpact": null,
+		"swapImpact": null,
+		"rate": "2e-9",
+		"timeEstimate": 12,
+		"userBalance": "0",
+		"isFixedRate": false,
 		"route": {
-			"origin": {"inputCurrency": {"amount": "1000000"}, "outputCurrency": {"amount": "300000000000000"}, "router": "0x"},
+			"origin": {"inputCurrency": {"amount": "1000000", "amountUsd": null}, "outputCurrency": {"amount": "300000000000000", "amountUsd": null}, "router": "0x"},
 			"destination": {"inputCurrency": {"amount": "300000000000000"}, "outputCurrency": {"amount": "300000000000000"}, "router": "kyberswap"}
 		}
+	},
+	"originGas": {
+		"currency": {"chainId": 1, "address": "0x0000000000000000000000000000000000000000", "symbol": "ETH", "decimals": 18},
+		"amount": "125971078506300",
+		"amountUsd": "0.208291",
+		"minimumAmount": "125971078506300"
 	}
 }`
 
@@ -91,39 +95,52 @@ func TestDecodeQuote(t *testing.T) {
 	var quote relay.Quote
 	require.NoError(t, json.Unmarshal([]byte(sampleQuoteResponse), &quote))
 
-	require.Equal(t, "0x92b99e6e1ee1deeb9531b5ad7f87091b3d71254b3176de9e8b5f6c6d0bd3a331", quote.RequestID)
+	require.Equal(t, "0x1796029653ec2cd558c3845e6310c51fb35d45490517b3d0d7cdf1b74c7ca828", quote.RequestID)
 	require.Len(t, quote.Steps, 2)
 
 	approve := quote.Steps[0]
 	require.Equal(t, relay.StepIDApprove, approve.ID)
 	require.Equal(t, relay.StepKindTransaction, approve.Kind)
-	require.Len(t, approve.Items, 1)
-	require.Equal(t, "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", approve.Items[0].Data.To)
-	require.Equal(t, "0", approve.Items[0].Data.Value.String())
-	require.Nil(t, approve.Items[0].Data.Gas)
+	require.Equal(t, "incomplete", approve.Status)
+	require.Equal(t, "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", approve.Data.To)
+	require.Equal(t, "0", approve.Data.Value.String())
+	require.Equal(t, "60563", approve.Data.Gas.String())
+	require.Empty(t, approve.Check.Endpoint)
 
 	swap := quote.Steps[1]
 	require.Equal(t, "swap", swap.ID)
-	data := swap.Items[0].Data
-	require.Equal(t, "0xaaaaaaae92cc1ceef79a038017889fdd26d23d4d", data.To)
-	require.Equal(t, "0x00fad611", data.Data)
-	require.Equal(t, "1000000000000000000", data.Value.String())
-	require.Equal(t, "210000", data.Gas.String())
-	require.Equal(t, "12205661344", data.MaxFeePerGas.String())
-	require.Equal(t, uint64(8453), data.ChainID)
-	require.Equal(t, "GET", swap.Items[0].Check.Method)
+	require.Equal(t, "0x5567954cd026cebfe486062cb75848e0f1c12e58", swap.Data.To)
+	require.Equal(t, "0xf9e4bab4", swap.Data.Data)
+	require.Equal(t, "0", swap.Data.Value.String())
+	require.Equal(t, "393279", swap.Data.Gas.String())
+	require.Equal(t, "320309700", swap.Data.MaxFeePerGas.String())
+	require.Equal(t, uint64(1), swap.Data.ChainID)
+	require.Equal(t, "GET", swap.Check.Method)
+	require.Contains(t, swap.Check.Endpoint, "/intents/status/v3?requestId=")
 
-	require.Equal(t, "20000000000000", quote.Fees.Gas.Amount.String())
-	require.Equal(t, "6200", quote.Fees.App.Amount.String())
-	require.Equal(t, uint64(8453), quote.Fees.App.Currency.ChainID)
+	require.Equal(t, "125971078506300", quote.OriginGas.Amount.String())
+	require.Equal(t, "0x0000000000000000000000000000000000000000", quote.OriginGas.Currency.Address)
 
 	require.Equal(t, "swap", quote.Details.Operation)
-	require.EqualValues(t, 15, quote.Details.TimeEstimate)
+	require.EqualValues(t, 12, quote.Details.TimeEstimate)
+	require.Equal(t, "2e-9", quote.Details.Rate)
 	require.Equal(t, "1000000", quote.Details.CurrencyIn.Amount.String())
+	require.Empty(t, quote.Details.CurrencyIn.AmountUsd) // null: unknown, not zero
 	require.Equal(t, "300000000000000", quote.Details.CurrencyOut.Amount.String())
 	require.Equal(t, "298500000000000", quote.Details.CurrencyOut.MinimumAmount.String())
 	require.Equal(t, "0x", quote.Details.Route.Origin.Router)
 	require.Equal(t, "kyberswap", quote.Details.Route.Destination.Router)
+}
+
+func TestDecodeBridgeQuoteWithoutOriginGas(t *testing.T) {
+	const body = `{"requestId":"0x01","steps":[{"id":"deposit","kind":"transaction","status":"incomplete",
+		"data":{"to":"0xaaaaaaae92cc1ceef79a038017889fdd26d23d4d","data":"0x00fad611","value":"1000","chainId":8453}}],"details":{}}`
+	var quote relay.Quote
+	require.NoError(t, json.Unmarshal([]byte(body), &quote))
+	require.Len(t, quote.Steps, 1)
+	require.Equal(t, "1000", quote.Steps[0].Data.Value.String())
+	require.Nil(t, quote.Steps[0].Data.Gas)
+	require.Nil(t, quote.OriginGas.Amount)
 }
 
 func TestDecodeQuoteTimeEstimateFormats(t *testing.T) {
@@ -162,7 +179,7 @@ func quoteBodySeenBy(t *testing.T, client func(baseURL string) *relay.Client, p 
 	t.Helper()
 	var body map[string]interface{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/quote/v2", r.URL.Path)
+		require.Equal(t, "/quote/v3", r.URL.Path)
 		require.Equal(t, http.MethodPost, r.Method)
 		require.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -225,27 +242,37 @@ func TestQuoteRequestBodyDefaults(t *testing.T) {
 }
 
 func TestFetchQuoteAPIError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, err := w.Write([]byte(`{"message":"No routes found","errorCode":"NO_SWAP_ROUTES_FOUND"}`))
-		require.NoError(t, err)
-	}))
-	defer srv.Close()
+	for _, tc := range []struct {
+		status  int
+		code    string
+		message string
+	}{
+		{http.StatusBadRequest, "NO_SWAP_ROUTES_FOUND", "No routes found"},
+		{http.StatusUnauthorized, "UNAUTHORIZED_QUOTE", "Unauthorized: Check API Key or API session"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				require.NoError(t, json.NewEncoder(w).Encode(map[string]string{"message": tc.message, "errorCode": tc.code}))
+			}))
+			defer srv.Close()
 
-	client := relay.NewClientWithBaseURL(srv.URL, walletCommon.BaseMainnet, relay.ReferrerDev, "")
+			client := relay.NewClientWithBaseURL(srv.URL, walletCommon.BaseMainnet, relay.ReferrerDev, "")
 
-	_, err := client.FetchQuote(context.Background(), baseQuoteParams())
-	require.Error(t, err)
-	var apiErr *relay.APIError
-	require.True(t, errors.As(err, &apiErr))
-	require.Equal(t, "NO_SWAP_ROUTES_FOUND", apiErr.Code)
-	require.Equal(t, "No routes found", apiErr.Message)
-	require.Contains(t, err.Error(), "NO_SWAP_ROUTES_FOUND")
+			_, err := client.FetchQuote(context.Background(), baseQuoteParams())
+			require.Error(t, err)
+			var apiErr *relay.APIError
+			require.True(t, errors.As(err, &apiErr))
+			require.Equal(t, tc.code, apiErr.Code)
+			require.Equal(t, tc.message, apiErr.Message)
+			require.Contains(t, err.Error(), tc.code)
+		})
+	}
 }
 
 func TestFetchQuoteDecodesSteps(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/quote/v2", r.URL.Path)
+		require.Equal(t, "/quote/v3", r.URL.Path)
 		require.Equal(t, http.MethodPost, r.Method)
 		_, err := w.Write([]byte(sampleQuoteResponse))
 		require.NoError(t, err)
