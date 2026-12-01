@@ -222,6 +222,34 @@ func (s *LinkPreviewsTestSuite) Test_GetLinks() {
 				},
 			}},
 		},
+
+		// Duplicates: each URL is listed once, in the order it first appears.
+		{
+			args: "https://status.im/test https://status.im/test https://www.youtube.com/watch?v=mzOyYtfXkb0",
+			expected: &URLsUnfurlPlan{URLs: []URLUnfurlingMetadata{
+				{
+					URL:               "https://status.im/test",
+					Permission:        URLUnfurlingAllowed,
+					IsStatusSharedURL: false,
+				},
+				{
+					URL:               "https://www.youtube.com/watch?v=mzOyYtfXkb0",
+					Permission:        URLUnfurlingAllowed,
+					IsStatusSharedURL: false,
+				},
+			}},
+		},
+		// URLs that normalize to the same URL (host case, trailing slash).
+		{
+			args: "https://STATUS.im/test https://status.im/test/",
+			expected: &URLsUnfurlPlan{URLs: []URLUnfurlingMetadata{
+				{
+					URL:               "https://status.im/test",
+					Permission:        URLUnfurlingAllowed,
+					IsStatusSharedURL: false,
+				},
+			}},
+		},
 	}
 
 	for _, ex := range examples {
