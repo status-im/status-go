@@ -1993,7 +1993,8 @@ func (db sqlitePersistence) latestIncomingMessageClock(chatID string) (uint64, e
 	return clock, nil
 }
 
-func (db sqlitePersistence) latestIncomingThreadMessageClock(chatID string, threadID string) (uint64, error) {
+func (db sqlitePersistence) latestThreadReadClock(chatID string, threadID string) (uint64, error) {
+	// Marking a thread unread can also clear the seen flag on outgoing replies.
 	var clock uint64
 	err := db.db.QueryRow(`
 		SELECT
@@ -2001,7 +2002,7 @@ func (db sqlitePersistence) latestIncomingThreadMessageClock(chatID string, thre
 		FROM
 			user_messages
 		WHERE
-			local_chat_id = ? AND thread_id = ? AND outgoing_status = ''
+			local_chat_id = ? AND thread_id = ? AND (outgoing_status = '' OR seen = 0)
 		ORDER BY clock_value DESC
 		LIMIT 1`, chatID, threadID).Scan(&clock)
 	if err != nil {

@@ -3887,10 +3887,6 @@ func (m *Messenger) latestIncomingMessageClock(chatID string) (uint64, error) {
 	return m.persistence.latestIncomingMessageClock(chatID)
 }
 
-func (m *Messenger) latestIncomingThreadMessageClock(chatID string, threadID string) (uint64, error) {
-	return m.persistence.latestIncomingThreadMessageClock(chatID, threadID)
-}
-
 func (m *Messenger) MessageByChatID(chatID, threadID, cursor string, limit int) ([]*common.Message, string, error) {
 	chat, err := m.persistence.Chat(chatID)
 	if err != nil {
@@ -4522,7 +4518,7 @@ func (m *Messenger) MarkThreadRead(ctx context.Context, chatID string, threadID 
 		return nil, ErrChatNotFoundError
 	}
 
-	clock, err := m.latestIncomingThreadMessageClock(chatID, threadID)
+	clock, err := m.persistence.latestThreadReadClock(chatID, threadID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
