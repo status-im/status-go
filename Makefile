@@ -100,6 +100,7 @@ export GOPATH ?= $(HOME)/go
 export GOPROXY ?= https://proxy.golang.org|direct
 
 GIT_ROOT ?= $(dir $(realpath $(lastword $(MAKEFILE_LIST))))
+GIT_HOOKS_DIR ?= $(shell git -C "$(GIT_ROOT)" rev-parse --git-path hooks)
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD)
 GIT_AUTHOR ?= $(shell git config user.email || echo $$USER)
 
@@ -775,9 +776,13 @@ migration-wallet:
 install-git-hooks: SHELL := /bin/sh
 install-git-hooks:
 	@ln -sf $(if $(filter $(detected_OS), Linux),-r,) \
-		$(GIT_ROOT)/githooks/* $(GIT_ROOT)/.git/hooks
+		$(GIT_ROOT)/githooks/* $(GIT_HOOKS_DIR)
 
+# Do not install repository hooks when Make is run from a submodule or worktree:
+# its .git file points at the host repository's Git metadata.
+ifneq ($(wildcard $(GIT_ROOT)/.git/config),)
 -include install-git-hooks
+endif
 .PHONY: install-git-hooks
 
 migration-protocol: DEFAULT_PROTOCOL_PATH := internal/protocol/migrations/sqlite
