@@ -48,18 +48,18 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1796066425,
-        "narHash": "sha256-NU9FgVU66QZsAarKI7GaEXqYoFVUPTwyaveYCOiGBr0=",
-        "ref": "fix/sds-corrupt-state-recovery",
-        "rev": "099c5a20b8dbe91024353773a7e4bc0f3416404f",
-        "revCount": 125,
+        "lastModified": 1796137263,
+        "narHash": "sha256-xHRIUpK8uVICklK5cnhfW2MMRg2+JGzECnBn6kIey4s=",
+        "ref": "master",
+        "rev": "ca0766f63485a518e93135d3be366d74d37da1fc",
+        "revCount": 122,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/logos-messaging/nim-sds"
       },
       "original": {
-        "ref": "fix/sds-corrupt-state-recovery",
-        "rev": "099c5a20b8dbe91024353773a7e4bc0f3416404f",
+        "ref": "master",
+        "rev": "ca0766f63485a518e93135d3be366d74d37da1fc",
         "submodules": true,
         "type": "git",
         "url": "https://github.com/logos-messaging/nim-sds"
