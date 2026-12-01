@@ -5,6 +5,7 @@ import pytest
 from tenacity import retry, stop_after_delay, wait_fixed
 
 from clients.status_backend import StatusBackend
+from utils.config import Config
 
 
 @pytest.mark.rpc
@@ -86,10 +87,15 @@ class TestDiscovery:
             if pid in full_ids:
                 # Full clients should discover all other clients and boot nodes
                 expected = (all_node_ids | boot_ids) - {pid}
+                if Config.light_client_full_peers:
+                    # Light clients then check their own links to full clients.
+                    expected -= all_node_ids - full_ids
             else:
                 # Light clients should discover only full clients and boot nodes
                 expected = boot_ids | full_ids
             expected_by_node[pid] = expected
+
+        light_full_peers = Config.light_client_full_peers or full_count
 
         # Check using tenacity.retry, logs peers on each iteration
         @retry(stop=stop_after_delay(120), wait=wait_fixed(1), reraise=True)
@@ -104,7 +110,11 @@ class TestDiscovery:
                 peer_names = [known_nodes.get(peer, peer[-5:]) for peer in peers]
                 logging.info(f"Checking node {known_nodes[peer_id]} peers: {peer_names}")
 
-                if peers >= expected_by_node[peer_id]:
+                if peer_id in full_ids:
+                    ok = peers >= expected_by_node[peer_id]
+                else:
+                    ok = peers >= boot_ids and len(peers & full_ids) >= light_full_peers
+                if ok:
                     logging.info(f"Node {known_nodes[peer_id]} discovered peers as expected")
                     nodes.pop(peer_id)
                     continue

@@ -87,6 +87,8 @@ jobs:
         backend: [go-waku, logos-delivery]
     env:
       FUNCTIONAL_TESTS_SHARD: ${{ matrix.shard }}/5
+      # logos-delivery light clients keep 2 filter peers per shard.
+      FUNCTIONAL_TESTS_LIGHT_CLIENT_FULL_PEERS: ${{ matrix.backend == 'logos-delivery' && '2' || '' }}
       FUNCTIONAL_TESTS_SKIP_IMAGE_BUILD: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -145,6 +147,8 @@ jobs:
         backend: [go-waku, logos-delivery]
     env:
       FUNCTIONAL_TESTS_SHARD: ${{ matrix.shard }}/2
+      # logos-delivery light clients keep 2 filter peers per shard.
+      FUNCTIONAL_TESTS_LIGHT_CLIENT_FULL_PEERS: ${{ matrix.backend == 'logos-delivery' && '2' || '' }}
       FUNCTIONAL_TESTS_SKIP_IMAGE_BUILD: true
       PEER_REFS: ${{ matrix.peer }}
       # A release never changes, so its image is built once and kept in the registry.

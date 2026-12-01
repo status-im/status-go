@@ -90,6 +90,13 @@ def pytest_addoption(parser):
         help="When set, will disable overriding the networks to use Anvil and use default status-backend networks",
         default=False,
     )
+    parser.addoption(
+        "--light-client-full-peers",
+        action="store",
+        type=int,
+        help="Full clients a light client must connect to in test_discovery. Default: $FUNCTIONAL_TESTS_LIGHT_CLIENT_FULL_PEERS or all",
+        default=os.environ.get("FUNCTIONAL_TESTS_LIGHT_CLIENT_FULL_PEERS") or None,
+    )
 
 
 def _status_backend_url_generator(urls) -> Iterator[str]:
@@ -113,6 +120,7 @@ def pytest_configure(config):
     Config.waku_fleet = config.getoption("--waku-fleet")
     Config.push_fleets_config = config.getoption("--push-fleets-config")
     Config.disable_override_networks = config.getoption("--disable-override-networks")
+    Config.light_client_full_peers = config.getoption("--light-client-full-peers")
     Config.base_dir = os.path.dirname(os.path.abspath(__file__))  # schemas directory
 
 
