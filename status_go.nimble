@@ -27,4 +27,4 @@ requires "chronos#0de7b335d0ad5557ad5ba71a4b7662f7b201750e"
 # which configures it without its test executables.
 requires "https://github.com/logos-storage/nim-leopard#3a24aa1f4b7ce227e8d30c51357ae241cf6b478d"
 # liblogosdelivery, which a caller builds with plain nim c.
-requires "https://github.com/jrainville/logos-delivery#3109a84d66627b9c2a7925eb4e97b87c35d78708"
+requires "https://github.com/logos-messaging/logos-delivery#cbed6963e9f6e9eba73c0b43ff3bbe90291f7786"
