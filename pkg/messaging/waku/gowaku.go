@@ -302,9 +302,8 @@ func New(nodeKey *ecdsa.PrivateKey, cfg *Config, logger *zap.Logger, ts timesour
 		return nil, fmt.Errorf("failed to setup the network interface: %v", err)
 	}
 
-	libp2pOpts := node.DefaultLibP2POptions
+	libp2pOpts := libp2pOptions(cfg.IsLightClient())
 	libp2pOpts = append(libp2pOpts, libp2p.BandwidthReporter(waku.traffic))
-	libp2pOpts = append(libp2pOpts, libp2p.NATPortMap())
 
 	opts := []node.WakuNodeOption{
 		node.WithLibP2POptions(libp2pOpts...),
@@ -965,6 +964,9 @@ func (w *Waku) Start() error {
 			w,
 			w.node.FilterLightnode(),
 			filterapi.WithBatchInterval(300*time.Millisecond))
+
+		w.wg.Add(1)
+		go w.runFilterHeartbeat()
 	}
 
 	err = w.setupRelaySubscriptions()
