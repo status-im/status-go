@@ -110,7 +110,7 @@ func TestSendPublicSDSHintSaveFailurePreservesSendCompletion(t *testing.T) {
 			segmentation.NewSQLitePersistence(db), logger,
 		),
 		Encryption: encryption.New(encryption.NewSQLitePersistence(db), "installation-1", logger, trace.NewNoopTracer()),
-	}, logger, trace.NewNoopTracer())
+	}, common.NewSQLiteMessageConfirmationPersistence(db), logger, trace.NewNoopTracer())
 	sent, unsubscribe := pubsub.Subscribe[SentMessage](sender.Publisher(), 1)
 	defer unsubscribe()
 	params := messagingtypes.SendPublicParams{

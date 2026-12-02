@@ -47,7 +47,7 @@ func TestSQLiteMigrateCreatesSDSChannelStateAndRetrievalHintTables(t *testing.T)
 	t.Cleanup(func() { require.NoError(t, cleanup()) })
 
 	require.NoError(t, SQLiteMigrate(db, 0))
-	for _, table := range []string{"sds_channel_metadata", "sds_channel_history", "sds_retrieval_hints"} {
+	for _, table := range []string{"sds_channel_metadata", "sds_channel_history", "sds_retrieval_hints", "sds_pending_retrieval_hints"} {
 		var found string
 		err := db.QueryRow(
 			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
