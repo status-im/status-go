@@ -60,6 +60,53 @@ func (s *MessengerSDSProcessingSuite) sdsApplication(message proto.Message, mess
 	return application
 }
 
+func (s *MessengerSDSProcessingSuite) TestSDSAuthorizationRefreshesCachedCommunityState() {
+	community, chat := s.sdsCommunity()
+	_, err := community.UpsertTokenPermission(&protobuf.CommunityTokenPermission{
+		Id: "posting", Type: protobuf.CommunityTokenPermission_CAN_VIEW_AND_POST_CHANNEL,
+		ChatIds: []string{chat.ID},
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(s.m.communitiesManager.SaveCommunity(community))
+	member, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+	authorizer := communitySDSAuthorizer{messenger: s.m}
+	sync := sds.AuthorizationMessage{
+		ChannelID:            community.IDString(),
+		AuthorizationContext: crypto.FromECDSAPub(&member.PublicKey),
+	}
+	post := sync
+	post.Content = s.sdsApplication(&protobuf.ChatMessage{
+		ChatId: chat.ID, MessageType: protobuf.MessageType_COMMUNITY_CHAT,
+	}, protobuf.ApplicationMetadataMessage_CHAT_MESSAGE, member)
+
+	check := func(message sds.AuthorizationMessage, want bool) {
+		allowed, err := authorizer.Authorize(message)
+		s.Require().NoError(err)
+		s.Require().Equal(want, allowed)
+	}
+	check(sync, false)
+
+	_, err = community.AddMember(&member.PublicKey, nil, 0)
+	s.Require().NoError(err)
+	_, err = community.AddMemberToChat(chat.CommunityChatID(), &member.PublicKey, nil, protobuf.CommunityMember_CHANNEL_ROLE_POSTER)
+	s.Require().NoError(err)
+	s.Require().NoError(s.m.communitiesManager.SaveCommunity(community))
+	check(sync, true)
+	check(post, true)
+
+	_, err = community.AddMemberToChat(chat.CommunityChatID(), &member.PublicKey, nil, protobuf.CommunityMember_CHANNEL_ROLE_VIEWER)
+	s.Require().NoError(err)
+	s.Require().NoError(s.m.communitiesManager.SaveCommunity(community))
+	check(post, false)
+	check(sync, true)
+
+	_, err = community.BanUserFromCommunity(&member.PublicKey, &protobuf.CommunityBanInfo{})
+	s.Require().NoError(err)
+	s.Require().NoError(s.m.communitiesManager.SaveCommunity(community))
+	check(sync, false)
+}
+
 func (s *MessengerSDSProcessingSuite) TestSDSCommunityPostingPermissions() {
 	community, chat := s.sdsCommunity()
 	_, err := community.UpsertTokenPermission(&protobuf.CommunityTokenPermission{
