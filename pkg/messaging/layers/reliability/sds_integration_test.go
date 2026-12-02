@@ -309,3 +309,64 @@ func TestSDSDuplicateIsNotReaddedAfterManagerRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, channel.MessageHistory, 1)
 }
+
+func TestSDSRestoresCausalHistoryAndFIFOAfterManagerRestart(t *testing.T) {
+	const (
+		channelID   = "history-order"
+		historySize = 500 // Default nim-sds message history capacity.
+		recoveredID = sds.MessageID("late-recovery")
+	)
+	db := newSDSStateTestDB(t)
+	persistence := NewSQLitePersistence(db)
+	newManager := func(storage sds.PersistenceCallbacks) *sds.ReliabilityManager {
+		t.Helper()
+		manager, err := sds.NewReliabilityManager(zap.NewNop(), storage)
+		require.NoError(t, err)
+		return manager
+	}
+	wrap := func(manager *sds.ReliabilityManager, id sds.MessageID) []byte {
+		t.Helper()
+		wrapped, err := manager.WrapOutgoingMessage([]byte("payload"), id, channelID)
+		require.NoError(t, err)
+		return wrapped
+	}
+	sender := newManager(nil)
+	t.Cleanup(func() { require.NoError(t, sender.Cleanup()) })
+	recoveredSender := newManager(nil)
+	t.Cleanup(func() { require.NoError(t, recoveredSender.Cleanup()) })
+	recovered := wrap(recoveredSender, recoveredID)
+	func() {
+		receiver := newManager(persistence)
+		defer func() { require.NoError(t, receiver.Cleanup()) }()
+		for i := 0; i < historySize-1; i++ {
+			id := sds.MessageID(fmt.Sprintf("ordered-%03d", i))
+			_, err := receiver.UnwrapReceivedMessage(wrap(sender, id))
+			require.NoError(t, err)
+		}
+		_, err := receiver.UnwrapReceivedMessage(recovered)
+		require.NoError(t, err)
+	}()
+
+	restarted := newManager(persistence)
+	t.Cleanup(func() { require.NoError(t, restarted.Cleanup()) })
+	probe := wrap(restarted, "probe")
+
+	observer := newManager(nil)
+	t.Cleanup(func() { require.NoError(t, observer.Cleanup()) })
+	observed, err := observer.UnwrapReceivedMessage(probe)
+	require.NoError(t, err)
+	require.NotNil(t, observed.MissingDeps)
+	require.Condition(t, func() bool {
+		for _, dependency := range *observed.MissingDeps {
+			if dependency.MessageID == recoveredID {
+				return true
+			}
+		}
+		return false
+	}, "the late recovery should be advertised in recent causal history")
+
+	var firstRemaining string
+	require.NoError(t, db.QueryRow(`SELECT message_id FROM sds_channel_history
+		WHERE channel_id = ? ORDER BY insertion_seq LIMIT 1`, channelID).Scan(&firstRemaining))
+	require.Equal(t, "ordered-001", firstRemaining)
+}

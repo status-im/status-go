@@ -86,10 +86,11 @@ func (p *SQLitePersistence) LoadChannel(channelID string) (sds.ChannelData, erro
 		return sds.ChannelData{}, fmt.Errorf("load SDS channel metadata: %w", err)
 	}
 
+	// Native SDS rebuilds its FIFO history in the order returned here.
 	rows, err := p.db.Query(
 		`SELECT message FROM sds_channel_history
 		WHERE channel_id = ?
-		ORDER BY lamport_timestamp, message_id`,
+		ORDER BY insertion_seq`,
 		channelID,
 	)
 	if err != nil {
