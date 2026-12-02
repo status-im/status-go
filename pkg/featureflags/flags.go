@@ -5,5 +5,5 @@ const (
 	EnableNewsFeed = true
 
 	// EnableSDSPeriodicSync controls periodic community sync publication.
-	EnableSDSPeriodicSync = false
+	EnableSDSPeriodicSync = true
 )
