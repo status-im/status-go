@@ -69,7 +69,7 @@ type sdsRetrievalHintPersistenceStub struct {
 	hashes map[string][][]byte
 }
 
-func (*sdsRetrievalHintPersistenceStub) SaveSDSMessageReceived(string, string) error {
+func (*sdsRetrievalHintPersistenceStub) SaveSDSMessageReceived(string, string, [][]byte) error {
 	return nil
 }
 

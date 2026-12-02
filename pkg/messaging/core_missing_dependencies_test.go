@@ -11,6 +11,7 @@ import (
 	"github.com/golang/protobuf/proto"
 	mvdsnode "github.com/status-im/mvds/node"
 	"github.com/stretchr/testify/require"
+	"github.com/waku-org/sds-go-bindings/sds"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -72,7 +73,7 @@ func TestMissingDepsFetcher_ExpiredReceiptUsesNormalRecovery(t *testing.T) {
 	require.NoError(t, SQLiteMigrate(db, 0))
 	store := reliability.NewSQLiteRetrievalHintPersistence(db)
 	expiredMessageID := cryptotypes.EncodeHex(crypto.Keccak256([]byte("expired")))
-	require.NoError(t, store.SaveSDSMessageReceived("channel", expiredMessageID))
+	require.NoError(t, store.SaveSDSMessageReceived("channel", expiredMessageID, [][]byte{{1}}))
 	_, err = db.Exec("UPDATE sds_received_messages SET received_at = ?",
 		time.Now().Add(-types.StoreMessageRetention).Unix())
 	require.NoError(t, err)
@@ -81,7 +82,7 @@ func TestMissingDepsFetcher_ExpiredReceiptUsesNormalRecovery(t *testing.T) {
 	r := &fakeSDSDependencyReconciler{lookup: store.IsSDSMessageReceived}
 	m.reconciler = r
 	m.enqueueDependencies("channel", []reliability.MissingDependency{
-		{MessageID: "expired", EnvelopeHashes: []string{"missing-envelope"}},
+		{MessageID: expiredMessageID, EnvelopeHashes: []string{"missing-envelope"}},
 	})
 	clock.advance(missingDepsBatchDelay)
 	m.reconcile()
@@ -316,7 +317,7 @@ func TestMissingDepsFetcher_FreshSDSManagerWithLocalHistory(t *testing.T) {
 			previous := newReliability(zap.NewNop())
 			_, err = previous.UnwrapPayloadFromSDS(localWrapped)
 			require.NoError(t, err)
-			require.NoError(t, previous.RecordSDSMessageReceived(channelID, localID))
+			require.NoError(t, previous.RecordSDSMessageReceived(channelID, localID, [][]byte{localID}))
 			previous.Close()
 
 			var missingWrapped, missingID []byte
@@ -384,6 +385,76 @@ func TestMissingDepsFetcher_FreshSDSManagerWithLocalHistory(t *testing.T) {
 			}, 5*time.Second, time.Millisecond)
 		})
 	}
+}
+
+func TestMissingDepsFetcher_LongChainStillRecoversOldestDependency(t *testing.T) {
+	db, err := testutils.SetupTestMemorySQLDB(testutils.NewTestDBInitializer(nil))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(t, SQLiteMigrate(db, 0))
+	store := reliability.NewSQLitePersistence(db)
+	fetcher := &fakeMissingDependencyFetcher{}
+	worker, clock := newTestMissingDepsFetcher(fetcher)
+	newManager := func(handler reliability.MissingDependenciesHandler, persistence ...sds.PersistenceCallbacks) *reliability.Reliability {
+		t.Helper()
+		key, err := crypto.GenerateKey()
+		require.NoError(t, err)
+		manager, err := reliability.NewReliability(mvdsnode.NewSQLitePersistence(db), key, handler, zap.NewNop(), persistence...)
+		require.NoError(t, err)
+		t.Cleanup(manager.Close)
+		return manager
+	}
+	sender := newManager(func(string, []reliability.MissingDependency, string) error { return nil })
+	sender.SetRetrievalHintProvider(func(id string) []byte {
+		hint, err := proto.Marshal(&reliabilitypb.RetrievalHint{EnvelopeHashes: [][]byte{[]byte(id)}})
+		require.NoError(t, err)
+		return hint
+	})
+	receiver := newManager(func(_ string, deps []reliability.MissingDependency, channel string) error {
+		worker.enqueueDependencies(channel, deps)
+		return nil
+	}, store)
+	receiver.SetSDSRetrievalHintPersistence(store)
+	worker.reconciler = receiver
+
+	const channel = "long-chain"
+	const messageCount = 13 // Longer than the native 10-entry causal history.
+	var wrapped, ids [messageCount][]byte
+	for i := range wrapped {
+		wrapped[i], ids[i], err = sender.WrapPayloadForSDS([]byte(fmt.Sprintf("message-%d", i)), channel)
+		require.NoError(t, err)
+	}
+	deliver := func(i int) {
+		t.Helper()
+		_, err := receiver.UnwrapPayloadFromSDS(wrapped[i])
+		require.NoError(t, err)
+		require.NoError(t, receiver.RecordSDSMessageReceived(channel, ids[i], [][]byte{ids[i]}))
+	}
+	for i := messageCount - 1; i > 0; i-- {
+		deliver(i)
+	}
+	require.Eventually(t, func() bool {
+		worker.mu.Lock()
+		defer worker.mu.Unlock()
+		return len(worker.dependencies) == messageCount-1
+	}, 5*time.Second, time.Millisecond)
+
+	history, err := store.LoadChannel(channel)
+	require.NoError(t, err)
+	require.Empty(t, history.MessageHistory)
+	clock.advance(missingDepsBatchDelay)
+	worker.reconcile()
+	history, err = store.LoadChannel(channel)
+	require.NoError(t, err)
+	require.Len(t, history.MessageHistory, 2, "later messages can be released before the oldest predecessor")
+
+	fetcher.onFetch = func(int) { deliver(0) }
+	clock.advance(missingDepsBatchDelay)
+	require.True(t, step(t, worker))
+	require.Equal(t, [][]string{{cryptotypes.EncodeHex(ids[0])}}, fetcher.fetches)
+	history, err = store.LoadChannel(channel)
+	require.NoError(t, err)
+	require.Len(t, history.MessageHistory, messageCount)
 }
 
 func (f *fakeMissingDependencyFetcher) EnvelopesSeen(hashes []string) map[string]bool {

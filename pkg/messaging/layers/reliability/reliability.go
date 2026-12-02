@@ -124,15 +124,15 @@ func (r *Reliability) SDSEnvelopeHashes(channelID, messageID string) ([][]byte, 
 	return store.LoadSDSRetrievalHints(channelID, messageID)
 }
 
-// RecordSDSMessageReceived records a complete payload that passed SDS unwrap.
-func (r *Reliability) RecordSDSMessageReceived(channelID string, messageID []byte) error {
+// RecordSDSMessageReceived saves the receipt and envelope hashes for a complete inbound unwrap.
+func (r *Reliability) RecordSDSMessageReceived(channelID string, messageID []byte, envelopeHashes [][]byte) error {
 	r.retrievalHintPersistenceMu.RLock()
 	store := r.retrievalHintStore
 	r.retrievalHintPersistenceMu.RUnlock()
 	if store == nil {
 		return nil
 	}
-	return store.SaveSDSMessageReceived(channelID, cryptotypes.EncodeHex(messageID))
+	return store.SaveSDSMessageReceived(channelID, cryptotypes.EncodeHex(messageID), envelopeHashes)
 }
 
 // IsSDSMessageReceived checks complete inbound unwraps, independent of bounded SDS history.

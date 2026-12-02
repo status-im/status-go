@@ -58,9 +58,12 @@ type testSDSRetrievalHintPersistence struct {
 	receiveError error
 }
 
-func (p *testSDSRetrievalHintPersistence) SaveSDSMessageReceived(channelID, messageID string) error {
+func (p *testSDSRetrievalHintPersistence) SaveSDSMessageReceived(channelID, messageID string, envelopeHashes [][]byte) error {
 	if p.receiveError != nil {
 		return p.receiveError
+	}
+	if err := p.SaveSDSRetrievalHints(channelID, messageID, envelopeHashes); err != nil {
+		return err
 	}
 	if p.received == nil {
 		p.received = make(map[string]bool)
@@ -733,7 +736,7 @@ func (s *ProcessorSuite) TestSDSHintSaveFailureDoesNotPreventDelivery() {
 				}
 			}
 
-			entries := logs.FilterMessage("failed to persist received SDS retrieval hints").All()
+			entries := logs.FilterMessage("failed to persist received SDS message and retrieval hints").All()
 			s.Require().Len(entries, 1)
 			s.Require().Equal(channelID, entries[0].ContextMap()["channelID"])
 			s.Require().Equal(cryptotypes.EncodeHex(messageID), entries[0].ContextMap()["messageID"])
@@ -800,7 +803,7 @@ func (s *ProcessorSuite) TestSDSReceivedEvidenceSaveFailureIsLogged() {
 	received, err := store.IsSDSMessageReceived(channelID, cryptotypes.EncodeHex(id))
 	s.Require().NoError(err)
 	s.Require().False(received)
-	entries := logs.FilterMessage("failed to persist received SDS message").All()
+	entries := logs.FilterMessage("failed to persist received SDS message and retrieval hints").All()
 	s.Require().Len(entries, 1)
 	s.Require().Equal(failure.Error(), entries[0].ContextMap()["error"])
 }
