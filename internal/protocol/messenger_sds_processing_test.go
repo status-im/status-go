@@ -431,11 +431,11 @@ func (s *MessengerSDSProcessingSuite) TestSDSRetryPreservesOriginalProcessingCon
 	}
 }
 
-func (s *MessengerSDSProcessingSuite) TestSDSRejectsWrappedCommunityControlMessages() {
+func (s *MessengerSDSProcessingSuite) TestSDSWrappedLegacyControlsBypassSDSState() {
 	community, _ := s.sdsCommunity()
 	key, err := crypto.GenerateKey()
 	s.Require().NoError(err)
-	application := s.sdsApplication(&protobuf.CommunityRequestToJoin{},
+	application := s.sdsApplication(&protobuf.CommunityRequestToJoin{CommunityId: community.ID()},
 		protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_JOIN, key)
 	peer, err := sds.NewReliabilityManager(zap.NewNop(), nil)
 	s.Require().NoError(err)
@@ -453,12 +453,27 @@ func (s *MessengerSDSProcessingSuite) TestSDSRejectsWrappedCommunityControlMessa
 				Sig: crypto.FromECDSAPub(&key.PublicKey), Hash: hash, Payload: wrapped,
 			})
 			s.Require().NoError(err)
-			s.Require().Empty(response.Messages)
-			s.Require().Equal([][]byte{hash}, response.ConsumedEnvelopeHashes)
-			state, err := reliability.NewSQLitePersistence(s.m.database).LoadChannel(channelID)
+			if channelID == community.IDString() {
+				s.Require().Len(response.Messages, 1)
+				s.Require().True(response.Messages[0].SDSWrapped)
+				s.Require().Equal(application, response.Messages[0].EncryptionLayer.Payload)
+				s.Require().Empty(response.ConsumedEnvelopeHashes)
+			} else {
+				s.Require().Empty(response.Messages)
+				s.Require().Equal([][]byte{hash}, response.ConsumedEnvelopeHashes)
+			}
+			store := reliability.NewSQLitePersistence(s.m.database)
+			state, err := store.LoadChannel(channelID)
 			s.Require().NoError(err)
 			s.Require().Empty(state.Meta)
 			s.Require().Empty(state.MessageHistory)
+			messageID := cryptotypes.EncodeHex(crypto.Keccak256(application))
+			received, err := store.IsSDSMessageReceived(channelID, messageID)
+			s.Require().NoError(err)
+			s.Require().False(received)
+			hints, err := store.LoadSDSRetrievalHints(channelID, messageID)
+			s.Require().NoError(err)
+			s.Require().Empty(hints)
 		})
 	}
 }

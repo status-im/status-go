@@ -15,6 +15,30 @@ var ErrSDSManagerUnavailable = errors.New("sds reliability manager unavailable")
 
 type sdsManagerFactoryFunc func(*zap.Logger, sds.PersistenceCallbacks) (*sds.ReliabilityManager, error)
 
+// ErrSDSLegacyControlPayload directs a verified legacy control payload to its
+// application handler while rejecting its metadata at the native SDS boundary.
+var ErrSDSLegacyControlPayload = errors.New("legacy SDS control payload")
+
+type sdsAuthorizerCallback func(sds.AuthorizationMessage) (bool, error)
+
+func (authorize sdsAuthorizerCallback) Authorize(message sds.AuthorizationMessage) (bool, error) {
+	return authorize(message)
+}
+
+func (r *Reliability) wrapSDSAuthorizer(authorizer sds.Authorizer) sds.Authorizer {
+	if authorizer == nil {
+		return nil
+	}
+	return sdsAuthorizerCallback(func(message sds.AuthorizationMessage) (bool, error) {
+		allowed, err := authorizer.Authorize(message)
+		if errors.Is(err, ErrSDSLegacyControlPayload) {
+			r.legacyControl.Store(&message)
+			return false, nil
+		}
+		return allowed, err
+	})
+}
+
 // MarkDependenciesMet must be called outside SDS callbacks, on the recovery worker.
 func (r *Reliability) MarkDependenciesMet(messageIDs []string, channelID string) error {
 	r.sdsOpsMu.Lock()
@@ -209,6 +233,11 @@ func (r *Reliability) UnwrapPayloadFromSDSWithContext(wrappedPayload, authorizat
 	}
 
 	unwrappedMessage, err := manager.UnwrapReceivedMessageWithContext(wrappedPayload, authorizationContext)
+	// Unwrap calls are serialized and the native authorizer runs synchronously.
+	// Return the application bytes while leaving receipt and hint recording disabled.
+	if control := r.legacyControl.Swap(nil); control != nil && errors.Is(err, sds.ErrMessageRejected) {
+		return control.Content, nil, control.ChannelID, false, nil
+	}
 	if err != nil {
 		if errors.Is(err, sds.ErrNotSDS) {
 			// Legacy messages are not necessarily SDS-wrapped.
@@ -218,6 +247,9 @@ func (r *Reliability) UnwrapPayloadFromSDSWithContext(wrappedPayload, authorizat
 			return nil, nil, "", false, errors.Wrap(err, "failed to unwrap message with SDS")
 		}
 		unwrappedMessage, err = manager.UnwrapReceivedMessageWithContext(wrappedPayload, authorizationContext)
+		if control := r.legacyControl.Swap(nil); control != nil && errors.Is(err, sds.ErrMessageRejected) {
+			return control.Content, nil, control.ChannelID, false, nil
+		}
 		if err != nil {
 			return nil, nil, "", false, errors.Wrap(err, "failed to unwrap message with SDS after recovery")
 		}

@@ -63,6 +63,7 @@ type Reliability struct {
 	peerActivity          peerActivity
 	sdsManager            *sds.ReliabilityManager
 	sdsAuthorizer         sds.Authorizer
+	legacyControl         atomic.Pointer[sds.AuthorizationMessage]
 	logger                *zap.Logger
 
 	// mu guards lifecycle transitions (Start/Stop/SetPaused/buildNode) so they
@@ -233,7 +234,7 @@ func (r *Reliability) buildSdsManager() error {
 	r.sdsOpsMu.Lock()
 	defer r.sdsOpsMu.Unlock()
 	if r.sdsAuthorizer != nil {
-		if err := manager.SetAuthorizer(r.sdsAuthorizer); err != nil {
+		if err := manager.SetAuthorizer(r.wrapSDSAuthorizer(r.sdsAuthorizer)); err != nil {
 			if cleanupErr := manager.Cleanup(); cleanupErr != nil {
 				r.logger.Error("failed to cleanup SDS manager after authorizer registration failure", zap.Error(cleanupErr))
 			}
@@ -251,7 +252,7 @@ func (r *Reliability) SetSDSAuthorizer(authorizer sds.Authorizer) error {
 	if r.sdsManager == nil {
 		return ErrSDSManagerUnavailable
 	}
-	if err := r.sdsManager.SetAuthorizer(authorizer); err != nil {
+	if err := r.sdsManager.SetAuthorizer(r.wrapSDSAuthorizer(authorizer)); err != nil {
 		return errors.Wrap(err, "failed to register SDS authorizer")
 	}
 	r.sdsAuthorizer = authorizer
