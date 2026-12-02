@@ -1740,9 +1740,10 @@ func (p *Persistence) GetCuratedCommunities() (*CuratedCommunities, error) {
 }
 
 // SetCuratedCommunities replaces the stored curated communities. When it
-// fails the stored ones are left as they were.
-func (p *Persistence) SetCuratedCommunities(communities *CuratedCommunities) (err error) {
-	tx, err := p.db.BeginTx(context.Background(), &sql.TxOptions{})
+// fails, also because ctx is cancelled before it commits, the stored ones are
+// left as they were.
+func (p *Persistence) SetCuratedCommunities(ctx context.Context, communities *CuratedCommunities) (err error) {
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{})
 	if err != nil {
 		return err
 	}

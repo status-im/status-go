@@ -70,7 +70,7 @@ func (s *MessengerCuratedRefreshSuite) TestCuratedCommunitiesReadIssuesNoStoreNo
 	batches := s.countStoreNodeBatches()
 	unknownCommunityID := s.newCommunityID()
 
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities:         []string{unknownCommunityID},
 		ContractFeaturedCommunities: []string{unknownCommunityID},
 	}))
@@ -737,7 +737,7 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshFetchesUnknownEntryFromStoreNo
 	signals := s.recordSignals()
 	batches := s.countStoreNodeBatches()
 	unknown := s.newCommunityID()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities: []string{unknown},
 	}))
 	s.playStoreNodePages(func(pageCheck func(int) (bool, uint64)) {})
@@ -758,7 +758,7 @@ func (s *MessengerCuratedRefreshSuite) TestSecondRefreshDoesNotFetchNotFoundEntr
 	signals := s.recordSignals()
 	batches := s.countStoreNodeBatches()
 	unknown := s.newCommunityID()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities: []string{unknown},
 	}))
 	s.playStoreNodePages(func(pageCheck func(int) (bool, uint64)) {})
@@ -782,7 +782,7 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshFetchesEntryAgainAfterFailedSt
 	signals := s.recordSignals()
 	batches := s.countStoreNodeBatches()
 	unknown := s.newCommunityID()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities: []string{unknown},
 	}))
 	s.messagingEnv.SetProcessMailserverBatchHook(func(ctx context.Context, batch wakutypes.MailserverBatch, pageLimit uint64, shouldProcessNextPage func(int) (bool, uint64), processEnvelopes bool) error {
@@ -811,7 +811,7 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshFetchesEntryInterruptedByStopA
 	signals := s.recordSignals()
 	batches := s.countStoreNodeBatches()
 	unknown := s.newCommunityID()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities: []string{unknown},
 	}))
 
@@ -899,10 +899,55 @@ func (s *MessengerCuratedRefreshSuite) TestStopDoesNotWaitForStoreNodeRequest() 
 	}, signals.recorded())
 }
 
+// The store node requests of a stopped run keep their slots until they end:
+// the next run does not issue its own next to them.
+func (s *MessengerCuratedRefreshSuite) TestStoppedRunKeepsItsStoreNodeRequestSlots() {
+	signals := s.recordSignals()
+	batches := s.countStoreNodeBatches()
+
+	requested := make(chan struct{}, 4)
+	storeNodeAnswer := make(chan struct{})
+	abort := make(chan struct{})
+	defer close(abort)
+	s.playStoreNodePages(func(pageCheck func(int) (bool, uint64)) {
+		requested <- struct{}{}
+		waitUnlessAborted(storeNodeAnswer, abort)
+	})
+
+	s.Require().NoError(s.refresh(curatedDirectory("", s.newCommunityID(), s.newCommunityID()), s.m.resolveCuratedCommunity))
+	for i := 0; i < 2; i++ {
+		select {
+		case <-requested:
+		case <-time.After(5 * time.Second):
+			s.FailNow("two store node requests are in flight")
+		}
+	}
+	s.m.StopCuratedCommunitiesRefresh()
+	s.waitFinished(signals)
+
+	s.Require().NoError(s.refresh(curatedDirectory("", s.newCommunityID(), s.newCommunityID()), s.m.resolveCuratedCommunity))
+	select {
+	case <-requested:
+		s.FailNow("a store node request is issued while the stopped run's two are in flight")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(storeNodeAnswer)
+	s.waitFinished(signals)
+
+	s.Require().Equal(int32(4), atomic.LoadInt32(batches))
+	s.Require().Equal([]curatedRefreshEvent{
+		{name: "started", changed: true},
+		{name: "finished", cancelled: true},
+		{name: "started", changed: true},
+		{name: "finished", notFound: 2},
+	}, signals.recorded())
+}
+
 func (s *MessengerCuratedRefreshSuite) TestRefreshKeepsStoredDirectoryWhenContractFails() {
 	signals := s.recordSignals()
 	known := s.storeCommunity()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities:         []string{known},
 		ContractFeaturedCommunities: []string{known},
 	}))
@@ -929,7 +974,7 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshKeepsStoredDirectoryWhenContra
 func (s *MessengerCuratedRefreshSuite) TestRefreshFetchesEntryAgainWhenStoreNodesWereNotAsked() {
 	signals := s.recordSignals()
 	unknown := s.newCommunityID()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities: []string{unknown},
 	}))
 	var asked int32
@@ -956,13 +1001,50 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshFetchesEntryAgainWhenStoreNode
 	}, signals.recorded())
 }
 
+// A connection that becomes metered once the entry's store node request has
+// started skips the query: the entry has not had its attempt either.
+func (s *MessengerCuratedRefreshSuite) TestRefreshFetchesEntryAgainWhenItsStoreNodeQueryWasSkipped() {
+	signals := s.recordSignals()
+	unknown := s.newCommunityID()
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
+		ContractCommunities: []string{unknown},
+	}))
+	var asked int32
+	s.playStoreNodePages(func(pageCheck func(int) (bool, uint64)) {
+		atomic.AddInt32(&asked, 1)
+	})
+	s.Require().NoError(s.m.settings.SetSyncingOnMobileNetwork(false))
+
+	var metered sync.Once
+	s.m.storeNodeRequestsManager.onPerformingBatch = func(messagingtypes.StoreNodeBatch) {
+		metered.Do(func() {
+			s.m.ConnectionChanged(connection.State{Type: connection.NewType(connection.Cellular)})
+		})
+	}
+	s.Require().NoError(s.refreshFromContract())
+	s.waitFinished(signals)
+	s.Require().Zero(atomic.LoadInt32(&asked), "store nodes are not asked on a metered connection")
+
+	s.m.ConnectionChanged(connection.State{Type: connection.NewType(connection.Wifi)})
+	s.Require().NoError(s.refreshFromContract())
+	s.waitFinished(signals)
+
+	s.Require().Equal(int32(1), atomic.LoadInt32(&asked))
+	s.Require().Equal([]curatedRefreshEvent{
+		{name: "started", directoryFailed: true},
+		{name: "finished", failed: 1},
+		{name: "started", directoryFailed: true},
+		{name: "finished", notFound: 1},
+	}, signals.recorded())
+}
+
 // An entry whose stored state cannot be read is not fetched and counts as
 // failed, not as one that store nodes do not have.
 func (s *MessengerCuratedRefreshSuite) TestRefreshSkipsEntryWhoseStoredStateIsUnreadable() {
 	signals := s.recordSignals()
 	batches := s.countStoreNodeBatches()
 	unknown := s.newCommunityID()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities: []string{unknown},
 	}))
 	s.playStoreNodePages(func(pageCheck func(int) (bool, uint64)) {})
@@ -992,7 +1074,7 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshDoesNotCountNotFoundEntryWhose
 	signals := s.recordSignals()
 	batches := s.countStoreNodeBatches()
 	unknown := s.newCommunityID()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities: []string{unknown},
 	}))
 	s.playStoreNodePages(func(pageCheck func(int) (bool, uint64)) {})
@@ -1045,7 +1127,7 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshFetchesEntryAgainWhenStoredSta
 	signals := s.recordSignals()
 	batches := s.countStoreNodeBatches()
 	unknown := s.newCommunityID()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities: []string{unknown},
 	}))
 	var answered int32
@@ -1078,7 +1160,7 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshReportsFetchedCommunityAsFound
 	signals.communityFoundChan = make(chan *communities.Community, 4)
 	community := s.newReceivedCommunity()
 	id := community.IDString()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities: []string{id},
 	}))
 	// The store node page brings the community.
@@ -1108,7 +1190,7 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshReportsFetchedCommunityAsFound
 func (s *MessengerCuratedRefreshSuite) TestRefreshKeepsStoredDirectoryWhenStoringFails() {
 	signals := s.recordSignals()
 	known := s.storeCommunity()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities:         []string{known},
 		ContractFeaturedCommunities: []string{known},
 	}))
@@ -1127,6 +1209,31 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshKeepsStoredDirectoryWhenStorin
 		{name: "finished"},
 	}, signals.recorded())
 
+	response, err := s.m.CuratedCommunities()
+	s.Require().NoError(err)
+	s.Require().Equal([]string{known}, response.ContractCommunities)
+	s.Require().Equal([]string{known}, response.ContractFeaturedCommunities)
+}
+
+// A stop that comes once the contract was read, before the directory is
+// stored, stores nothing: the run ends with no signal.
+func (s *MessengerCuratedRefreshSuite) TestStopBeforeDirectoryIsStoredStoresNothing() {
+	signals := s.recordSignals()
+	known := s.storeCommunity()
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
+		ContractCommunities:         []string{known},
+		ContractFeaturedCommunities: []string{known},
+	}))
+
+	s.m.curatedCommunitiesRefresh.beforeStore = s.m.StopCuratedCommunitiesRefresh
+	resolve := func(ctx context.Context, id string) (bool, error) {
+		s.Fail("an entry of a directory that was not stored is not resolved")
+		return false, nil
+	}
+	s.Require().NoError(s.refresh(curatedDirectory("", s.newCommunityID()), resolve))
+	s.waitIdle()
+
+	s.Require().Empty(signals.recorded())
 	response, err := s.m.CuratedCommunities()
 	s.Require().NoError(err)
 	s.Require().Equal([]string{known}, response.ContractCommunities)
@@ -1180,7 +1287,7 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshStoresEntryListedTwiceOnce() {
 func (s *MessengerCuratedRefreshSuite) TestRefreshGivesUpOnDirectoryReadAfterTimeout() {
 	signals := s.recordSignals()
 	known := s.storeCommunity()
-	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(&communities.CuratedCommunities{
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
 		ContractCommunities: []string{known},
 	}))
 

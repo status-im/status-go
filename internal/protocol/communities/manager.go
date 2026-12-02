@@ -5214,8 +5214,8 @@ func (m *Manager) GetCuratedCommunities() (*CuratedCommunities, error) {
 	return m.persistence.GetCuratedCommunities()
 }
 
-func (m *Manager) SetCuratedCommunities(communities *CuratedCommunities) error {
-	return m.persistence.SetCuratedCommunities(communities)
+func (m *Manager) SetCuratedCommunities(ctx context.Context, communities *CuratedCommunities) error {
+	return m.persistence.SetCuratedCommunities(ctx, communities)
 }
 
 func (m *Manager) encryptCommunityDescriptionImpl(groupID []byte, d *protobuf.CommunityDescription) (string, []byte, error) {

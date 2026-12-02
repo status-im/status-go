@@ -327,6 +327,9 @@ type storeNodeRequest struct {
 type storeNodeRequestResult struct {
 	err   error
 	stats StoreNodeRequestStats
+	// skipped tells that store nodes were not asked, as the connection does
+	// not allow it.
+	skipped bool
 	// One of data fields (community or contact) will be present depending on request type
 	community *communities.Community
 	contact   *contacts.Contact
@@ -531,14 +534,16 @@ func (r *storeNodeRequest) routine() {
 		r.manager.onPerformingBatch(batch)
 	}
 
-	// processMailserverBatchWithOptions applies the mobile-network gate and then
+	// queryStoreNodesWithOptions applies the mobile-network gate and then
 	// queries: the StoreClient selects and pins the store node itself (waiting up
 	// to storenodeAvailableTimeout for one), paginating with shouldFetchNextPage
 	// as the early-stop. It returns ErrStorenodeNotAvailable if none is reachable.
 	// A page check that failed has set the error of the request.
-	if err := r.manager.messenger.processMailserverBatchWithOptions(batch, r.config.InitialPageSize, r.shouldFetchNextPage, true); err != nil {
+	queried, err := r.manager.messenger.queryStoreNodesWithOptions(batch, r.config.InitialPageSize, r.shouldFetchNextPage, true)
+	if err != nil {
 		r.result.err = err
 	}
+	r.result.skipped = !queried && err == nil
 }
 
 func (r *storeNodeRequest) start() {

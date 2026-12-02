@@ -120,6 +120,21 @@ type curatedCommunitiesRefresh struct {
 	notFound map[string]time.Time
 	// now is time.Now unless a test sets it.
 	now func() time.Time
+	// storeRequests holds a slot for each store node request a run issued,
+	// until the request ends, also after its run was stopped.
+	storeRequests chan struct{}
+	// beforeStore runs before the directory is stored, when a test sets it.
+	beforeStore func()
+}
+
+func (r *curatedCommunitiesRefresh) storeRequestSlots() chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.storeRequests == nil {
+		r.storeRequests = make(chan struct{}, maxConcurrentCuratedFetches)
+	}
+	return r.storeRequests
 }
 
 func (r *curatedCommunitiesRefresh) clock() time.Time {
@@ -251,9 +266,9 @@ func (m *Messenger) refreshCuratedCommunities(directory curatedDirectoryReader, 
 			<-previous
 		}
 
-		communityIDs, changed, directoryFailed := m.updateCuratedDirectory(ctx, directory)
+		communityIDs, changed, directoryFailed, cancelled := m.updateCuratedDirectory(ctx, directory)
 		// A run cancelled before it has its directory emits no signal.
-		if ctx.Err() != nil {
+		if cancelled {
 			return
 		}
 
@@ -278,14 +293,14 @@ func (m *Messenger) refreshCuratedCommunities(directory curatedDirectoryReader, 
 // before. An entry listed more than once is kept once. When the contract
 // cannot be read within curatedDirectoryReadTimeout or the directory cannot
 // be stored it has failed and returns the entries stored earlier, unchanged,
-// or none when they cannot be read either. Once ctx is cancelled it stores
-// and returns nothing.
-func (m *Messenger) updateCuratedDirectory(ctx context.Context, directory curatedDirectoryReader) (communityIDs []string, changed, failed bool) {
+// or none when they cannot be read either. Cancelled tells that ctx was
+// cancelled before the directory was stored: nothing is stored or returned.
+func (m *Messenger) updateCuratedDirectory(ctx context.Context, directory curatedDirectoryReader) (communityIDs []string, changed, failed, cancelled bool) {
 	readCtx, cancelRead := context.WithTimeout(ctx, curatedDirectoryReadTimeout)
 	curatedCommunities, err := directory(readCtx)
 	cancelRead()
 	if ctx.Err() != nil {
-		return nil, false, false
+		return nil, false, false, true
 	}
 	if err == nil {
 		curatedCommunities = &communities.CuratedCommunities{
@@ -299,18 +314,25 @@ func (m *Messenger) updateCuratedDirectory(ctx context.Context, directory curate
 		m.logger.Error("failed to read stored curated communities", zap.Error(storedErr))
 	}
 
+	if err == nil && m.curatedCommunitiesRefresh.beforeStore != nil {
+		m.curatedCommunitiesRefresh.beforeStore()
+	}
+
 	if err != nil {
 		m.logger.Error("failed to read curated communities directory", zap.Error(err))
-	} else if err = m.communitiesManager.SetCuratedCommunities(curatedCommunities); err != nil {
+	} else if err = m.communitiesManager.SetCuratedCommunities(ctx, curatedCommunities); err == nil {
+		return curatedCommunities.ContractCommunities, storedErr != nil || !sameCuratedDirectory(stored, curatedCommunities), false, false
+	} else if ctx.Err() == nil {
 		m.logger.Error("failed to store curated communities", zap.Error(err))
-	} else {
-		return curatedCommunities.ContractCommunities, storedErr != nil || !sameCuratedDirectory(stored, curatedCommunities), false
+	}
+	if ctx.Err() != nil {
+		return nil, false, false, true
 	}
 
 	if storedErr != nil {
-		return nil, false, true
+		return nil, false, true, false
 	}
-	return stored.ContractCommunities, false, true
+	return stored.ContractCommunities, false, true, false
 }
 
 // uniqueCommunityIDs keeps the first of each ID, in order.
@@ -459,10 +481,12 @@ func (m *Messenger) isCommunityStored(communityID string) (bool, error) {
 	return m.communitiesManager.CommunityExists(id)
 }
 
-// resolveCuratedCommunity fetches the community from store nodes. It returns
-// an error when store nodes may not be asked, as on a metered connection
-// with sync on mobile network off. It returns as soon as ctx is cancelled;
-// the store node request then ends on its own.
+// resolveCuratedCommunity fetches the community from store nodes, with at
+// most maxConcurrentCuratedFetches store node requests of any run in flight.
+// It returns an error when store nodes may not be asked, as on a metered
+// connection with sync on mobile network off. It returns as soon as ctx is
+// cancelled; the store node request then ends on its own and keeps its slot
+// until it does.
 func (m *Messenger) resolveCuratedCommunity(ctx context.Context, communityID string) (bool, error) {
 	canSync, err := m.canSyncWithStoreNodes()
 	if err != nil {
@@ -472,12 +496,20 @@ func (m *Messenger) resolveCuratedCommunity(ctx context.Context, communityID str
 		return false, errStoreNodesNotAllowed
 	}
 
+	slots := m.curatedCommunitiesRefresh.storeRequestSlots()
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+
 	fetched := make(chan error, 1)
 
 	m.shutdownWaitGroup.Add(1)
 	go func() {
 		defer panics.LogOnPanic()
 		defer m.shutdownWaitGroup.Done()
+		defer func() { <-slots }()
 
 		cfg := buildStoreNodeRequestConfig([]StoreNodeRequestOption{
 			WithRequireNewerCommunityDescription(false),
@@ -485,6 +517,9 @@ func (m *Messenger) resolveCuratedCommunity(ctx context.Context, communityID str
 		result, err := m.storeNodeRequestsManager.requestCommunity(ctx, communityID, cfg)
 		if err == nil {
 			err = result.err
+		}
+		if err == nil && result.skipped {
+			err = errStoreNodesNotAllowed
 		}
 		fetched <- err
 	}()

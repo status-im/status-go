@@ -719,15 +719,22 @@ func (m *Messenger) processMailserverBatch(batch messagingtypes.StoreNodeBatch) 
 }
 
 func (m *Messenger) processMailserverBatchWithOptions(batch messagingtypes.StoreNodeBatch, pageLimit uint64, shouldProcessNextPage func(int) (bool, uint64), processEnvelopes bool) error {
+	_, err := m.queryStoreNodesWithOptions(batch, pageLimit, shouldProcessNextPage, processEnvelopes)
+	return err
+}
+
+// queryStoreNodesWithOptions is processMailserverBatchWithOptions that also
+// tells whether store nodes were asked: the mobile-network gate may skip them.
+func (m *Messenger) queryStoreNodesWithOptions(batch messagingtypes.StoreNodeBatch, pageLimit uint64, shouldProcessNextPage func(int) (bool, uint64), processEnvelopes bool) (queried bool, err error) {
 	canSync, err := m.canSyncWithStoreNodes()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !canSync {
-		return nil
+		return false, nil
 	}
 
-	return m.messaging.Query(m.ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes)
+	return true, m.messaging.Query(m.ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes)
 }
 
 func (m *Messenger) SyncChatFromSyncedFrom(chatID string) (uint32, error) {
