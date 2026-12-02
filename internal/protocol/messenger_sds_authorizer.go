@@ -74,7 +74,10 @@ func (v communitySDSAuthorizer) Authorize(message sds.AuthorizationMessage) (boo
 	case protobuf.ApplicationMetadataMessage_DELETE_THREAD:
 		chatMessage = &protobuf.DeleteThread{}
 	default:
-		// Control messages use their own authorization outside SDS.
+		if communityChannel && message.ChannelID == communityID &&
+			len(application.Payload) != 0 && isLegacySDSCommunityControl(application.Type) {
+			return false, reliability.ErrSDSLegacyControlPayload
+		}
 		return !communityChannel, nil
 	}
 	if err := proto.Unmarshal(application.Payload, chatMessage); err != nil {
@@ -115,6 +118,30 @@ func (v communitySDSAuthorizer) Authorize(message sds.AuthorizationMessage) (boo
 		return false, nil
 	}
 	return community.CanPost(application.SigPubKey, chat.CommunityChatID(), application.Type)
+}
+
+func isLegacySDSCommunityControl(messageType protobuf.ApplicationMetadataMessage_Type) bool {
+	switch messageType {
+	case protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_JOIN,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_JOIN_RESPONSE,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_CANCEL_REQUEST_TO_JOIN,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_LEAVE,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_EVENTS_MESSAGE,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_USER_KICKED,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_MESSAGE_ARCHIVE_LINK,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_UPDATE_GRANT,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_ENCRYPTION_KEYS_REQUEST,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_EDIT_SHARED_ADDRESSES,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_PRIVILEGED_USER_SYNC_MESSAGE,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_REEVALUATE_PERMISSIONS_REQUEST,
+		protobuf.ApplicationMetadataMessage_DELETE_COMMUNITY_MEMBER_MESSAGES,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_TOKEN_ACTION,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_SHARED_ADDRESSES_REQUEST,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_SHARED_ADDRESSES_RESPONSE:
+		return true
+	default:
+		return false
+	}
 }
 
 // loadCommunity permits a missing record to be retried when a local chat or
