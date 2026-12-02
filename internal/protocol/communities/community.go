@@ -79,6 +79,11 @@ type Community struct {
 type ReadonlyCommunity interface {
 	ID() types.HexBytes
 	IsControlNode() bool
+	ControlNode() *ecdsa.PublicKey
+	Joined() bool
+	Spectated() bool
+	Encrypted() bool
+	HasMember(pk *ecdsa.PublicKey) bool
 	CanView(pk *ecdsa.PublicKey, chatID string) bool
 	CanPost(pk *ecdsa.PublicKey, chatID string, messageType protobuf.ApplicationMetadataMessage_Type) (bool, error)
 	IsBanned(pk *ecdsa.PublicKey) bool

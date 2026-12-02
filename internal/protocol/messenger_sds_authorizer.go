@@ -146,19 +146,19 @@ func isLegacySDSCommunityControl(messageType protobuf.ApplicationMetadataMessage
 
 // loadCommunity permits a missing record to be retried when a local chat or
 // subscription indicates that the client expects state for this community.
-func (v communitySDSAuthorizer) loadCommunity(id, filterID string, knownChat bool) (*communities.Community, error) {
+func (v communitySDSAuthorizer) loadCommunity(id, filterID string, knownChat bool) (communities.ReadonlyCommunity, error) {
 	decodedID, err := cryptotypes.DecodeHex(id)
 	if err != nil {
 		return nil, nil
 	}
-	community, err := v.messenger.communitiesManager.GetByID(decodedID)
+	community, err := v.messenger.communitiesManager.GetByIDReadonly(decodedID)
 	if errors.Is(err, communities.ErrOrgNotFound) && !knownChat && v.messenger.messaging.ChatFilterByChatID(filterID) == nil {
 		return nil, nil
 	}
 	return community, err
 }
 
-func isAuthorizedSDSCommunitySender(community *communities.Community, sender *ecdsa.PublicKey) bool {
+func isAuthorizedSDSCommunitySender(community communities.ReadonlyCommunity, sender *ecdsa.PublicKey) bool {
 	return !community.IsBanned(sender) &&
 		(community.HasMember(sender) || crypto.IsPubKeyEqual(sender, community.ControlNode()))
 }
