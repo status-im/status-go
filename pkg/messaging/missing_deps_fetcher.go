@@ -198,6 +198,9 @@ func (f *missingDepsFetcher) reconcile() time.Time {
 		for _, hash := range dep.hashes {
 			allProcessed = allProcessed && processed[hash]
 		}
+		// A receipt proves the payload is local even if it is still waiting in the SDS
+		// incoming buffer. MarkDependenciesMet can release later messages before an
+		// older predecessor outside their causal history, which stays queued for recovery.
 		if (err == nil && received) || allProcessed {
 			ready[key.channelID] = append(ready[key.channelID], key.messageID)
 			continue

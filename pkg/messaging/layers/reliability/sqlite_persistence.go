@@ -188,7 +188,7 @@ func (p *SQLitePersistence) DropChannel(channelID string) error {
 	return nil
 }
 
-func (p *SQLitePersistence) SaveSDSMessageReceived(channelID, messageID string) error {
+func (p *SQLitePersistence) SaveSDSMessageReceived(channelID, messageID string, envelopeHashes [][]byte) error {
 	if channelID == "" {
 		return fmt.Errorf("save received SDS message: empty channel ID")
 	}
@@ -196,12 +196,24 @@ func (p *SQLitePersistence) SaveSDSMessageReceived(channelID, messageID string) 
 	if err != nil {
 		return fmt.Errorf("save received SDS message: %w", err)
 	}
-	_, err = p.db.Exec(
+	tx, err := p.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin received SDS message save: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := p.now()
+	_, err = tx.Exec(
 		`INSERT OR IGNORE INTO sds_received_messages (channel_id, message_id, received_at) VALUES (?, ?, ?)`,
-		channelID, messageIDBytes, p.now().Unix(),
+		channelID, messageIDBytes, now.Unix(),
 	)
 	if err != nil {
 		return fmt.Errorf("save received SDS message: %w", err)
+	}
+	if err := saveSDSRetrievalHints(tx, channelID, messageID, envelopeHashes, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit received SDS message save: %w", err)
 	}
 	return nil
 }
@@ -249,6 +261,21 @@ func (p *SQLitePersistence) DeleteExpiredSDSReceivedMessages() error {
 }
 
 func (p *SQLitePersistence) SaveSDSRetrievalHints(channelID, messageID string, envelopeHashes [][]byte) error {
+	tx, err := p.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin SDS retrieval hint save: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := saveSDSRetrievalHints(tx, channelID, messageID, envelopeHashes, p.now()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit SDS retrieval hint save: %w", err)
+	}
+	return nil
+}
+
+func saveSDSRetrievalHints(tx *sql.Tx, channelID, messageID string, envelopeHashes [][]byte, now time.Time) error {
 	if channelID == "" {
 		return fmt.Errorf("save SDS retrieval hints: empty channel ID")
 	}
@@ -264,12 +291,6 @@ func (p *SQLitePersistence) SaveSDSRetrievalHints(channelID, messageID string, e
 		}
 	}
 
-	tx, err := p.db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin SDS retrieval hint save: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	now := time.Now()
 	// Start with a write so history cannot change between the lookup and insert.
 	if _, err := tx.Exec(`DELETE FROM sds_pending_retrieval_hints WHERE expires_at <= ?`, now.Unix()); err != nil {
 		return fmt.Errorf("expire pending SDS retrieval hints: %w", err)
@@ -290,9 +311,6 @@ func (p *SQLitePersistence) SaveSDSRetrievalHints(channelID, messageID string, e
 		}
 	} else if err := stagePendingSDSRetrievalHints(tx, channelID, messageID, envelopeHashes, now.Add(pendingSDSHintRetention).Unix()); err != nil {
 		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit SDS retrieval hint save: %w", err)
 	}
 	return nil
 }

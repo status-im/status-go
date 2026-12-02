@@ -73,7 +73,7 @@ func (*failingSentSDSHintStore) LoadSDSRetrievalHints(string, string) ([][]byte,
 	return nil, nil
 }
 
-func (*failingSentSDSHintStore) SaveSDSMessageReceived(string, string) error {
+func (*failingSentSDSHintStore) SaveSDSMessageReceived(string, string, [][]byte) error {
 	return nil
 }
 

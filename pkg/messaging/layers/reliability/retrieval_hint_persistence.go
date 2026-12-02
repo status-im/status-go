@@ -7,7 +7,7 @@ package reliability
 type SDSRetrievalHintPersistence interface {
 	SaveSDSRetrievalHints(channelID, messageID string, envelopeHashes [][]byte) error
 	LoadSDSRetrievalHints(channelID, messageID string) ([][]byte, error)
-	SaveSDSMessageReceived(channelID, messageID string) error
+	SaveSDSMessageReceived(channelID, messageID string, envelopeHashes [][]byte) error
 	IsSDSMessageReceived(channelID, messageID string) (bool, error)
 	DeleteExpiredSDSReceivedMessages() error
 }
