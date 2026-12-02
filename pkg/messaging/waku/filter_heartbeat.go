@@ -2,6 +2,7 @@ package waku
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -25,16 +26,20 @@ func (w *Waku) runFilterHeartbeat() {
 	sub := w.PauseBroadcaster.Subscribe()
 	defer sub.Unsubscribe()
 
+	var warnOnce sync.Once
 	filterHeartbeat(w.ctx, sub.C(), func(d time.Duration) (<-chan struct{}, func(), error) {
 		ticks, stop, err := newRealTimeTicker(d)
 		if err != nil {
-			w.logger.Error("filter heartbeat: real-time ticker unavailable", zap.Error(err))
+			warnOnce.Do(func() { w.logger.Warn("filter heartbeat disabled: no real-time ticker", zap.Error(err)) })
 		}
 		return ticks, stop, err
 	}, filterHeartbeatInterval, w.pingFilterPeers)
 }
 
 func (w *Waku) pingFilterPeers() {
+	if !w.IsPaused() || !w.onlineChecker.IsOnline() {
+		return
+	}
 	if ln := w.node.FilterLightnode(); ln != nil {
 		ln.PingPeers()
 	}

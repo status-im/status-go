@@ -3,35 +3,14 @@
 package waku
 
 import (
-	"sync"
+	"errors"
 	"time"
-
-	"github.com/status-im/status-go/internal/panics"
 )
 
-func newRealTimeTicker(d time.Duration) (<-chan struct{}, func(), error) {
-	t := time.NewTicker(d)
-	ch := make(chan struct{}, 1)
-	done := make(chan struct{})
-	go func() {
-		defer panics.LogOnPanic()
-		for {
-			select {
-			case <-done:
-				return
-			case <-t.C:
-				select {
-				case ch <- struct{}{}:
-				default:
-				}
-			}
-		}
-	}()
-	var once sync.Once
-	return ch, func() {
-		once.Do(func() {
-			t.Stop()
-			close(done)
-		})
-	}, nil
+const realTimeTickerSupported = false
+
+// Go's monotonic clock stops in sleep here too, so a plain ticker would add
+// nothing over go-waku's own ping loop.
+func newRealTimeTicker(time.Duration) (<-chan struct{}, func(), error) {
+	return nil, nil, errors.New("real-time ticker needs CLOCK_BOOTTIME (linux)")
 }

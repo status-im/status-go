@@ -965,8 +965,10 @@ func (w *Waku) Start() error {
 			w.node.FilterLightnode(),
 			filterapi.WithBatchInterval(300*time.Millisecond))
 
-		w.wg.Add(1)
-		go w.runFilterHeartbeat()
+		if realTimeTickerSupported {
+			w.wg.Add(1)
+			go w.runFilterHeartbeat()
+		}
 	}
 
 	err = w.setupRelaySubscriptions()

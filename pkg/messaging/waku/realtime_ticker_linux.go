@@ -12,6 +12,8 @@ import (
 	"github.com/status-im/status-go/internal/panics"
 )
 
+const realTimeTickerSupported = true
+
 // newRealTimeTicker ticks every d of CLOCK_BOOTTIME, which keeps counting
 // while the device is suspended. It does not wake the device: a tick that falls
 // due during suspend is delivered on the next wake.

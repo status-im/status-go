@@ -5,30 +5,42 @@ import (
 
 	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/network"
-	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 	"github.com/waku-org/go-waku/waku/v2/node"
 )
 
-func TestLibp2pOptionsNAT(t *testing.T) {
-	apply := func(opts []libp2p.Option) libp2p.Config {
-		var cfg libp2p.Config
-		require.NoError(t, cfg.Apply(opts...))
-		return cfg
-	}
+type Libp2pOptionsSuite struct {
+	suite.Suite
+}
 
-	full := apply(libp2pOptions(false))
-	require.True(t, full.AutoNATConfig.EnableService)
-	require.NotNil(t, full.NATManager)
-	require.Nil(t, full.AutoNATConfig.ForceReachability)
+func TestLibp2pOptionsSuite(t *testing.T) {
+	suite.Run(t, new(Libp2pOptionsSuite))
+}
 
-	light := apply(libp2pOptions(true))
-	require.False(t, light.AutoNATConfig.EnableService)
-	require.Nil(t, light.NATManager)
-	require.NotNil(t, light.AutoNATConfig.ForceReachability)
-	require.Equal(t, network.ReachabilityPrivate, *light.AutoNATConfig.ForceReachability)
+func (s *Libp2pOptionsSuite) apply(opts []libp2p.Option) libp2p.Config {
+	var cfg libp2p.Config
+	s.Require().NoError(cfg.Apply(opts...))
+	return cfg
+}
 
-	defaults := len(node.DefaultLibP2POptions)
+func (s *Libp2pOptionsSuite) TestFullNodeKeepsNAT() {
+	cfg := s.apply(libp2pOptions(false))
+	s.True(cfg.AutoNATConfig.EnableService)
+	s.NotNil(cfg.NATManager)
+	s.Nil(cfg.AutoNATConfig.ForceReachability)
+}
+
+func (s *Libp2pOptionsSuite) TestLightClientDropsNAT() {
+	cfg := s.apply(libp2pOptions(true))
+	s.False(cfg.AutoNATConfig.EnableService)
+	s.Nil(cfg.NATManager)
+	s.Require().NotNil(cfg.AutoNATConfig.ForceReachability)
+	s.Equal(network.ReachabilityPrivate, *cfg.AutoNATConfig.ForceReachability)
+}
+
+func (s *Libp2pOptionsSuite) TestDefaultsUntouched() {
+	n := len(node.DefaultLibP2POptions)
 	libp2pOptions(true)
 	libp2pOptions(false)
-	require.Len(t, node.DefaultLibP2POptions, defaults)
+	s.Len(node.DefaultLibP2POptions, n)
 }

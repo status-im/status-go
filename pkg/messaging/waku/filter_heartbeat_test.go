@@ -2,12 +2,13 @@ package waku
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 )
 
 type fakeTicker struct {
@@ -15,12 +16,16 @@ type fakeTicker struct {
 	started []time.Duration
 	stopped int
 	ch      chan struct{}
+	err     error
 }
 
 func (f *fakeTicker) new(d time.Duration) (<-chan struct{}, func(), error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.started = append(f.started, d)
+	if f.err != nil {
+		return nil, nil, f.err
+	}
 	f.ch = make(chan struct{})
 	return f.ch, func() {
 		f.mu.Lock()
@@ -29,85 +34,144 @@ func (f *fakeTicker) new(d time.Duration) (<-chan struct{}, func(), error) {
 	}, nil
 }
 
-func (f *fakeTicker) counts() (int, int) {
+func (f *fakeTicker) startCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return len(f.started), f.stopped
+	return len(f.started)
 }
 
-func (f *fakeTicker) tick(t *testing.T) {
+func (f *fakeTicker) stopCount() int {
 	f.mu.Lock()
-	ch := f.ch
-	f.mu.Unlock()
+	defer f.mu.Unlock()
+	return f.stopped
+}
+
+type FilterHeartbeatSuite struct {
+	suite.Suite
+	cancel context.CancelFunc
+	paused chan bool
+	ticker *fakeTicker
+	pings  atomic.Int32
+	done   chan struct{}
+}
+
+func TestFilterHeartbeatSuite(t *testing.T) {
+	suite.Run(t, new(FilterHeartbeatSuite))
+}
+
+func (s *FilterHeartbeatSuite) SetupTest() {
+	var ctx context.Context
+	ctx, s.cancel = context.WithCancel(context.Background())
+	s.paused = make(chan bool)
+	s.ticker = &fakeTicker{}
+	s.pings.Store(0)
+	s.done = make(chan struct{})
+	go func() {
+		defer close(s.done)
+		filterHeartbeat(ctx, s.paused, s.ticker.new, 3*time.Minute, func() { s.pings.Add(1) })
+	}()
+}
+
+func (s *FilterHeartbeatSuite) TearDownTest() {
+	s.cancel()
+	<-s.done
+}
+
+func (s *FilterHeartbeatSuite) tick() {
+	s.ticker.mu.Lock()
+	ch := s.ticker.ch
+	s.ticker.mu.Unlock()
 	select {
 	case ch <- struct{}{}:
 	case <-time.After(time.Second):
-		t.Fatal("heartbeat did not take the tick")
+		s.FailNow("heartbeat did not take the tick")
 	}
 }
 
-func TestFilterHeartbeat(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	paused := make(chan bool)
-	ticker := &fakeTicker{}
-	var pings atomic.Int32
-	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
-		filterHeartbeat(ctx, paused, ticker.new, 3*time.Minute, func() { pings.Add(1) })
-	}()
-
-	paused <- false
-	require.Never(t, func() bool { s, _ := ticker.counts(); return s > 0 }, 50*time.Millisecond, 5*time.Millisecond)
-
-	paused <- true
-	require.Eventually(t, func() bool { s, _ := ticker.counts(); return s == 1 }, time.Second, time.Millisecond)
-	require.Equal(t, []time.Duration{3 * time.Minute}, ticker.started)
-
-	paused <- true
-	ticker.tick(t)
-	ticker.tick(t)
-	require.Eventually(t, func() bool { return pings.Load() == 2 }, time.Second, time.Millisecond)
-	s, _ := ticker.counts()
-	require.Equal(t, 1, s, "a repeated pause must not start a second ticker")
-
-	paused <- false
-	require.Eventually(t, func() bool { _, st := ticker.counts(); return st == 1 }, time.Second, time.Millisecond)
-
-	paused <- true
-	require.Eventually(t, func() bool { s, _ := ticker.counts(); return s == 2 }, time.Second, time.Millisecond)
-
-	cancel()
-	<-done
-	_, st := ticker.counts()
-	require.Equal(t, 2, st, "stopping the loop must stop the running ticker")
+func (s *FilterHeartbeatSuite) waitStarted(n int) {
+	ft := s.ticker
+	s.Eventually(func() bool { return ft.startCount() == n }, time.Second, time.Millisecond)
 }
 
-func TestFilterHeartbeatStopsWhenPauseChannelCloses(t *testing.T) {
-	paused := make(chan bool)
-	ticker := &fakeTicker{}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		filterHeartbeat(context.Background(), paused, ticker.new, time.Minute, func() {})
-	}()
-	paused <- true
-	require.Eventually(t, func() bool { s, _ := ticker.counts(); return s == 1 }, time.Second, time.Millisecond)
-	close(paused)
-	<-done
-	_, st := ticker.counts()
-	require.Equal(t, 1, st)
+func (s *FilterHeartbeatSuite) TestNoTickerWhileResumed() {
+	s.paused <- false
+	ft := s.ticker
+	s.Never(func() bool { return ft.startCount() > 0 }, 50*time.Millisecond, 5*time.Millisecond)
 }
 
-func TestRealTimeTicker(t *testing.T) {
+func (s *FilterHeartbeatSuite) TestPingsOnTicksWhilePaused() {
+	s.paused <- true
+	s.waitStarted(1)
+	s.ticker.mu.Lock()
+	s.Equal([]time.Duration{3 * time.Minute}, s.ticker.started)
+	s.ticker.mu.Unlock()
+
+	s.paused <- true
+	s.tick()
+	s.tick()
+	pings := &s.pings
+	s.Eventually(func() bool { return pings.Load() == 2 }, time.Second, time.Millisecond)
+	s.Equal(1, s.ticker.startCount(), "a repeated pause must not start a second ticker")
+}
+
+func (s *FilterHeartbeatSuite) TestResumeStopsAndPauseRestarts() {
+	s.paused <- true
+	s.waitStarted(1)
+	s.paused <- false
+	ft := s.ticker
+	s.Eventually(func() bool { return ft.stopCount() == 1 }, time.Second, time.Millisecond)
+	s.paused <- true
+	s.waitStarted(2)
+}
+
+func (s *FilterHeartbeatSuite) TestStopStopsRunningTicker() {
+	s.paused <- true
+	s.waitStarted(1)
+	s.cancel()
+	<-s.done
+	s.Equal(1, s.ticker.stopCount())
+}
+
+func (s *FilterHeartbeatSuite) TestPauseChannelCloseStops() {
+	s.paused <- true
+	s.waitStarted(1)
+	close(s.paused)
+	<-s.done
+	s.Equal(1, s.ticker.stopCount())
+}
+
+func (s *FilterHeartbeatSuite) TestTickerErrorRetriedOnNextPause() {
+	s.ticker.mu.Lock()
+	s.ticker.err = errors.New("no timerfd")
+	s.ticker.mu.Unlock()
+	s.paused <- true
+	s.waitStarted(1)
+	s.paused <- false
+	s.paused <- true
+	s.waitStarted(2)
+	s.Equal(int32(0), s.pings.Load())
+}
+
+type RealTimeTickerSuite struct {
+	suite.Suite
+}
+
+func TestRealTimeTickerSuite(t *testing.T) {
+	suite.Run(t, new(RealTimeTickerSuite))
+}
+
+func (s *RealTimeTickerSuite) TestTicks() {
 	ticks, stop, err := newRealTimeTicker(20 * time.Millisecond)
-	require.NoError(t, err)
+	if !realTimeTickerSupported {
+		s.Error(err)
+		return
+	}
+	s.Require().NoError(err)
 	for i := 0; i < 2; i++ {
 		select {
 		case <-ticks:
 		case <-time.After(time.Second):
-			t.Fatal("no tick")
+			s.FailNow("no tick")
 		}
 	}
 	stop()
