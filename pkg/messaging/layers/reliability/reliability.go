@@ -46,10 +46,6 @@ type MissingDependency struct {
 	EnvelopeHashes []string
 }
 
-// RetrievalHintProvider returns a transport-level retrieval hint for a given
-// SDS message ID.
-type RetrievalHintProvider func(messageID string) []byte
-
 // ChannelRetrievalHintProvider returns a transport-level retrieval hint for an
 // SDS message in a specific channel.
 type ChannelRetrievalHintProvider func(messageID, channelID string) []byte
@@ -83,15 +79,10 @@ type Reliability struct {
 	missingDepsHandlerMu sync.RWMutex
 	missingDepsHandler   MissingDependenciesHandler
 
-	retrievalHintProviderMu sync.RWMutex
-	retrievalHintProvider   RetrievalHintProvider
-
 	channelRetrievalHintProviderMu sync.RWMutex
 	channelRetrievalHintProvider   ChannelRetrievalHintProvider
 
 	retrievalHintPersistenceMu sync.RWMutex
-	sdsChannelMu               sync.RWMutex
-	activeSDSChannelID         string
 
 	messageSentHandlerMu sync.RWMutex
 	messageSentHandler   MessageSentHandler
@@ -164,13 +155,6 @@ func (r *Reliability) DeleteExpiredSDSReceivedMessages() error {
 		return errors.New("SDS retrieval hint persistence is not configured")
 	}
 	return store.DeleteExpiredSDSReceivedMessages()
-}
-
-// CurrentSDSChannelID returns the channel currently being wrapped.
-func (r *Reliability) CurrentSDSChannelID() string {
-	r.sdsChannelMu.RLock()
-	defer r.sdsChannelMu.RUnlock()
-	return r.activeSDSChannelID
 }
 
 func NewReliability(datasyncPersistence mvdsnode.Persistence, identity *ecdsa.PrivateKey, missingDepsHandler MissingDependenciesHandler, logger *zap.Logger, persistence ...sds.PersistenceCallbacks) (*Reliability, error) {
@@ -258,13 +242,6 @@ func (r *Reliability) SetMissingDependenciesHandler(handler MissingDependenciesH
 	r.missingDepsHandler = handler
 }
 
-// SetRetrievalHintProvider configures how SDS retrieval hints are resolved.
-func (r *Reliability) SetRetrievalHintProvider(provider RetrievalHintProvider) {
-	r.retrievalHintProviderMu.Lock()
-	defer r.retrievalHintProviderMu.Unlock()
-	r.retrievalHintProvider = provider
-}
-
 // SetChannelRetrievalHintProvider configures channel-aware SDS retrieval hints.
 func (r *Reliability) SetChannelRetrievalHintProvider(provider ChannelRetrievalHintProvider) {
 	r.channelRetrievalHintProviderMu.Lock()
@@ -293,19 +270,10 @@ func (r *Reliability) provideRetrievalHint(messageID sds.MessageID, channelID st
 	r.channelRetrievalHintProviderMu.RLock()
 	channelProvider := r.channelRetrievalHintProvider
 	r.channelRetrievalHintProviderMu.RUnlock()
-	if channelProvider != nil {
-		return channelProvider(string(messageID), channelID)
-	}
-
-	r.retrievalHintProviderMu.RLock()
-	provider := r.retrievalHintProvider
-	r.retrievalHintProviderMu.RUnlock()
-
-	if provider == nil {
+	if channelProvider == nil {
 		return nil
 	}
-
-	return provider(string(messageID))
+	return channelProvider(string(messageID), channelID)
 }
 
 func (r *Reliability) handleMissingDependencies(messageID sds.MessageID, missingDeps []sds.HistoryEntry, channelID string) {

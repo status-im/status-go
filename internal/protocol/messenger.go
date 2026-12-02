@@ -36,6 +36,7 @@ import (
 	"github.com/status-im/status-go/internal/instrumentation/trace"
 	"github.com/status-im/status-go/internal/logutils"
 	"github.com/status-im/status-go/internal/protocol/contacts"
+	"github.com/status-im/status-go/pkg/featureflags"
 	"github.com/status-im/status-go/pkg/messaging"
 	"github.com/status-im/status-go/pkg/messaging/types"
 
@@ -776,7 +777,9 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 		}
 	}
 
-	m.startSDSPeriodicSync()
+	if featureflags.EnableSDSPeriodicSync {
+		m.startSDSPeriodicSync()
+	}
 	return response, nil
 }
 

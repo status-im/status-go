@@ -166,7 +166,7 @@ func (s *MessengerCommunitiesSuite) TestSDSSyncUsesSeparateCommunityTopic() {
 }
 
 func (s *MessengerCommunitiesSuite) TestSDSSyncSkipsCommunityAfterLeavingOrKick() {
-	community, _ := s.createCommunity()
+	community, chat := s.createCommunity()
 	s.advertiseCommunityTo(community, s.owner, s.alice)
 	s.advertiseCommunityTo(community, s.owner, s.bob)
 	s.joinCommunity(community, s.owner, s.alice)
@@ -178,10 +178,28 @@ func (s *MessengerCommunitiesSuite) TestSDSSyncSkipsCommunityAfterLeavingOrKick(
 	s.Require().NotNil(s.alice.messaging.ChatFilterByChatID(topic))
 	s.Require().NotNil(s.bob.messaging.ChatFilterByChatID(topic))
 
-	_, err := s.alice.leaveCommunity(communityID)
+	_, err := s.bob.SendChatMessage(s.T().Context(), buildTestMessage(*chat))
 	s.Require().NoError(err)
-	_, err = s.bob.kickedOutOfCommunity(communityID, true)
+	var historyRows int
+	s.Require().NoError(s.bob.database.QueryRow(
+		"SELECT COUNT(*) FROM sds_channel_history WHERE channel_id = ?", community.IDString(),
+	).Scan(&historyRows))
+	s.Require().Positive(historyRows)
+
+	_, err = s.alice.leaveCommunity(communityID)
 	s.Require().NoError(err)
+	_, err = s.bob.kickedOutOfCommunity(communityID, false)
+	s.Require().NoError(err)
+	var remaining int
+	channelID := community.IDString()
+	s.Require().NoError(s.bob.database.QueryRow(`
+		SELECT (SELECT COUNT(*) FROM sds_channel_metadata WHERE channel_id = ?) +
+		       (SELECT COUNT(*) FROM sds_channel_history WHERE channel_id = ?) +
+		       (SELECT COUNT(*) FROM sds_retrieval_hints WHERE channel_id = ?) +
+		       (SELECT COUNT(*) FROM sds_pending_retrieval_hints WHERE channel_id = ?)`,
+		channelID, channelID, channelID, channelID,
+	).Scan(&remaining))
+	s.Require().Zero(remaining)
 
 	for _, member := range []*Messenger{s.alice, s.bob} {
 		s.Require().Nil(member.messaging.ChatFilterByChatID(topic))

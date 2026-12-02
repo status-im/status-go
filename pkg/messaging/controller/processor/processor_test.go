@@ -885,7 +885,7 @@ func (s *ProcessorSuite) TestSDSMissingDependencyTriggersFetchHintsAndRecoversPa
 		crypto.Keccak256(oldPayload),
 		[][]byte{[]byte(expectedOldHint)},
 	))
-	senderReliability.SetRetrievalHintProvider(func(messageID string) []byte {
+	senderReliability.SetChannelRetrievalHintProvider(func(messageID, _ string) []byte {
 		hashes, err := senderReliability.SDSEnvelopeHashes(channelID, messageID)
 		s.Require().NoError(err)
 		hint, err := proto.Marshal(&reliabilitypb.RetrievalHint{

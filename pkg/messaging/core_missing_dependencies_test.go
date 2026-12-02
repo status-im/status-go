@@ -307,7 +307,7 @@ func TestMissingDepsFetcher_FreshSDSManagerWithLocalHistory(t *testing.T) {
 			}
 			const channelID = "existing-status-history"
 			sender := newReliability(zap.NewNop())
-			sender.SetRetrievalHintProvider(func(id string) []byte {
+			sender.SetChannelRetrievalHintProvider(func(id, _ string) []byte {
 				hint, err := proto.Marshal(&reliabilitypb.RetrievalHint{EnvelopeHashes: [][]byte{[]byte(id)}})
 				require.NoError(t, err)
 				return hint
@@ -405,7 +405,7 @@ func TestMissingDepsFetcher_LongChainStillRecoversOldestDependency(t *testing.T)
 		return manager
 	}
 	sender := newManager(func(string, []reliability.MissingDependency, string) error { return nil })
-	sender.SetRetrievalHintProvider(func(id string) []byte {
+	sender.SetChannelRetrievalHintProvider(func(id, _ string) []byte {
 		hint, err := proto.Marshal(&reliabilitypb.RetrievalHint{EnvelopeHashes: [][]byte{[]byte(id)}})
 		require.NoError(t, err)
 		return hint
