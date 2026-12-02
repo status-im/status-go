@@ -27,6 +27,8 @@ import (
 type migrationsMetadata struct {
 	*bindata.AssetSource
 	MigrationTableName string
+	// Independent migrations were never tracked by the protocol schema version.
+	IndependentOfProtocol bool
 }
 
 var migrations = []migrationsMetadata{
@@ -63,7 +65,8 @@ var migrations = []migrationsMetadata{
 			Names:     reliabilitymigrations.AssetNames(),
 			AssetFunc: reliabilitymigrations.Asset,
 		},
-		MigrationTableName: "status_schema_migrations_reliability",
+		MigrationTableName:    "status_schema_migrations_reliability",
+		IndependentOfProtocol: true,
 	},
 	{
 		AssetSource: &bindata.AssetSource{
@@ -105,6 +108,9 @@ func SQLiteMigrate(database *sql.DB, maxVersion uint) error {
 // do not re-run migrations that have previously been applied.
 func createMigrationTables(database *sql.DB, maxVersion uint) error {
 	for _, m := range migrations {
+		if m.IndependentOfProtocol {
+			continue
+		}
 		err := sqlite.UpdateMigrationTableVersion(database, m.MigrationTableName, m.Names, maxVersion)
 		if err != nil {
 			return errors.Wrap(err, fmt.Sprintf("failed to update migration table %s", m.MigrationTableName))

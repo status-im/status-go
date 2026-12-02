@@ -12,32 +12,40 @@ import (
 	"github.com/status-im/status-go/pkg/messaging"
 )
 
-func TestMigrateFromOriginalSDSMarkerVersion(t *testing.T) {
+func TestMigrateSDSStateFromDevelop(t *testing.T) {
 	db, err := testutils.SetupTestMemorySQLDB(appdatabase.DbInitializer{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, messaging.SQLiteMigrate(db, 0))
+	// Develop has no SDS reliability migrations or persisted state.
+	_, err = db.Exec(`
+		DROP TABLE sds_channel_history;
+		DROP TABLE sds_channel_metadata;
+		DROP TABLE status_schema_migrations_reliability;
+	`)
+	require.NoError(t, err)
 
 	names, getter, err := prepareMigrations(defaultMigrations)
 	require.NoError(t, err)
-	previousVersion := uint(1794253360)
+	developVersion := uint(1796126700)
 	require.NoError(t, dbsqlite.Migrate(db, bindata.Resource(names, bindata.AssetFunc(getter)), dbsqlite.MigrateOptions{
 		MigrationTableName: migrationsTable,
-		UntilVersion:       &previousVersion,
+		UntilVersion:       &developVersion,
 	}))
 
-	// Simulate a database that stopped after the original SDS marker migration.
-	_, err = db.Exec(`CREATE TABLE processed_sds_messages (message_id TEXT PRIMARY KEY NOT NULL);
-		INSERT INTO processed_sds_messages (message_id) VALUES ('before-upgrade')`)
-	require.NoError(t, err)
-	_, err = db.Exec(dbsqlite.TableQuery("UPDATE %s SET version = ?", migrationsTable), 1794937279)
-	require.NoError(t, err)
-
 	require.NoError(t, Migrate(db))
+	_, err = db.Exec(`INSERT INTO processed_sds_messages (message_id, processed_at) VALUES ('after-upgrade', 1)`)
+	require.NoError(t, err)
+	var indexExists bool
+	require.NoError(t, db.QueryRow(`SELECT EXISTS (
+		SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_processed_sds_messages_processed_at'
+	)`).Scan(&indexExists))
+	require.True(t, indexExists)
+	_, err = db.Exec(`INSERT INTO sds_channel_history (channel_id, message_id, lamport_timestamp, message)
+		VALUES ('channel', 'message', 1, X'01')`)
+	require.NoError(t, err)
 
-	var processedAt int64
-	require.NoError(t, db.QueryRow(`SELECT processed_at FROM processed_sds_messages WHERE message_id = 'before-upgrade'`).Scan(&processedAt))
-	require.Positive(t, processedAt)
-	var clockCount int
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM community_member_delete_all_clocks`).Scan(&clockCount))
+	var seq int64
+	require.NoError(t, db.QueryRow(`SELECT insertion_seq FROM sds_channel_history`).Scan(&seq))
+	require.Positive(t, seq)
 }
