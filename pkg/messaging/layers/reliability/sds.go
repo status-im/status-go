@@ -85,6 +85,14 @@ func newSdsReliabilityManager(
 	}
 	reliabilityManager.RegisterCallbacks(callbacks)
 
+	// Native maintenance expires outgoing entries even while Go's sync loop is idle.
+	if err := reliabilityManager.StartPeriodicTasks(); err != nil {
+		if cleanupErr := reliabilityManager.Cleanup(); cleanupErr != nil {
+			logger.Error("failed to clean up SDS manager after maintenance startup failed", zap.Error(cleanupErr))
+		}
+		return nil, errors.Wrap(err, "failed to start SDS periodic tasks")
+	}
+
 	return reliabilityManager, nil
 }
 

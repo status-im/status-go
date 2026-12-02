@@ -7,16 +7,67 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	mvdsnode "github.com/status-im/mvds/node"
 	mvdsmigrations "github.com/status-im/mvds/persistenceutil"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/waku-org/sds-go-bindings/sds"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/panics"
 )
+
+func TestSDSManagerStartsExpirySweepWithoutTick(t *testing.T) {
+	const channelID = "expiry-sweep"
+	db := newSDSStateTestDB(t)
+	store := NewSQLitePersistence(db)
+	sender := newTestReliability(t)
+	t.Cleanup(sender.Close)
+	wire, _, err := sender.WrapPayloadForSDS([]byte("unacknowledged"), channelID)
+	require.NoError(t, err)
+
+	// Build the native ChannelMeta fixture with an outgoing entry that already
+	// exhausted the default retry budget. The first sweep can expire it immediately.
+	entry := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), wire)
+	entry = protowire.AppendVarint(protowire.AppendTag(entry, 2, protowire.VarintType), uint64(time.Now().Add(-2*time.Minute).UnixMilli()))
+	entry = protowire.AppendVarint(protowire.AppendTag(entry, 3, protowire.VarintType), 5)
+	emptyMeta := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), 1)
+	emptyMeta = protowire.AppendVarint(protowire.AppendTag(emptyMeta, 2, protowire.VarintType), 1)
+	meta := protowire.AppendBytes(protowire.AppendTag(bytes.Clone(emptyMeta), 3, protowire.BytesType), entry)
+	require.NoError(t, store.SaveChannelMeta(channelID, meta))
+
+	core, logs := observer.New(zap.DebugLevel)
+	var confirmed atomic.Int32
+	manager, err := newSdsReliabilityManager(
+		func(logger *zap.Logger, persistence sds.PersistenceCallbacks) (*sds.ReliabilityManager, error) {
+			rm, err := sds.NewReliabilityManager(logger, persistence)
+			require.NoError(t, err)
+			// Load the channel before the immediate startup sweep runs.
+			if err := rm.EnsureChannel(channelID); err != nil {
+				_ = rm.Cleanup()
+				return nil, err
+			}
+			return rm, nil
+		},
+		zap.New(core), store,
+		func(sds.MessageID, string) { confirmed.Add(1) }, nil, nil,
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, manager.Cleanup()) })
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		require.Len(c, logs.FilterMessage("unacknowledged sds message expired").All(), 1)
+		state, err := store.LoadChannel(channelID)
+		require.NoError(c, err)
+		require.Equal(c, emptyMeta, state.Meta)
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Zero(t, confirmed.Load())
+}
 
 func TestWrapPayloadForSDSIntegrationRoundTrip(t *testing.T) {
 	r := newTestReliability(t)
