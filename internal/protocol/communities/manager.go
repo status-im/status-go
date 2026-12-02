@@ -3060,7 +3060,8 @@ func (m *Manager) HandleCommunityCancelRequestToJoin(signer *ecdsa.PublicKey, re
 	return requestToJoin, nil
 }
 
-func (m *Manager) HandleCommunityRequestToJoin(signer *ecdsa.PublicKey, receiver *ecdsa.PublicKey, request *protobuf.CommunityRequestToJoin) (*Community, *RequestToJoin, error) {
+// HandleCommunityRequestToJoin returns a nil request when a legacy SDS replay is ignored.
+func (m *Manager) HandleCommunityRequestToJoin(signer *ecdsa.PublicKey, receiver *ecdsa.PublicKey, request *protobuf.CommunityRequestToJoin, sdsWrapped bool) (*Community, *RequestToJoin, error) {
 	community, err := m.GetByID(request.CommunityId)
 	if err != nil {
 		return nil, nil, err
@@ -3069,14 +3070,6 @@ func (m *Manager) HandleCommunityRequestToJoin(signer *ecdsa.PublicKey, receiver
 	err = community.ValidateRequestToJoin(signer, request)
 	if err != nil {
 		return nil, nil, err
-	}
-
-	nbPendingRequestsToJoin, err := m.persistence.GetNumberOfPendingRequestsToJoin(community.ID())
-	if err != nil {
-		return nil, nil, err
-	}
-	if nbPendingRequestsToJoin >= maxNbPendingRequestedMembers {
-		return nil, nil, errors.New("max number of requests to join reached")
 	}
 
 	requestToJoin := &RequestToJoin{
@@ -3093,6 +3086,21 @@ func (m *Manager) HandleCommunityRequestToJoin(signer *ecdsa.PublicKey, receiver
 	existingRequestToJoin, err := m.persistence.GetRequestToJoin(requestToJoin.ID)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, nil, err
+	}
+
+	// A legacy SDS delivery can arrive again in a different transport envelope.
+	// Modern requests have a nonce and can reuse the clock for a fresh request.
+	if sdsWrapped && len(request.RequestNonce) == 0 && existingRequestToJoin != nil &&
+		existingRequestToJoin.State == RequestToJoinStateCanceled && request.Clock <= existingRequestToJoin.Clock {
+		return community, nil, nil
+	}
+
+	nbPendingRequestsToJoin, err := m.persistence.GetNumberOfPendingRequestsToJoin(community.ID())
+	if err != nil {
+		return nil, nil, err
+	}
+	if nbPendingRequestsToJoin >= maxNbPendingRequestedMembers {
+		return nil, nil, errors.New("max number of requests to join reached")
 	}
 
 	if existingRequestToJoin == nil {

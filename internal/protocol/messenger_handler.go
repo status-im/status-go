@@ -1542,9 +1542,12 @@ func (m *Messenger) HandleCommunityCancelRequestToJoin(ctx context.Context, stat
 // HandleCommunityRequestToJoin handles an community request to join
 func (m *Messenger) HandleCommunityRequestToJoin(ctx context.Context, state *ReceivedMessageState, requestToJoinProto *protobuf.CommunityRequestToJoin, statusMessage *common.StatusMessage) error {
 	signer := state.CurrentMessageState.PublicKey
-	community, requestToJoin, err := m.communitiesManager.HandleCommunityRequestToJoin(signer, statusMessage.TransportLayer.Dst, requestToJoinProto)
+	community, requestToJoin, err := m.communitiesManager.HandleCommunityRequestToJoin(signer, statusMessage.TransportLayer.Dst, requestToJoinProto, statusMessage.SDSWrapped)
 	if err != nil {
 		return err
+	}
+	if requestToJoin == nil {
+		return nil // The manager already handled this legacy replay.
 	}
 
 	switch requestToJoin.State {

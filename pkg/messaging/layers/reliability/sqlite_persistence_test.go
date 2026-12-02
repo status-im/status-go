@@ -3,11 +3,13 @@ package reliability
 import (
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/waku-org/sds-go-bindings/sds"
 
+	"github.com/status-im/status-go/internal/db/sqlite"
 	"github.com/status-im/status-go/internal/testutils"
 	reliabilitymigrations "github.com/status-im/status-go/pkg/messaging/layers/reliability/migrations"
 )
@@ -17,6 +19,7 @@ const (
 	sdsHistoryOrderMigration   = "1793010001_preserve_sds_history_insertion_order.up.sql"
 	sdsRetrievalHintsMigration = "1793650000_add_sds_retrieval_hints.up.sql"
 	sdsOrphanHintsMigration    = "1793650001_remove_orphan_sds_retrieval_hints.up.sql"
+	sdsPendingHintsMigration   = "1793650002_add_sds_pending_retrieval_hints.up.sql"
 )
 
 func newSDSStateTestDB(t *testing.T) *sql.DB {
@@ -28,6 +31,7 @@ func newSDSStateTestDB(t *testing.T) *sql.DB {
 	applySDSMigration(t, db, sdsStateMigration)
 	applySDSMigration(t, db, sdsHistoryOrderMigration)
 	applySDSMigration(t, db, sdsRetrievalHintsMigration)
+	applySDSMigration(t, db, sdsPendingHintsMigration)
 	return db
 }
 
@@ -140,24 +144,78 @@ func TestSQLiteSDSRetrievalHintsFollowHistoryLifecycle(t *testing.T) {
 	require.Empty(t, got)
 }
 
-func TestSQLiteSDSPendingHintsAreBoundedAndClearedOnDrop(t *testing.T) {
-	store := NewSQLitePersistence(newSDSStateTestDB(t))
-	hashes := [][]byte{[]byte("envelope")}
-	for i := range maxPendingSDSHints + 1 {
-		require.NoError(t, store.SaveSDSRetrievalHints("channel", fmt.Sprint(i), hashes))
+func TestSQLiteSDSPendingHintsSurviveRestartAndLargeCatchUp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sds.db")
+	db, err := sqlite.OpenDB(path, "password", 1)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	for _, name := range []string{sdsStateMigration, sdsHistoryOrderMigration, sdsRetrievalHintsMigration, sdsPendingHintsMigration} {
+		applySDSMigration(t, db, name)
 	}
-	require.Len(t, store.pendingHintIndex, maxPendingSDSHints)
-	require.Equal(t, maxPendingSDSHints, store.pendingHints.Len())
+
+	const channelID = "channel"
+	const messageCount = 600
+	store := NewSQLitePersistence(db)
+	// Two hashes stand for a complete segmented message received first in catch-up.
+	newestID := fmt.Sprint(messageCount)
+	newestHashes := [][]byte{[]byte("segment-1"), []byte("segment-2")}
+	require.NoError(t, store.SaveSDSRetrievalHints(channelID, newestID, newestHashes))
+	for i := messageCount - 1; i >= 1; i-- {
+		require.NoError(t, store.SaveSDSRetrievalHints(channelID, fmt.Sprint(i), [][]byte{[]byte("envelope")}))
+	}
+	require.NoError(t, store.SaveSDSRetrievalHints(channelID, newestID, [][]byte{[]byte("alternate envelope")}))
+	got, err := store.LoadSDSRetrievalHints(channelID, newestID)
+	require.NoError(t, err)
+	require.Empty(t, got)
+	require.NoError(t, db.Close())
+
+	reopened, err := sqlite.OpenDB(path, "password", 1)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	restarted := NewSQLitePersistence(reopened)
+	var appendHistory []sds.HistoryMessage
+	for i := 1; i <= messageCount; i++ {
+		appendHistory = append(appendHistory, sds.HistoryMessage{MessageID: fmt.Sprint(i), Data: []byte("message")})
+	}
+	require.NoError(t, restarted.UpdateHistory(channelID, sds.HistoryUpdate{Append: appendHistory}))
+
+	got, err = restarted.LoadSDSRetrievalHints(channelID, newestID)
+	require.NoError(t, err)
+	require.Equal(t, newestHashes, got)
+	var activeMessages, pendingRows int
+	require.NoError(t, reopened.QueryRow(`SELECT COUNT(DISTINCT message_id) FROM sds_retrieval_hints`).Scan(&activeMessages))
+	require.Equal(t, messageCount, activeMessages)
+	require.NoError(t, reopened.QueryRow(`SELECT COUNT(*) FROM sds_pending_retrieval_hints`).Scan(&pendingRows))
+	require.Zero(t, pendingRows)
+}
+
+func TestSQLiteSDSPendingHintsExpireAndAreClearedWithChannelState(t *testing.T) {
+	db := newSDSStateTestDB(t)
+	store := NewSQLitePersistence(db)
+	hashes := [][]byte{[]byte("envelope")}
+	require.NoError(t, store.SaveSDSRetrievalHints("channel", "expired", hashes))
+	require.NoError(t, store.SaveSDSRetrievalHints("channel", "also-expired", hashes))
+	_, err := db.Exec(`UPDATE sds_pending_retrieval_hints SET expires_at = 0`)
+	require.NoError(t, err)
 	require.NoError(t, store.UpdateHistory("channel", sds.HistoryUpdate{
-		Append: []sds.HistoryMessage{{MessageID: "0", Data: []byte("oldest")}},
+		Append: []sds.HistoryMessage{{MessageID: "expired", Data: []byte("message")}},
 	}))
-	got, err := store.LoadSDSRetrievalHints("channel", "0")
+	got, err := store.LoadSDSRetrievalHints("channel", "expired")
 	require.NoError(t, err)
 	require.Empty(t, got)
 
+	require.NoError(t, store.SaveSDSRetrievalHints("channel", "to-evict", hashes))
+	require.NoError(t, store.SaveSDSRetrievalHints("channel", "to-drop", hashes))
+	require.NoError(t, store.SaveSDSRetrievalHints("other-channel", "to-keep", hashes))
+	require.NoError(t, store.UpdateHistory("channel", sds.HistoryUpdate{Evict: []string{"to-evict"}}))
+
+	var pendingRows int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM sds_pending_retrieval_hints WHERE channel_id = 'channel'`).Scan(&pendingRows))
+	require.Equal(t, 1, pendingRows)
 	require.NoError(t, store.DropChannel("channel"))
-	require.Empty(t, store.pendingHintIndex)
-	require.Zero(t, store.pendingHints.Len())
+	var remainingChannel string
+	require.NoError(t, db.QueryRow(`SELECT channel_id FROM sds_pending_retrieval_hints`).Scan(&remainingChannel))
+	require.Equal(t, "other-channel", remainingChannel)
 }
 
 func TestSQLiteMigrationRemovesOrphanSDSRetrievalHints(t *testing.T) {

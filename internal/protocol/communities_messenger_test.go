@@ -1527,9 +1527,8 @@ func (s *MessengerCommunitiesSuite) TestCancelRequestAccess() {
 	s.Require().NoError(err)
 
 	request := s.createRequestToJoinCommunity(community.ID(), s.alice)
-	clock := uint64(time.Now().Unix())
 	// We try to join the org
-	response, err = s.alice.requestToJoinCommunity(request, clock)
+	response, err = s.alice.RequestToJoinCommunity(request)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 	s.Require().Len(response.RequestsToJoinCommunity(), 1)
@@ -1664,21 +1663,6 @@ func (s *MessengerCommunitiesSuite) TestCancelRequestAccess() {
 	processed, err := s.bob.persistence.IsSDSMessageProcessed(sentIDs[0])
 	s.Require().NoError(err)
 	s.Require().False(processed)
-
-	// A new send with the exact same application clock must reach the control node.
-	response, err = s.alice.requestToJoinCommunity(request, clock)
-	s.Require().NoError(err)
-	s.Require().Len(response.RequestsToJoinCommunity(), 1)
-	s.Require().Equal(clock, response.RequestsToJoinCommunity()[0].Clock)
-	_, err = WaitOnMessengerResponse(s.bob, func(response *MessengerResponse) bool {
-		for _, received := range response.RequestsToJoinCommunity() {
-			if received.Clock == clock && received.State == communities.RequestToJoinStatePending {
-				return true
-			}
-		}
-		return false
-	}, "control node did not receive a fresh request at the same clock")
-	s.Require().NoError(err)
 }
 
 func (s *MessengerCommunitiesSuite) TestAcceptLegacySDSWrappedJoinRequest() {
@@ -1692,23 +1676,33 @@ func (s *MessengerCommunitiesSuite) TestAcceptLegacySDSWrappedJoinRequest() {
 	community := created.Communities()[0]
 	request := s.createRequestToJoinCommunity(community.ID(), s.alice)
 	join := s.alice.communitiesManager.CreateRequestToJoin(request, s.alice.account.GetCustomizationColor(), uint64(time.Now().Unix()))
-	payload, err := proto.Marshal(join.ToCommunityRequestToJoinProtobuf())
-	s.Require().NoError(err)
-	application, err := v1protocol.WrapIntoAppLayerMessage(payload, protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_JOIN, s.alice.identity)
-	s.Require().NoError(err)
 	legacySender, err := sds.NewReliabilityManager(s.alice.logger, nil)
 	s.Require().NoError(err)
 	defer func() { s.Require().NoError(legacySender.Cleanup()) }()
-	wrapped, err := legacySender.WrapOutgoingMessage(application, sds.MessageID(cryptotypes.EncodeHex(crypto.Keccak256(application))), community.IDString())
-	s.Require().NoError(err)
+	encodeJoin := func(clock uint64, nonce []byte) []byte {
+		request := join.ToCommunityRequestToJoinProtobuf()
+		request.Clock = clock
+		request.RequestNonce = nonce
+		payload, err := proto.Marshal(request)
+		s.Require().NoError(err)
+		application, err := v1protocol.WrapIntoAppLayerMessage(payload, protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_JOIN, s.alice.identity)
+		s.Require().NoError(err)
+		return application
+	}
+	wrapLegacy := func(clock uint64) []byte {
+		application := encodeJoin(clock, nil)
+		wrapped, err := legacySender.WrapOutgoingMessage(application, sds.MessageID(cryptotypes.EncodeHex(crypto.Keccak256(application))), community.IDString())
+		s.Require().NoError(err)
+		return wrapped
+	}
 
-	deliver := func(hash []byte) *MessengerResponse {
+	deliver := func(payload []byte, hash []byte) *MessengerResponse {
 		response, err := s.bob.handleRetrievedMessages(map[messagingtypes.ChatFilter][]*messagingtypes.ReceivedMessage{
 			{}: {{
 				Sig:     crypto.FromECDSAPub(&s.alice.identity.PublicKey),
 				Dst:     crypto.FromECDSAPub(community.PublicKey()),
 				Hash:    hash,
-				Payload: wrapped,
+				Payload: payload,
 			}},
 		}, false, false)
 		s.Require().NoError(err)
@@ -1718,15 +1712,41 @@ func (s *MessengerCommunitiesSuite) TestAcceptLegacySDSWrappedJoinRequest() {
 		s.Require().True(confirmed)
 		return response
 	}
-	response := deliver(crypto.Keccak256([]byte("legacy join request")))
+	wrapped := wrapLegacy(join.Clock)
+	response := deliver(wrapped, crypto.Keccak256([]byte("legacy join request")))
 	s.Require().Len(response.RequestsToJoinCommunity(), 1)
 	s.Require().Equal(join.ID, response.RequestsToJoinCommunity()[0].ID)
 
 	// After cancellation, a replay from the legacy channel must leave the request canceled.
 	_, _, err = s.bob.communitiesManager.CancelRequestToJoin(&requests.CancelRequestToJoinCommunity{ID: join.ID})
 	s.Require().NoError(err)
-	response = deliver(crypto.Keccak256([]byte("replayed legacy join request")))
-	s.Require().Empty(response.RequestsToJoinCommunity())
+	for _, delivery := range []struct {
+		wrapped []byte
+		label   string
+	}{
+		{wrapped, "replayed legacy join request"},
+		{wrapLegacy(join.Clock - 1), "older legacy join request"},
+	} {
+		response = deliver(delivery.wrapped, crypto.Keccak256([]byte(delivery.label)))
+		s.Require().Empty(response.RequestsToJoinCommunity())
+		stored, err := s.bob.communitiesManager.GetRequestToJoin(join.ID)
+		s.Require().NoError(err)
+		s.Require().Equal(communities.RequestToJoinStateCanceled, stored.State)
+		s.Require().Equal(join.Clock, stored.Clock)
+	}
+
+	response = deliver(wrapLegacy(join.Clock+1), crypto.Keccak256([]byte("newer legacy join request")))
+	s.Require().Len(response.RequestsToJoinCommunity(), 1)
+	s.Require().Equal(communities.RequestToJoinStatePending, response.RequestsToJoinCommunity()[0].State)
+	s.Require().Equal(join.Clock+1, response.RequestsToJoinCommunity()[0].Clock)
+
+	// A fresh modern send can reuse the clock after cancellation.
+	_, _, err = s.bob.communitiesManager.CancelRequestToJoin(&requests.CancelRequestToJoinCommunity{ID: join.ID})
+	s.Require().NoError(err)
+	response = deliver(encodeJoin(join.Clock+1, []byte("new request nonce")), crypto.Keccak256([]byte("fresh modern join request")))
+	s.Require().Len(response.RequestsToJoinCommunity(), 1)
+	s.Require().Equal(communities.RequestToJoinStatePending, response.RequestsToJoinCommunity()[0].State)
+	s.Require().Equal(join.Clock+1, response.RequestsToJoinCommunity()[0].Clock)
 }
 
 func (s *MessengerCommunitiesSuite) TestRequestAccessAgain() {
