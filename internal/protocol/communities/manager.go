@@ -3524,15 +3524,19 @@ type CheckAllChannelsPermissionsResponse struct {
 	Channels map[string]*CheckChannelPermissionsResponse `json:"channels"`
 }
 
-func (m *Manager) HandleCommunityRequestToJoinResponse(signer *ecdsa.PublicKey, request *protobuf.CommunityRequestToJoinResponse) (*RequestToJoin, error) {
+func (m *Manager) HandleCommunityRequestToJoinResponse(signer *ecdsa.PublicKey, request *protobuf.CommunityRequestToJoinResponse) (*RequestToJoin, *CommunityChanges, error) {
+	var changes *CommunityChanges
 	if len(request.CommunityDescriptionProtocolMessage) > 0 {
 		description, err := unmarshalCommunityDescriptionMessage(request.CommunityDescriptionProtocolMessage, signer)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		_, err = m.HandleCommunityDescriptionMessage(signer, description, request.CommunityDescriptionProtocolMessage, nil)
+		descriptionResponse, err := m.HandleCommunityDescriptionMessage(signer, description, request.CommunityDescriptionProtocolMessage, nil)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if descriptionResponse != nil {
+			changes = descriptionResponse.Changes
 		}
 	}
 
@@ -3543,7 +3547,7 @@ func (m *Manager) HandleCommunityRequestToJoinResponse(signer *ecdsa.PublicKey, 
 
 	community, err := m.GetByID(request.CommunityId)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if community.Encrypted() && len(request.Grant) > 0 {
@@ -3556,16 +3560,17 @@ func (m *Manager) HandleCommunityRequestToJoinResponse(signer *ecdsa.PublicKey, 
 	if request.Accepted {
 		err = m.markRequestToJoinAsAccepted(&m.identity.PublicKey, community)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	} else {
 		err = m.persistence.SetRequestToJoinState(pkString, community.ID(), RequestToJoinStateDeclined)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
-	return m.persistence.GetRequestToJoinByPkAndCommunityID(pkString, community.ID())
+	requestToJoin, err := m.persistence.GetRequestToJoinByPkAndCommunityID(pkString, community.ID())
+	return requestToJoin, changes, err
 }
 
 func (m *Manager) HandleCommunityRequestToLeave(signer *ecdsa.PublicKey, proto *protobuf.CommunityRequestToLeave) error {

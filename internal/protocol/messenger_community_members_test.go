@@ -247,6 +247,25 @@ func (s *MessengerCommunitiesSuite) TestMemberGetsRosterDeltaForAnotherJoin() {
 	s.Require().NoError(err)
 }
 
+func (s *MessengerCommunitiesSuite) TestJoinerGetsOwnRosterDelta() {
+	community, _ := s.createCommunity()
+	s.advertiseCommunityTo(community, s.owner, s.alice)
+
+	_, err := s.alice.RequestToJoinCommunity(s.createRequestToJoinCommunity(community.ID(), s.alice))
+	s.Require().NoError(err)
+
+	aliceID := s.alice.IdentityPublicKeyString()
+	_, err = WaitOnMessengerResponse(s.owner, func(r *MessengerResponse) bool {
+		return rosterAddedHas(r, community.ID(), aliceID)
+	}, "control node did not accept alice")
+	s.Require().NoError(err)
+
+	_, err = WaitOnMessengerResponse(s.alice, func(r *MessengerResponse) bool {
+		return rosterAddedHas(r, community.ID(), aliceID)
+	}, "joiner did not get itself as a roster delta")
+	s.Require().NoError(err)
+}
+
 func (s *MessengerCommunitiesSuite) TestKickReturnsRosterDelta() {
 	community, _ := s.createCommunity()
 	s.advertiseCommunityTo(community, s.owner, s.alice)
