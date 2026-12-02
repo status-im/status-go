@@ -277,6 +277,11 @@ func (s *MessengerSDSProcessingSuite) TestSDSCommunityChatRetriesWhenLoaded() {
 	s.m.allChats.Store(chat.ID, chat)
 	response, err := s.m.handleRetrievedMessages(nil, false, false)
 	s.Require().NoError(err)
+	s.Require().Empty(response.Messages())
+	s.Require().Len(s.m.sdsValidationRetries, 1)
+
+	response, err = s.m.handleRetrievedMessagesWithSDSRetries(nil, false, false, true)
+	s.Require().NoError(err)
 	s.Require().Len(response.Messages(), 1)
 	s.Require().Empty(s.m.sdsValidationRetries)
 	s.Require().Empty(s.m.sdsValidationRetrySince)
@@ -328,7 +333,7 @@ func (s *MessengerSDSProcessingSuite) TestSDSAuthorizationFailureRetriesWithoutN
 			s.m.sdsValidationRetryTrigger, cancel, quit,
 			s.m.hasSDSValidationRetries,
 			func() {
-				_, processErr := s.m.handleRetrievedMessages(nil, false, false)
+				_, processErr := s.m.handleRetrievedMessagesWithSDSRetries(nil, false, false, true)
 				if processErr != nil {
 					retried <- processErr
 					return
@@ -415,10 +420,16 @@ func (s *MessengerSDSProcessingSuite) TestSDSRetryPreservesOriginalProcessingCon
 				*filter: {&duplicate},
 			}, fromArchive, !fromArchive)
 			s.Require().NoError(err)
-			s.Require().Equal(2, authorizationCalls)
+			s.Require().Equal(1, authorizationCalls)
 			s.Require().Len(s.m.sdsValidationRetries, 1)
 
-			response, err := s.m.handleRetrievedMessages(nil, fromArchive, !fromArchive)
+			response, err := s.m.handleRetrievedMessagesWithSDSRetries(nil, fromArchive, !fromArchive, true)
+			s.Require().NoError(err)
+			s.Require().Equal(2, authorizationCalls)
+			s.Require().Empty(response.Messages())
+			s.Require().Len(s.m.sdsValidationRetries, 1)
+
+			response, err = s.m.handleRetrievedMessagesWithSDSRetries(nil, fromArchive, !fromArchive, true)
 			s.Require().NoError(err)
 			s.Require().Equal(3, authorizationCalls)
 			s.Require().Empty(s.m.sdsValidationRetries)

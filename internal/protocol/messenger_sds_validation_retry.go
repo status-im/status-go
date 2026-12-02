@@ -84,16 +84,25 @@ func (m *Messenger) enqueueSDSValidationRetry(filter *types.ChatFilter, message 
 	}
 }
 
-func (m *Messenger) takeSDSValidationRetries(messages map[types.ChatFilter][]*types.ReceivedMessage) map[types.ChatFilter][]*types.ReceivedMessage {
+func (m *Messenger) processSDSValidationRetries() {
+	response, err := m.handleRetrievedMessagesWithSDSRetries(nil, false, false, true)
+	if err != nil {
+		m.logger.Error("failed to process SDS validation retries", zap.Error(err))
+		return
+	}
+	m.PublishMessengerResponse(response)
+}
+
+// takeSDSValidationRetries is called by the retry worker under handleMessagesMutex.
+func (m *Messenger) takeSDSValidationRetries() map[types.ChatFilter][]*types.ReceivedMessage {
 	if len(m.sdsValidationRetries) == 0 {
-		return messages
+		return nil
 	}
 
 	now := time.Now()
 	pendingEnvelopes := m.sdsValidationRetries
 	m.sdsValidationRetries = nil
-	validRetries := pendingEnvelopes[:0]
-	retryHashes := make(map[string]struct{}, len(pendingEnvelopes))
+	messages := make(map[types.ChatFilter][]*types.ReceivedMessage)
 	for _, pending := range pendingEnvelopes {
 		delete(m.sdsValidationRetryHashes, pending.hash)
 		m.sdsValidationRetryBytes -= pending.size
@@ -103,25 +112,9 @@ func (m *Messenger) takeSDSValidationRetries(messages map[types.ChatFilter][]*ty
 			delete(m.sdsValidationRetrySince, pending.hash)
 			continue
 		}
-		retryHashes[pending.hash] = struct{}{}
-		validRetries = append(validRetries, pending)
+		messages[pending.filter] = append(messages[pending.filter], pending.message)
 	}
-	if len(retryHashes) == 0 {
-		return messages
-	}
-	// Prefer the queued envelope and its original context over a fresh duplicate.
-	merged := make(map[types.ChatFilter][]*types.ReceivedMessage, len(messages))
-	for filter, batch := range messages {
-		for _, message := range batch {
-			if _, queued := retryHashes[cryptotypes.EncodeHex(message.Hash)]; !queued {
-				merged[filter] = append(merged[filter], message)
-			}
-		}
-	}
-	for _, pending := range validRetries {
-		merged[pending.filter] = append(merged[pending.filter], pending.message)
-	}
-	return merged
+	return messages
 }
 
 func (m *Messenger) hasSDSValidationRetries() bool {
