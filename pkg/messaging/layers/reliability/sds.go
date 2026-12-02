@@ -124,7 +124,6 @@ func (r *Reliability) RemoveCommunitySDSChannel(communityID string) error {
 
 // Wrap message with SDS protocol https://github.com/vacp2p/rfc-index/blob/main/vac/raw/sds.md
 func (r *Reliability) WrapPayloadForSDS(payload []byte, channelID string) ([]byte, []byte, error) {
-	// Keep the channel set for legacy retrieval-hint providers that lack it.
 	r.sdsOpsMu.Lock()
 	defer r.sdsOpsMu.Unlock()
 
@@ -132,14 +131,6 @@ func (r *Reliability) WrapPayloadForSDS(payload []byte, channelID string) ([]byt
 	if manager == nil {
 		return nil, nil, ErrSDSManagerUnavailable
 	}
-	r.sdsChannelMu.Lock()
-	r.activeSDSChannelID = channelID
-	r.sdsChannelMu.Unlock()
-	defer func() {
-		r.sdsChannelMu.Lock()
-		r.activeSDSChannelID = ""
-		r.sdsChannelMu.Unlock()
-	}()
 
 	sdsMessageID := crypto.Keccak256(payload)
 

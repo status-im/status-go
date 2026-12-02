@@ -2378,6 +2378,9 @@ func (m *Messenger) kickedOutOfCommunity(communityID cryptotypes.HexBytes, spect
 	if err != nil {
 		return nil, err
 	}
+	if !spectateMode {
+		defer m.removeCommunitySDSChannel(communityID.String())
+	}
 	_, err = m.messaging.RemoveFilterByChatID(communitySDSSyncTopic(communityID.String()))
 	if err != nil {
 		return nil, err
