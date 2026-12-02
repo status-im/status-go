@@ -1686,10 +1686,11 @@ func (m *Messenger) HandleCommunityRequestToJoinResponse(ctx context.Context, st
 		return ErrOutdatedCommunityRequestToJoin
 	}
 
-	updatedRequest, err := m.communitiesManager.HandleCommunityRequestToJoinResponse(signer, requestToJoinResponseProto)
+	updatedRequest, changes, err := m.communitiesManager.HandleCommunityRequestToJoinResponse(signer, requestToJoinResponseProto)
 	if err != nil {
 		return err
 	}
+	state.Response.AddRosterChanges(changes)
 
 	if updatedRequest != nil {
 		state.Response.AddRequestToJoinCommunity(updatedRequest)
