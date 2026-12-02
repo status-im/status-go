@@ -2961,7 +2961,7 @@ func (m *Messenger) StartRetrieveMessagesLoop(_ time.Duration, cancel <-chan str
 		defer m.shutdownWaitGroup.Done()
 
 		runSDSValidationRetryLoop(m.sdsValidationRetryTrigger, cancel, m.quit,
-			m.hasSDSValidationRetries, m.ProcessAllMessages)
+			m.hasSDSValidationRetries, m.processSDSValidationRetries)
 	}()
 }
 
@@ -3484,6 +3484,10 @@ func (m *Messenger) handleImportedMessages(messagesToHandle map[types.ChatFilter
 }
 
 func (m *Messenger) handleRetrievedMessages(chatWithMessages map[types.ChatFilter][]*types.ReceivedMessage, storeWakuMessages bool, fromArchive bool) (*MessengerResponse, error) {
+	return m.handleRetrievedMessagesWithSDSRetries(chatWithMessages, storeWakuMessages, fromArchive, false)
+}
+
+func (m *Messenger) handleRetrievedMessagesWithSDSRetries(chatWithMessages map[types.ChatFilter][]*types.ReceivedMessage, storeWakuMessages, fromArchive, retrySDSValidation bool) (*MessengerResponse, error) {
 
 	m.handleMessagesMutex.Lock()
 	defer m.handleMessagesMutex.Unlock()
@@ -3507,7 +3511,9 @@ func (m *Messenger) handleRetrievedMessages(chatWithMessages map[types.ChatFilte
 		controlledCommunitiesChatIDs[chatID] = flag
 	}
 
-	chatWithMessages = m.takeSDSValidationRetries(chatWithMessages)
+	if retrySDSValidation {
+		chatWithMessages = m.takeSDSValidationRetries()
+	}
 
 	batchContext := &types.ReceivedMessageProcessingContext{FromArchive: fromArchive, StoreWakuMessages: storeWakuMessages}
 	var processedMessages []string
@@ -3517,8 +3523,12 @@ func (m *Messenger) handleRetrievedMessages(chatWithMessages map[types.ChatFilte
 		filter, messages := iterator.Next()
 
 		for _, shhMessage := range messages {
+			hash := cryptotypes.EncodeHex(shhMessage.Hash)
+			if _, queued := m.sdsValidationRetryHashes[hash]; queued {
+				continue
+			}
 			shhMessage := withReceivedMessageContext(shhMessage, batchContext)
-			logger := logger.With(zap.String("hash", cryptotypes.EncodeHex(shhMessage.Hash)))
+			logger := logger.With(zap.String("hash", hash))
 			// Indicates tha all messages in the batch have been processed correctly
 			allMessagesProcessed := true
 
