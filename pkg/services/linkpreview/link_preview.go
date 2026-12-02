@@ -108,6 +108,7 @@ func GetTextURLsToUnfurl(text string, URLUnfurlingMode settings.URLUnfurlingMode
 		if _, exists := indexedUrls[url]; exists {
 			continue
 		}
+		indexedUrls[url] = struct{}{}
 
 		metadata := URLUnfurlingMetadata{
 			URL:               url,
