@@ -1,6 +1,7 @@
 package communities
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"database/sql"
 	"math/big"
@@ -727,7 +728,7 @@ func (s *PersistenceSuite) TestCuratedCommunities() {
 		ContractFeaturedCommunities: []string{"x"},
 	}
 
-	err = s.db.SetCuratedCommunities(setCommunities)
+	err = s.db.SetCuratedCommunities(context.Background(), setCommunities)
 	s.Require().NoError(err)
 
 	communities, err = s.db.GetCuratedCommunities()
@@ -739,12 +740,32 @@ func (s *PersistenceSuite) TestCuratedCommunities() {
 		ContractFeaturedCommunities: []string{"p", "k"},
 	}
 
-	err = s.db.SetCuratedCommunities(setCommunities)
+	err = s.db.SetCuratedCommunities(context.Background(), setCommunities)
 	s.Require().NoError(err)
 
 	communities, err = s.db.GetCuratedCommunities()
 	s.Require().NoError(err)
 	s.Require().True(reflect.DeepEqual(communities, setCommunities))
+}
+
+func (s *PersistenceSuite) TestCuratedCommunitiesAreNotStoredOnceCancelled() {
+	stored := &CuratedCommunities{
+		ContractCommunities:         []string{"x", "d"},
+		ContractFeaturedCommunities: []string{"x"},
+	}
+	s.Require().NoError(s.db.SetCuratedCommunities(context.Background(), stored))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := s.db.SetCuratedCommunities(ctx, &CuratedCommunities{
+		ContractCommunities:         []string{"p"},
+		ContractFeaturedCommunities: []string{"p"},
+	})
+	s.Require().ErrorIs(err, context.Canceled)
+
+	communities, err := s.db.GetCuratedCommunities()
+	s.Require().NoError(err)
+	s.Require().True(reflect.DeepEqual(communities, stored))
 }
 
 func (s *PersistenceSuite) TestGetCommunityRequestToJoinWithRevealedAddresses() {

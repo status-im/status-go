@@ -143,13 +143,21 @@ func (m *Messenger) validateCommunitiesMembership(communities []*identity.Profil
 	validatedCommunities := []*identity.ProfileShowcaseCommunity{}
 
 	for _, communityEntry := range communities {
-		community, err := m.FetchCommunity(&FetchCommunityRequest{
+		request := &FetchCommunityRequest{
 			CommunityKey:    communityEntry.CommunityID,
 			TryDatabase:     true,
 			WaitForResponse: true,
-		})
+		}
+		if err := request.Validate(); err != nil {
+			m.logger.Warn("invalid community in profile entry", zap.Error(err))
+			continue
+		}
+
+		community, err := m.FetchCommunity(request)
 		if err != nil {
 			m.logger.Warn("failed to fetch community for profile entry ", zap.Error(err))
+			communityEntry.MembershipStatus = identity.ProfileShowcaseMembershipStatusUnproven
+			validatedCommunities = append(validatedCommunities, communityEntry)
 			continue
 		}
 
