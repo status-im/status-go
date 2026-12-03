@@ -163,8 +163,12 @@ func (n *ActivityCenterNotification) Valid() error {
 	return nil
 }
 
+func chatShowsMentionAndReplyActivityCenterNotifications(chat *Chat) bool {
+	return chat != nil && chat.Active && (chat.CommunityChat() || chat.PrivateGroupChat()) && !chat.Muted
+}
+
 func showMentionOrReplyActivityCenterNotification(publicKey ecdsa.PublicKey, message *common.Message, chat *Chat, responseTo *common.Message) (bool, ActivityCenterType) {
-	if chat == nil || !chat.Active || (!chat.CommunityChat() && !chat.PrivateGroupChat()) || chat.Muted {
+	if !chatShowsMentionAndReplyActivityCenterNotifications(chat) {
 		return false, ActivityCenterNotificationNoType
 	}
 
