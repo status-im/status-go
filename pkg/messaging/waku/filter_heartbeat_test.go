@@ -97,6 +97,18 @@ func (s *FilterHeartbeatSuite) TestNoTickerWhileResumed() {
 	s.paused <- false
 	ft := s.ticker
 	s.Never(func() bool { return ft.startCount() > 0 }, 50*time.Millisecond, 5*time.Millisecond)
+	s.Equal(int32(0), s.pings.Load())
+}
+
+func (s *FilterHeartbeatSuite) TestPingsOnceOnPause() {
+	s.paused <- true
+	s.waitStarted(1)
+	s.Equal(int32(1), s.pings.Load())
+	s.paused <- true
+	s.paused <- false
+	ft := s.ticker
+	s.Eventually(func() bool { return ft.stopCount() == 1 }, time.Second, time.Millisecond)
+	s.Equal(int32(1), s.pings.Load(), "a repeated pause must not ping again")
 }
 
 func (s *FilterHeartbeatSuite) TestPingsOnTicksWhilePaused() {
@@ -110,7 +122,7 @@ func (s *FilterHeartbeatSuite) TestPingsOnTicksWhilePaused() {
 	s.tick()
 	s.tick()
 	pings := &s.pings
-	s.Eventually(func() bool { return pings.Load() == 2 }, time.Second, time.Millisecond)
+	s.Eventually(func() bool { return pings.Load() == 3 }, time.Second, time.Millisecond)
 	s.Equal(1, s.ticker.startCount(), "a repeated pause must not start a second ticker")
 }
 
@@ -149,7 +161,27 @@ func (s *FilterHeartbeatSuite) TestTickerErrorRetriedOnNextPause() {
 	s.paused <- false
 	s.paused <- true
 	s.waitStarted(2)
-	s.Equal(int32(0), s.pings.Load())
+	s.Equal(int32(2), s.pings.Load())
+}
+
+type PingIfOnlineSuite struct {
+	suite.Suite
+}
+
+func TestPingIfOnlineSuite(t *testing.T) {
+	suite.Run(t, new(PingIfOnlineSuite))
+}
+
+func (s *PingIfOnlineSuite) TestPingsWhenOnline() {
+	pinged := false
+	pingIfOnline(func() bool { return true }, func() { pinged = true })
+	s.True(pinged)
+}
+
+func (s *PingIfOnlineSuite) TestSkipsWhenOffline() {
+	pinged := false
+	pingIfOnline(func() bool { return false }, func() { pinged = true })
+	s.False(pinged)
 }
 
 type RealTimeTickerSuite struct {

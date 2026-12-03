@@ -30,18 +30,23 @@ func (w *Waku) runFilterHeartbeat() {
 	filterHeartbeat(w.ctx, sub.C(), func(d time.Duration) (<-chan struct{}, func(), error) {
 		ticks, stop, err := newRealTimeTicker(d)
 		if err != nil {
-			warnOnce.Do(func() { w.logger.Warn("filter heartbeat disabled: no real-time ticker", zap.Error(err)) })
+			warnOnce.Do(func() { w.logger.Warn("filter heartbeat: no real-time ticker, retrying on next pause", zap.Error(err)) })
 		}
 		return ticks, stop, err
 	}, filterHeartbeatInterval, w.pingFilterPeers)
 }
 
 func (w *Waku) pingFilterPeers() {
-	if !w.IsPaused() || !w.onlineChecker.IsOnline() {
-		return
-	}
-	if ln := w.node.FilterLightnode(); ln != nil {
-		ln.PingPeers()
+	pingIfOnline(w.onlineChecker.IsOnline, func() {
+		if ln := w.node.FilterLightnode(); ln != nil {
+			ln.PingPeers()
+		}
+	})
+}
+
+func pingIfOnline(online func() bool, ping func()) {
+	if online() {
+		ping()
 	}
 }
 
@@ -71,6 +76,8 @@ func filterHeartbeat(ctx context.Context, paused <-chan bool, newTicker realTime
 			if stop != nil {
 				continue
 			}
+			// The last ping before the pause can be up to a ping interval old.
+			ping()
 			t, s, err := newTicker(interval)
 			if err == nil {
 				ticks, stop = t, s
