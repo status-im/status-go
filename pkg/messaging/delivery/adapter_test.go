@@ -102,3 +102,25 @@ func TestConnectionStatusIsTracked(t *testing.T) {
 		return a.ConnectionState() == types.ConnectionStatePartiallyConnected
 	}, time.Second, time.Millisecond)
 }
+
+func TestHistoryReconcilerSeesEveryConnectionTransition(t *testing.T) {
+	a := newAdapter(nil, zap.NewNop())
+	a.handleEvent(messaging.ConnectionStatusEvent{Status: messaging.Connected})
+	<-a.connStates
+	a.wg.Add(1)
+	go a.historyReconcileLoop()
+	t.Cleanup(func() {
+		close(a.quit)
+		a.wg.Wait()
+	})
+
+	a.handleEvent(messaging.ConnectionStatusEvent{Status: messaging.PartiallyConnected})
+	a.handleEvent(messaging.ConnectionStatusEvent{Status: messaging.Connected})
+
+	select {
+	case window := <-a.OnHistoryReconcileNeeded():
+		require.False(t, window.To.Before(window.From))
+	case <-time.After(time.Second):
+		t.Fatal("no history reconcile window")
+	}
+}

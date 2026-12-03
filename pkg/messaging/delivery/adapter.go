@@ -40,6 +40,9 @@ type Adapter struct {
 	connSubscribers map[string]*types.ConnStatusSubscription
 
 	historyReconcileNeeded chan types.HistoryReconcileWindow
+	// connStates carries each connection state the node reports to the
+	// history reconciliation.
+	connStates chan types.ConnectionState
 
 	maxMessageSize atomic.Uint32
 
@@ -54,10 +57,11 @@ type Adapter struct {
 	calls  sync.RWMutex
 	closed bool
 
-	quit     chan struct{}
-	stopOnce sync.Once
-	stopErr  error
-	wg       sync.WaitGroup
+	quit      chan struct{}
+	loopsOnce sync.Once
+	stopOnce  sync.Once
+	stopErr   error
+	wg        sync.WaitGroup
 }
 
 // NewAdapter creates a logos-delivery node from cfg and returns an Adapter
@@ -81,28 +85,39 @@ func newAdapter(mc *messaging.MessagingClient, logger *zap.Logger) *Adapter {
 		connSubscribers:        make(map[string]*types.ConnStatusSubscription),
 		topics:                 make(map[string]struct{}),
 		historyReconcileNeeded: make(chan types.HistoryReconcileWindow, 16),
+		connStates:             make(chan types.ConnectionState, 16),
 		quit:                   make(chan struct{}),
 	}
 }
 
 var _ types.Waku = (*Adapter)(nil)
 
-// Start starts the node and begins translating its events.
+// Start starts the node and begins translating its events. It returns at once
+// when the node runs, and can be retried after it fails.
 func (a *Adapter) Start() error {
-	a.wg.Add(2)
-	go a.eventLoop()
-	go a.historyReconcileLoop()
+	if !a.rLockCalls() {
+		return fmt.Errorf("start: %w", messaging.ErrClosed)
+	}
+	defer a.rUnlockCalls()
+	a.topicsMu.Lock()
+	defer a.topicsMu.Unlock()
+	if a.started {
+		return nil
+	}
+	a.loopsOnce.Do(func() {
+		a.wg.Add(2)
+		go a.eventLoop()
+		go a.historyReconcileLoop()
+	})
 	if err := a.mc.Start(); err != nil {
 		return fmt.Errorf("start: %w", err)
 	}
-	a.topicsMu.Lock()
-	defer a.topicsMu.Unlock()
-	a.started = true
 	for topic := range a.topics {
 		if err := a.mc.Subscribe(topic); err != nil {
 			return errors.Join(fmt.Errorf("subscribe %s: %w", topic, err), a.mc.Stop())
 		}
 	}
+	a.started = true
 	return nil
 }
 
@@ -192,6 +207,8 @@ func (a *Adapter) historyReconcileLoop() {
 			return
 		case out <- next:
 			reconciler.Done()
+		case state := <-a.connStates:
+			reconciler.Observe(state == types.ConnectionStateConnected, time.Now())
 		case <-ticker.C:
 			reconciler.Observe(a.reliablyConnected(), time.Now())
 		}
@@ -324,6 +341,10 @@ func (a *Adapter) SubscribeEnvelopeEvents(events chan<- types.EnvelopeEvent) typ
 }
 
 func (a *Adapter) setConnectionState(state types.ConnectionState) {
+	select {
+	case a.connStates <- state:
+	default:
+	}
 	a.connMu.Lock()
 	defer a.connMu.Unlock()
 	a.connState = state
