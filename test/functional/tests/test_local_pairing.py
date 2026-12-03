@@ -276,6 +276,14 @@ class TestLocalPairing:
         assert message_id2 in messages_map, "Message 2 not found on original device"
         assert messages_map[message_id2]["text"] == "hello bob"
 
+        # A note to Bob's own profile, transferred only because message sync is enabled.
+        self_note = "note to myself"
+        created = bob.wakuext_service.create_one_to_one_chat(bob.public_key, "")
+        assert any(chat.get("id") == bob.public_key for chat in (created or {}).get("chats") or []), created
+        response = bob.wakuext_service.send_chat_message(bob.public_key, self_note)
+        self_message = async_messenger.get_message_by_content_type(response, content_type=MessageContentType.TEXT_PLAIN.value)[0]
+        self_message_id = self_message["id"]
+
         # Local pairing WITH message syncing
         await pair_server_as_sender(bob, bob_second_device, True)
 
@@ -313,6 +321,12 @@ class TestLocalPairing:
         assert message_id2 in messages_map, "Message 2 sent before pairing not found on paired device"
         assert messages_map[message_id2]["text"] == "hello bob"
         assert messages_map[message_id2]["clock"] == clock_2, "Message 2 clock is not right on paired device"
+
+        self_messages = bob_second_device.wakuext_service.chat_messages(bob.public_key, limit=10)["messages"]
+        assert self_messages is not None, "Self note was not transferred with message sync"
+        self_messages_map = {message["id"]: message for message in self_messages}
+        assert self_message_id in self_messages_map, "Self note sent before pairing not found on paired device"
+        assert self_messages_map[self_message_id]["text"] == self_note
 
         # Validate emoji reactions restored on the new client
         result = bob_second_device.wakuext_service.emoji_reactions_by_chat_id_message_id(alice.public_key, message_id2)

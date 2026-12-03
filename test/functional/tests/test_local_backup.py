@@ -159,6 +159,17 @@ class TestLocalBackup:
         one_msg_id = send_response.get("messages", [])[0].get("id", "")
         assert one_msg_id != "", "Failed to get one-to-one message ID"
 
+        self_chat_id = backend_client.public_key
+        assert self_chat_id, "Own public key was not available"
+        result = backend_client.wakuext_service.create_one_to_one_chat(self_chat_id, "")
+        assert result is not None, "Self chat creation failed"
+        assert any(chat.get("id") == self_chat_id for chat in result.get("chats") or []), result
+        self_msg_text = "backup self note"
+        send_response = backend_client.wakuext_service.send_chat_message(self_chat_id, self_msg_text)
+        assert send_response is not None, "Failed to send self note"
+        self_msg_id = send_response.get("messages", [])[0].get("id", "")
+        assert self_msg_id != "", "Failed to get self note ID"
+
         # Add emoji reactions (hex emoji codes)
         response = backend_client.wakuext_service.send_emoji_reaction(group_chat_id, group_msg_id, "1f642")  # 🙂
         assert response["emojiReactions"][0]["emoji"] == "1f642", "Failed to add emoji reaction to group message"
@@ -215,15 +226,19 @@ class TestLocalBackup:
         assert result is not None, "Chats were not restored"
         group_chat_recovered = False
         one_on_one_chat_recovered = False
+        self_chat_recovered = False
         for chat in result:
             if chat.get("id") == group_chat_id:
                 assert chat.get("name") == "test-group-chat", "Group chat name was not restored correctly"
                 group_chat_recovered = True
             elif chat.get("id") == test_one_to_one_chat_id:
                 one_on_one_chat_recovered = True
+            elif chat.get("id") == self_chat_id:
+                self_chat_recovered = True
 
         assert group_chat_recovered, "Group chat was not restored correctly"
         assert one_on_one_chat_recovered, "One-to-one chat was not restored correctly"
+        assert self_chat_recovered, "Self chat was not created"
 
         # Test that it fails if no backupPath is set
         backend_client.settings_service.save_setting("backup-path", "")
@@ -338,14 +353,21 @@ class TestLocalBackup:
         assert result is not None, "Chats were not restored"
         group_chat_recovered = False
         one_on_one_chat_recovered = False
+        self_chat_recovered = False
         for chat in result:
             if chat.get("id") == group_chat_id:
                 assert chat.get("name") == "test-group-chat", "Group chat name was not restored correctly"
                 group_chat_recovered = True
             elif chat.get("id") == test_one_to_one_chat_id:
                 one_on_one_chat_recovered = True
+            elif chat.get("id") == self_chat_id:
+                self_chat_recovered = True
         assert group_chat_recovered, "Group chat was not restored correctly"
         assert one_on_one_chat_recovered, "One-to-one chat was not restored correctly"
+        assert self_chat_recovered, "Self chat was not restored correctly"
+
+        restored_self_notes = backend_client2.wakuext_service.chat_messages(self_chat_id).get("messages") or []
+        assert any(message.get("id") == self_msg_id and message.get("text") == self_msg_text for message in restored_self_notes), restored_self_notes
 
         # Validate emoji reactions restored on the new client
         result = backend_client2.wakuext_service.emoji_reactions_by_chat_id_message_id(group_chat_id, group_msg_id)

@@ -92,6 +92,15 @@ class TestMultiDeviceSync:
 
         await self._wait_for_text_on_device(bob_second_device, alice.public_key, message_id, edited_text, timeout=120)
 
+        # A note Bob writes to his own profile must show on the paired device.
+        self_text = f"self_note_{uuid4()}"
+        created = bob.wakuext_service.create_one_to_one_chat(bob.public_key, "")
+        assert any(chat.get("id") == bob.public_key for chat in (created or {}).get("chats") or []), created
+        response = bob.wakuext_service.send_chat_message(bob.public_key, self_text)
+        self_message = async_messenger.get_message_by_content_type(response, content_type=MessageContentType.TEXT_PLAIN.value)[0]
+
+        await self._wait_for_text_on_device(bob_second_device, bob.public_key, self_message["id"], self_text, timeout=120)
+
     async def _wait_for_text_on_device(self, device, chat_id, message_id, expected_text, timeout=90):
         deadline = time.monotonic() + timeout
         last_text = None
