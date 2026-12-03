@@ -1,15 +1,5 @@
 package protocol
 
-func (db *sqlitePersistence) UpsertCollapsedCommunityCategory(category CollapsedCommunityCategory) error {
-	var err error
-	if category.Collapsed {
-		_, err = db.db.Exec("INSERT INTO collapsed_community_categories(community_id, category_id) VALUES(?,?)", category.CommunityID, category.CategoryID)
-	} else {
-		_, err = db.db.Exec("DELETE FROM collapsed_community_categories WHERE community_id = ? AND category_id = ?", category.CommunityID, category.CategoryID)
-	}
-	return err
-}
-
 func (db *sqlitePersistence) CollapsedCommunityCategories() ([]CollapsedCommunityCategory, error) {
 	var categories []CollapsedCommunityCategory
 
@@ -37,5 +27,8 @@ func (db *sqlitePersistence) CollapsedCommunityCategories() ([]CollapsedCommunit
 		categories = append(categories, c)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return categories, nil
 }
