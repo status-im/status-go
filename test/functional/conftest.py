@@ -94,7 +94,7 @@ def pytest_addoption(parser):
         "--light-client-full-peers",
         action="store",
         type=int,
-        help="Full clients a light client must connect to in test_discovery. Default: $FUNCTIONAL_TESTS_LIGHT_CLIENT_FULL_PEERS or all",
+        help="Filter peers (full clients or boot nodes) a light client needs in test_discovery. Default: all full clients",
         default=os.environ.get("FUNCTIONAL_TESTS_LIGHT_CLIENT_FULL_PEERS") or None,
     )
 
