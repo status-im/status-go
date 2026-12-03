@@ -3193,7 +3193,13 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 
 	// Thread muting preserves mentions and replies in the activity center.
 	isNotification, notificationType := showMentionOrReplyActivityCenterNotification(publicKey, message, chat, responseTo)
-	if !isNotification {
+	ownID := ""
+	mayStartThreadOnOwnMessage := false
+	if message.GetThreadId() != "" && chatShowsMentionAndReplyActivityCenterNotifications(chat) {
+		ownID = crypto.PubkeyToHex(&publicKey)
+		mayStartThreadOnOwnMessage = message.From != ownID
+	}
+	if !isNotification && !mayStartThreadOnOwnMessage {
 		return nil
 	}
 
@@ -3203,6 +3209,29 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 		if err != nil || !ok {
 			return nil
 		}
+	}
+
+	if mayStartThreadOnOwnMessage {
+		// Someone else starting a thread on the user's message notifies them
+		// once, unless that first message already mentions or replies to them.
+		claimed, err := m.persistence.ClaimThreadStartNotification(message, ownID)
+		if err != nil {
+			return err
+		}
+		if claimed && !isNotification {
+			parent, err := m.persistence.MessageByID(message.GetThreadId())
+			if err != nil {
+				return err
+			}
+			if err := m.prepareMessage(parent, m.httpServer); err != nil {
+				return err
+			}
+			responseTo = parent
+			isNotification, notificationType = true, ActivityCenterNotificationTypeReply
+		}
+	}
+	if !isNotification {
+		return nil
 	}
 
 	// Use albumId as notificationId to prevent multiple notifications
