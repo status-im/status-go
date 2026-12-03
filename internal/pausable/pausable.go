@@ -81,16 +81,16 @@ func (m *PauseBroadcaster) MarkStopped() {
 func (m *PauseBroadcaster) MarkPaused() {
 	m.initPub()
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.state = ServiceStatePaused
-	m.mu.Unlock()
 	m.pub.Publish(true)
 }
 
 func (m *PauseBroadcaster) MarkResumed() {
 	m.initPub()
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.state = ServiceStateRunning
-	m.mu.Unlock()
 	m.pub.Publish(false)
 }
 
@@ -100,6 +100,9 @@ func (m *PauseBroadcaster) IsPaused() bool {
 	return m.state == ServiceStatePaused
 }
 
+// subscribeHook lets tests act between reading the snapshot and queueing it.
+var subscribeHook = func() {}
+
 // Subscribe returns a Subscription that receives pause-state transitions.
 // The current pause state is sent immediately so the caller does not need a
 // separate IsPaused() check before entering the select loop.
@@ -107,10 +110,16 @@ func (m *PauseBroadcaster) Subscribe() Subscription {
 	m.initPub()
 	// Buffer must fit initial snapshot plus one transition before the consumer reads; see
 	// pausable.TestPauseBroadcaster_Subscribe_* and pkg/pubsub.TestTypePublisher_publishDroppedWhenPerSubscriberBufferFull.
+	// Under the lock no Mark* can publish between reading the snapshot and
+	// queueing it, so the last queued value always matches the state.
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	ch := m.pub.Subscribe(2)
 	// Deliver the current state immediately.
+	paused := m.state == ServiceStatePaused
+	subscribeHook()
 	select {
-	case ch <- m.IsPaused():
+	case ch <- paused:
 	default:
 	}
 	return &lifecycleSubscription{publisher: m.pub, ch: ch}
