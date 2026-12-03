@@ -135,6 +135,11 @@ type InitProtocolParams struct {
 	NetworkManager         communities.NetworkManager
 }
 
+// MessagingBackend returns the messaging backend of this login.
+func (s *Service) MessagingBackend() messaging.Backend {
+	return s.messagingBackend
+}
+
 func (s *Service) InitProtocol(params InitProtocolParams) error {
 	var err error
 	if !s.config.ShhextConfig.PFSEnabled {

@@ -3037,13 +3037,18 @@ func (b *StatusBackend) SwitchFleet(fleet string, conf *params.NodeConfig) error
 		return ErrDBNotAvailable
 	}
 
-	if conf != nil && conf.WalletConfig.EFPBaseURL == "" {
+	if conf != nil && (conf.WalletConfig.EFPBaseURL == "" || conf.WakuV2Config.Backend == "") {
 		saved, err := nodecfg.GetNodeConfigFromDB(b.appDB)
 		if err != nil {
 			return err
 		}
 		if saved != nil {
-			conf.WalletConfig.EFPBaseURL = saved.WalletConfig.EFPBaseURL
+			if conf.WalletConfig.EFPBaseURL == "" {
+				conf.WalletConfig.EFPBaseURL = saved.WalletConfig.EFPBaseURL
+			}
+			if conf.WakuV2Config.Backend == "" {
+				conf.WakuV2Config.Backend = saved.WakuV2Config.Backend
+			}
 		}
 	}
 

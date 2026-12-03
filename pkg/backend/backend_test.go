@@ -42,6 +42,7 @@ import (
 	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/params"
 	"github.com/status-im/status-go/pkg/backend/node"
+	"github.com/status-im/status-go/pkg/messaging"
 	"github.com/status-im/status-go/pkg/security"
 	"github.com/status-im/status-go/pkg/services/typeddata"
 	"github.com/status-im/status-go/pkg/services/wallet"
@@ -759,6 +760,7 @@ func TestLoginAccount(t *testing.T) {
 
 	// The messaging backend override wins over the profile's setting, unsaved
 	require.Equal(t, "go-waku", testContext.backend.config.WakuV2Config.Backend)
+	require.Equal(t, messaging.BackendGoWaku, testContext.backend.StatusNode().WakuV2ExtService().MessagingBackend())
 	persistedConfig, err := testContext.backend.GetNodeConfig()
 	require.NoError(t, err)
 	require.Equal(t, "logos-delivery", persistedConfig.WakuV2Config.Backend)
@@ -1231,7 +1233,7 @@ func TestSetFleet(t *testing.T) {
 	require.NoError(t, testContext.backend.Logout())
 }
 
-func TestSwitchFleetPreservesEFPBaseURL(t *testing.T) {
+func TestSwitchFleetPreservesEFPBaseURLAndMessagingBackend(t *testing.T) {
 	db, stop, err := setupTestDB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, stop()) })
@@ -1241,6 +1243,7 @@ func TestSwitchFleetPreservesEFPBaseURL(t *testing.T) {
 		NetworkID:     1,
 		WalletConfig:  params.WalletConfig{Enabled: true, EFPBaseURL: savedURL},
 		ClusterConfig: params.ClusterConfig{Enabled: true, Fleet: params.FleetStatusProd},
+		WakuV2Config:  params.WakuV2Config{Backend: "logos-delivery"},
 	}
 	networks := json.RawMessage(`[]`)
 	settingsDB, err := settings.MakeNewDB(db)
@@ -1268,6 +1271,7 @@ func TestSwitchFleetPreservesEFPBaseURL(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, savedURL, saved.WalletConfig.EFPBaseURL)
 	require.Equal(t, params.FleetStatusStaging, saved.ClusterConfig.Fleet)
+	require.Equal(t, "logos-delivery", saved.WakuV2Config.Backend)
 
 	const replacementURL = "https://efp.other"
 	require.NoError(t, backend.SwitchFleet(params.FleetStatusProd, &params.NodeConfig{

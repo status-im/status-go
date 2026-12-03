@@ -1496,6 +1496,9 @@ func (api *PublicAPI) SetLightClient(request *requests.SetLightClient) error {
 
 // SetMessagingBackend sets the messaging backend the next login creates.
 func (api *PublicAPI) SetMessagingBackend(request *requests.SetMessagingBackend) error {
+	if request == nil {
+		return errors.New("no messaging backend request")
+	}
 	if _, err := messaging.ParseBackend(request.Backend); err != nil {
 		return err
 	}
@@ -1504,7 +1507,7 @@ func (api *PublicAPI) SetMessagingBackend(request *requests.SetMessagingBackend)
 
 // MessagingBackend returns the messaging backend of this login.
 func (api *PublicAPI) MessagingBackend() string {
-	return api.service.messagingBackend.String()
+	return api.service.MessagingBackend().String()
 }
 
 // Deprecated: Use SetLogLevel from status.go instead. BTW, mobile don't use this anymore.
