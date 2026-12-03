@@ -146,6 +146,156 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadMentionAndReplyNotificat
 	}
 }
 
+// Someone else starting a thread on the user's message notifies them once,
+// without the first thread message quoting the parent.
+func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotifiesParentAuthorOnce() {
+	receiver := s.m
+	sender := s.newMessenger(bobPassword, []string{bobAddress})
+	receiver.featureFlags.Threads = true
+	sender.featureFlags.Threads = true
+	s.Require().NoError(makeMutualContact(sender, receiver.IdentityPublicKey()))
+	s.Require().NoError(makeMutualContact(receiver, sender.IdentityPublicKey()))
+	response, err := sender.CreateGroupChatWithMembers(context.Background(), "Thread start test", []string{receiver.myHexIdentity()})
+	s.Require().NoError(err)
+	chat := response.Chats()[0]
+	_, err = WaitOnMessengerResponse(receiver, func(r *MessengerResponse) bool {
+		for _, c := range r.Chats() {
+			if c.ID == chat.ID && c.Active {
+				return true
+			}
+		}
+		return false
+	}, "group invitation not received")
+	s.Require().NoError(err)
+
+	sendRoot := func(text string) string {
+		root := buildTestMessage(*chat)
+		root.Text = text
+		response, err := receiver.SendChatMessage(context.Background(), root)
+		s.Require().NoError(err)
+		rootID := response.Messages()[0].ID
+		_, err = WaitOnMessengerResponse(sender, func(r *MessengerResponse) bool {
+			for _, message := range r.Messages() {
+				if message.ID == rootID {
+					return true
+				}
+			}
+			return false
+		}, "thread root not received")
+		s.Require().NoError(err)
+		return rootID
+	}
+	sendInThread := func(rootID, text string) *ActivityCenterNotification {
+		message := buildTestMessage(*chat)
+		message.Text = text
+		message.ThreadId = &rootID
+		_, err := sender.SendChatMessage(context.Background(), message)
+		s.Require().NoError(err)
+		received, err := WaitOnMessengerResponse(receiver, func(r *MessengerResponse) bool {
+			for _, m := range r.Messages() {
+				if m.ID == message.ID {
+					return true
+				}
+			}
+			return false
+		}, "thread message not received")
+		s.Require().NoError(err)
+		var notification *ActivityCenterNotification
+		for _, n := range received.ActivityCenterNotifications() {
+			if n.Message != nil && n.Message.ID == message.ID {
+				notification = n
+			}
+		}
+		stored, err := receiver.persistence.GetActivityCenterNotificationByID(types.FromHex(message.ID))
+		s.Require().NoError(err)
+		s.Require().Equal(notification == nil, stored == nil)
+		return notification
+	}
+
+	s.Run("first message", func() {
+		rootID := sendRoot("Release planning")
+		_, err := sender.CreateThread(chat.ID, rootID)
+		s.Require().NoError(err)
+		first := sendInThread(rootID, "Let's discuss here")
+		s.Require().NotNil(first)
+		s.Require().Equal(ActivityCenterNotificationTypeReply, first.Type)
+		s.Require().Empty(first.Message.ResponseTo)
+		s.Require().NotNil(first.ReplyMessage)
+		s.Require().Equal(rootID, first.ReplyMessage.ID)
+		s.Require().Nil(sendInThread(rootID, "Second message"))
+	})
+
+	s.Run("first message mentions the parent author", func() {
+		rootID := sendRoot("Budget")
+		_, err := sender.CreateThread(chat.ID, rootID)
+		s.Require().NoError(err)
+		first := sendInThread(rootID, "Hello @"+receiver.myHexIdentity())
+		s.Require().NotNil(first)
+		s.Require().Equal(ActivityCenterNotificationTypeMention, first.Type)
+		s.Require().Nil(sendInThread(rootID, "Second message"))
+	})
+
+	s.Run("thread created by the parent author", func() {
+		rootID := sendRoot("Roadmap")
+		_, err := receiver.CreateThread(chat.ID, rootID)
+		s.Require().NoError(err)
+		_, err = WaitOnMessengerResponse(sender, func(r *MessengerResponse) bool {
+			for _, thread := range r.Threads() {
+				if thread.ThreadID == rootID {
+					return true
+				}
+			}
+			return false
+		}, "thread metadata not received")
+		s.Require().NoError(err)
+		s.Require().Nil(sendInThread(rootID, "Joining the thread"))
+	})
+}
+
+// Only the earliest message from others claims the thread start notification,
+// so out-of-order delivery and restored history do not notify again.
+func TestClaimThreadStartNotification(t *testing.T) {
+	db, err := openTestDB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	p := newSQLitePersistence(db)
+	require.NoError(t, p.SaveChat(Chat{ID: testPK, ChatType: ChatTypePrivateGroupChat}))
+	threadID := "parent"
+	message := func(id, from string, clock uint64) *common.Message {
+		m := &common.Message{ID: id, LocalChatID: testPK, From: from, ChatMessage: &protobuf.ChatMessage{Clock: clock}}
+		if id != threadID {
+			m.ThreadId = &threadID
+		}
+		return m
+	}
+	later, earlier := message("later", "other", 3), message("earlier", "other", 2)
+	require.NoError(t, p.SaveMessages([]*common.Message{message(threadID, "me", 1), message("own", "me", 1), later, earlier}))
+	require.NoError(t, p.UpsertThread(threadID, testPK, threadID, "Thread"))
+
+	claimed, err := p.ClaimThreadStartNotification(later, "me")
+	require.NoError(t, err)
+	require.False(t, claimed, "an earlier message from others exists")
+	claimed, err = p.ClaimThreadStartNotification(earlier, "other")
+	require.NoError(t, err)
+	require.False(t, claimed, "the parent belongs to someone else")
+	claimed, err = p.ClaimThreadStartNotification(earlier, "me")
+	require.NoError(t, err)
+	require.True(t, claimed)
+	claimed, err = p.ClaimThreadStartNotification(earlier, "me")
+	require.NoError(t, err)
+	require.False(t, claimed, "already claimed")
+
+	require.NoError(t, p.UpsertThread("created", testPK, threadID, "Own thread"))
+	require.NoError(t, p.SetThreadCreator("created", testPK, "me"))
+	createdThreadID := "created"
+	own := message("in-own", "other", 4)
+	own.ThreadId = &createdThreadID
+	require.NoError(t, p.SaveMessages([]*common.Message{own}))
+	claimed, err = p.ClaimThreadStartNotification(own, "me")
+	require.NoError(t, err)
+	require.False(t, claimed, "the parent author created the thread")
+}
+
 // Verify thread name resolution respects notification type, chat scope, and the feature flag.
 func TestActivityCenterThreadNames(t *testing.T) {
 	db, err := openTestDB()
