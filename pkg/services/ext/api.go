@@ -238,9 +238,10 @@ func (api *PublicAPI) CommunityTags(parent context.Context) map[string]string {
 	return requests.AvailableTagsEmojis()
 }
 
-// CuratedCommunities returns the curated communities from the smart contract together with any description
-// already stored locally. It is a pure read and never queries store nodes; use RefreshCuratedCommunities to
-// resolve descriptions the node does not have.
+// CuratedCommunities returns the stored curated directory, as the last refresh stored it, together with any
+// description already stored locally. It is a pure read: it never reads the contract nor queries store nodes,
+// and it is empty on a profile that has never refreshed. RefreshCuratedCommunities reads the contract and
+// resolves the descriptions the node does not have.
 func (api *PublicAPI) CuratedCommunities(parent context.Context) (*communities.KnownCommunitiesResponse, error) {
 	return api.service.messenger.CuratedCommunities()
 }

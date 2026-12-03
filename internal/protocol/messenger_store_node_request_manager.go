@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -66,8 +67,9 @@ func NewStoreNodeRequestManager(m *Messenger) *StoreNodeRequestManager {
 // the function will also wait for the store node response and return the fetched community.
 // Automatically waits for an available store node.
 // When a `nil` community and `nil` error is returned, that means the community wasn't found at the store node.
-// An error with no community tells that the request cannot show whether store nodes have it. A community
-// found is returned without the error of a later page.
+// An error with no community tells that the request cannot show whether store nodes have it, also when store
+// nodes were not asked as the connection does not allow it (errStoreNodesNotAllowed). A community found is
+// returned without the error of a later page.
 func (m *StoreNodeRequestManager) FetchCommunity(ctx context.Context, communityID string, opts []StoreNodeRequestOption) (*communities.Community, StoreNodeRequestStats, error) {
 	cfg := buildStoreNodeRequestConfig(opts)
 
@@ -81,6 +83,9 @@ func (m *StoreNodeRequestManager) FetchCommunity(ctx context.Context, communityI
 			return nil, StoreNodeRequestStats{}, err
 		}
 		if res.community == nil {
+			if res.err == nil && res.skipped {
+				return nil, res.stats, errStoreNodesNotAllowed
+			}
 			return nil, res.stats, res.err
 		}
 		if res.err != nil {
@@ -322,6 +327,8 @@ type storeNodeRequest struct {
 // Further by using `data` we mean community/contact, depending on request type.
 // If any error occurs during the request, err field will be set.
 // If data was successfully fetched, data field will contain the fetched information.
+var errStoreNodesNotAllowed = errors.New("store nodes may not be queried on this connection")
+
 // If data wasn't found in store node, then a data will be set to `nil`.
 // stats will contain information about the performed request that might be useful for testing.
 type storeNodeRequestResult struct {

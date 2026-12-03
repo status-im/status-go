@@ -139,7 +139,9 @@ func (s *ManagerSuite) TestCommunityImagesDoNotLoadCommunity() {
 
 	perRequest := (after.TotalAlloc - before.TotalAlloc) / requests
 	s.T().Logf("allocated per image request: %d bytes", perRequest)
-	s.Require().Less(perRequest, uint64(2*1024*1024))
+	// TotalAlloc counts the whole process, so the bound leaves room for what
+	// other goroutines allocate meanwhile.
+	s.Require().Less(perRequest, uint64(4*1024*1024))
 }
 
 func (s *ManagerSuite) TestCommunityExists() {

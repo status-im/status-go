@@ -82,8 +82,6 @@ func (m *Messenger) CuratedCommunities() (*communities.KnownCommunitiesResponse,
 	return response, nil
 }
 
-var errStoreNodesNotAllowed = errors.New("store nodes may not be queried on this connection")
-
 // curatedDirectoryReader reads the curated directory from its contract.
 type curatedDirectoryReader func(ctx context.Context) (*communities.CuratedCommunities, error)
 
@@ -316,6 +314,13 @@ func (m *Messenger) updateCuratedDirectory(ctx context.Context, directory curate
 
 	if err == nil && m.curatedCommunitiesRefresh.beforeStore != nil {
 		m.curatedCommunitiesRefresh.beforeStore()
+	}
+
+	if err == nil && storedErr == nil && sameCuratedDirectory(stored, curatedCommunities) {
+		if ctx.Err() != nil {
+			return nil, false, false, true
+		}
+		return curatedCommunities.ContractCommunities, false, false, false
 	}
 
 	if err != nil {

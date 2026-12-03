@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/status-im/status-go/internal/connection"
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/protocol/communities"
@@ -210,6 +212,26 @@ func (s *StoreNodeRequestPageCheckSuite) TestFetchCommunityReturnsErrorOfFailedQ
 	s.Require().ErrorContains(err, "store node unreachable")
 }
 
+// A request whose query the connection policy skipped did not show that store
+// nodes lack the community.
+func (s *StoreNodeRequestPageCheckSuite) TestFetchCommunityReturnsErrorWhenStoreNodesWereNotAsked() {
+	var asked int32
+	s.messagingEnv.SetProcessMailserverBatchHook(func(ctx context.Context, batch wakutypes.MailserverBatch, pageLimit uint64, pageCheck func(int) (bool, uint64), processEnvelopes bool) error {
+		atomic.AddInt32(&asked, 1)
+		return nil
+	})
+	s.T().Cleanup(func() {
+		s.messagingEnv.SetProcessMailserverBatchHook(nil)
+	})
+	s.Require().NoError(s.m.settings.SetSyncingOnMobileNetwork(false))
+	s.m.ConnectionChanged(connection.State{Type: connection.NewType(connection.Cellular)})
+
+	community, _, err := s.m.storeNodeRequestsManager.FetchCommunity(context.Background(), s.communityID(), nil)
+	s.Require().Nil(community)
+	s.Require().ErrorIs(err, errStoreNodesNotAllowed)
+	s.Require().Zero(atomic.LoadInt32(&asked))
+}
+
 // A community found is returned, also when the query failed afterwards.
 func (s *StoreNodeRequestPageCheckSuite) TestFetchCommunityReturnsCommunityFoundBeforeQueryFailed() {
 	s.messagingEnv.SetProcessMailserverBatchHook(func(ctx context.Context, batch wakutypes.MailserverBatch, pageLimit uint64, pageCheck func(int) (bool, uint64), processEnvelopes bool) error {
@@ -240,6 +262,18 @@ func (s *StoreNodeRequestPageCheckSuite) TestShowcaseKeepsCommunityThatCannotBeF
 	s.Require().NoError(err)
 	s.Require().Len(validated, 1)
 	s.Require().Equal(identity.ProfileShowcaseMembershipStatusUnproven, validated[0].MembershipStatus)
+}
+
+// A showcase entry whose community ID is not a valid key is dropped.
+func (s *StoreNodeRequestPageCheckSuite) TestShowcaseDropsCommunityWithInvalidID() {
+	contactKey, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+
+	validated, err := s.m.validateCommunitiesMembership([]*identity.ProfileShowcaseCommunity{
+		{CommunityID: "0xnothex"},
+	}, &contactKey.PublicKey)
+	s.Require().NoError(err)
+	s.Require().Empty(validated)
 }
 
 func (s *StoreNodeRequestPageCheckSuite) TestPromoteSelfToControlNodeFailsForCommunityNotFound() {
@@ -304,5 +338,5 @@ func (s *StoreNodeRequestPageCheckSuite) TestPageCheckDoesNotLoadStoredCommunity
 	// Loading the community costs over 7 MB. Reading its clock costs the copy
 	// of the stored description the database driver makes, 0.7 MB here; the
 	// budget leaves room for what the rest of the process allocates meanwhile.
-	s.Require().Less(allocated/pages, uint64(2*1024*1024))
+	s.Require().Less(allocated/pages, uint64(4*1024*1024))
 }

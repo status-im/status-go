@@ -1215,6 +1215,25 @@ func (s *MessengerCuratedRefreshSuite) TestRefreshKeepsStoredDirectoryWhenStorin
 	s.Require().Equal([]string{known}, response.ContractFeaturedCommunities)
 }
 
+// A directory equal to the one stored is not written again.
+func (s *MessengerCuratedRefreshSuite) TestRefreshDoesNotRewriteUnchangedDirectory() {
+	signals := s.recordSignals()
+	known := s.storeCommunity()
+	s.Require().NoError(s.m.communitiesManager.SetCuratedCommunities(context.Background(), &communities.CuratedCommunities{
+		ContractCommunities:         []string{known},
+		ContractFeaturedCommunities: []string{known},
+	}))
+
+	s.failCuratedDirectoryStore()
+	s.Require().NoError(s.refresh(curatedDirectory(known, known), s.m.resolveCuratedCommunity))
+	s.waitFinished(signals)
+
+	s.Require().Equal([]curatedRefreshEvent{
+		{name: "started"},
+		{name: "finished"},
+	}, signals.recorded())
+}
+
 // A stop that comes once the contract was read, before the directory is
 // stored, stores nothing: the run ends with no signal.
 func (s *MessengerCuratedRefreshSuite) TestStopBeforeDirectoryIsStoredStoresNothing() {
