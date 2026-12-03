@@ -46,11 +46,18 @@ func TestFleetPresetUsesTheFleetNodes(t *testing.T) {
 	}, got)
 }
 
-func TestRegisterFleetPresetsSkipsBuiltinPresets(t *testing.T) {
-	require.NoError(t, RegisterFleetPresets(fleets.Map{
-		fleets.StatusProd:    testFleet(t),
-		fleets.StatusStaging: testFleet(t),
-	}))
+func TestFleetPresetResolvesENROnlyStoreNodes(t *testing.T) {
+	storeNode := fleets.Supported()[fleets.WakuTest].StoreNodes[0]
+	storeNode.Addr = nil
+	peerInfo, err := storeNode.PeerInfo()
+	require.NoError(t, err)
+
+	got := FleetPreset(fleets.Info{StoreNodes: []messagingtypes.StoreNode{storeNode}})
+
+	require.NotEmpty(t, got["storeNodes"])
+	for _, addr := range got["storeNodes"].([]string) {
+		require.Contains(t, addr, "/p2p/"+peerInfo.ID.String())
+	}
 }
 
 func TestRegisteredFleetPresetReachesTheNode(t *testing.T) {
@@ -58,7 +65,7 @@ func TestRegisteredFleetPresetReachesTheNode(t *testing.T) {
 	info := testFleet(t)
 	info.WakuNodes = nil
 	info.DiscV5BootstrapNodes = nil
-	require.NoError(t, RegisterFleetPresets(fleets.Map{fleet: info}))
+	require.NoError(t, bindings.AddPreset(fleet, FleetPreset(info)))
 
 	client, err := bindings.New(bindings.Config{
 		Mode:   bindings.ModeEdge,

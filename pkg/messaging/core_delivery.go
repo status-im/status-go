@@ -14,8 +14,7 @@ import (
 )
 
 // deliveryConfig selects the logos-delivery preset named after the fleet: a
-// built-in one, or one registered from a fleets file by
-// delivery.RegisterFleetPresets.
+// built-in one, or one delivery.RegisterPreset registers.
 func deliveryConfig(params CoreParams) (bindings.Config, error) {
 	if params.Fleet == "" {
 		return bindings.Config{}, fmt.Errorf("no fleet to select a logos-delivery preset by")
@@ -49,6 +48,9 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 func newDeliveryBackend(params CoreParams, logger *zap.Logger) (*delivery.Adapter, error) {
 	cfg, err := deliveryConfig(params)
 	if err != nil {
+		return nil, err
+	}
+	if err := delivery.RegisterPreset(params.Fleet); err != nil {
 		return nil, err
 	}
 	return delivery.NewAdapter(cfg, logger)

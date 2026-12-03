@@ -3,6 +3,8 @@ package delivery
 import (
 	"fmt"
 
+	"github.com/libp2p/go-libp2p/core/peer"
+
 	bindings "github.com/logos-messaging/logos-delivery-go-bindings/pkg/messaging"
 
 	"github.com/status-im/status-go/pkg/messaging/waku/fleets"
@@ -14,17 +16,18 @@ var builtinPresets = map[string]bool{
 	fleets.StatusStaging: true,
 }
 
-// RegisterFleetPresets registers a logos-delivery network preset, named after
-// the fleet, for each fleet logos-delivery has no built-in preset for, so a
-// node joins it by the fleet's name.
-func RegisterFleetPresets(fleetsMap fleets.Map) error {
-	for name, info := range fleetsMap {
-		if builtinPresets[name] {
-			continue
-		}
-		if err := bindings.AddPreset(name, FleetPreset(info)); err != nil {
-			return fmt.Errorf("register the logos-delivery preset of fleet %q: %w", name, err)
-		}
+// RegisterPreset registers a logos-delivery preset named after the fleet, from
+// the fleet's settings, unless logos-delivery has a built-in one for it.
+func RegisterPreset(fleet string) error {
+	if builtinPresets[fleet] {
+		return nil
+	}
+	info, ok := fleets.Supported()[fleet]
+	if !ok {
+		return fmt.Errorf("unknown fleet %q", fleet)
+	}
+	if err := bindings.AddPreset(fleet, FleetPreset(info)); err != nil {
+		return fmt.Errorf("register the logos-delivery preset of fleet %q: %w", fleet, err)
 	}
 	return nil
 }
@@ -45,8 +48,16 @@ func FleetPreset(info fleets.Info) bindings.PresetFields {
 
 	storeNodes := []string{}
 	for _, node := range info.StoreNodes {
-		if node.Addr != nil {
-			storeNodes = append(storeNodes, (*node.Addr).String())
+		peerInfo, err := node.PeerInfo()
+		if err != nil {
+			continue
+		}
+		addrs, err := peer.AddrInfoToP2pAddrs(&peerInfo)
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			storeNodes = append(storeNodes, addr.String())
 		}
 	}
 
