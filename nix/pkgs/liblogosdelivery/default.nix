@@ -25,6 +25,8 @@ in
     mkdir -p $out/lib $out/include
     bash ${sealScript} "logosdelivery_ waku_" "$NIMCACHE" $out/lib/liblogosdelivery.a
     cp library/liblogosdelivery.h library/liblogosdelivery_kernel.h $out/include/
+    mkdir -p $out/include/generated
+    cp library/generated/*.h $out/include/generated/
     runHook postInstall
   '';
 })

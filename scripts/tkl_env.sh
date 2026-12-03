@@ -17,8 +17,9 @@ tkl_library_dir="$(bash "$repo/scripts/tkl_native.sh")"
 export NIM_TKL_INC_DIR="${NIM_TKL_INC_DIR:-$tkl_library_dir}"
 export NIM_TKL_LIB_DIR="$tkl_library_dir"
 # Go's cache does not inspect external archives. Change a cgo input whenever
-# either native artifact changes, including when supplied by a Nix derivation.
-tkl_build_id="$("${tkl_sha256[@]}" "$NIM_TKL_LIB_DIR/libtkl.a" "$NIM_TKL_INC_DIR/tkl.h" | "${tkl_sha256[@]}" | awk '{print $1}')"
+# a native artifact changes, including when supplied by a Nix derivation.
+# shellcheck disable=SC2086
+tkl_build_id="$("${tkl_sha256[@]}" "$NIM_TKL_LIB_DIR/libtkl.a" "$NIM_TKL_INC_DIR/tkl.h" ${TKL_NATIVE_ARCHIVES:-} | "${tkl_sha256[@]}" | awk '{print $1}')"
 # Native Windows Go invokes gcc outside MSYS; convert paths before constructing
 # flags, and quote the whole token for Go's quoted.Split parser.
 if command -v cygpath >/dev/null 2>&1; then

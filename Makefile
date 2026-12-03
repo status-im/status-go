@@ -470,7 +470,7 @@ statusgo-shared-library-tkl: statusgo-shared-library
 statusgo-shared-library: TKL_LIBSDS = $(firstword $(wildcard $(LIBSDS) $(NIM_SDS_LIB_DIR)/libsds.a))
 statusgo-shared-library: $(if $(filter true,$(NIM_SDS_BUILD_FROM_SOURCE)),$(LIBSDS)) $(LIBLOGOSDELIVERY)
 	@test -n "$(TKL_LIBSDS)" || { echo "libsds not found in $(NIM_SDS_LIB_DIR); run 'make build-libsds' first" >&2; exit 1; }
-	$(GOBIN_SHARED_LIB_CFLAGS) TKL_HIDE_EXPORTS=1 \
+	$(GOBIN_SHARED_LIB_CFLAGS) TKL_HIDE_EXPORTS=1 TKL_NATIVE_ARCHIVES='$(LIBLOGOSDELIVERY)' \
 		CGO_CFLAGS='$(CGO_CFLAGS)' CGO_LDFLAGS='$(CGO_LDFLAGS) -Wl,-rpath,$(NIM_SDS_LIB_DIR)' \
 		bash scripts/tkl_env.sh bash scripts/tkl_backend.sh build/bin/libstatus.$(GOBIN_SHARED_LIB_EXT) \
 		$(MAKE) statusgo-shared-library-build \
