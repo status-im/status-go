@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/google/uuid"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -17,6 +18,7 @@ import (
 	storepb "github.com/waku-org/go-waku/waku/v2/protocol/store/pb"
 
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
+	"github.com/status-im/status-go/pkg/messaging/waku"
 	"github.com/status-im/status-go/pkg/messaging/waku/types"
 )
 
@@ -32,10 +34,6 @@ func (a *Adapter) StoreQuery(
 	shouldProcessNextPage func(int) (bool, uint64),
 	processEnvelopes bool,
 ) error {
-	if !a.rLockCalls() {
-		return fmt.Errorf("store query: %w", messaging.ErrClosed)
-	}
-	defer a.rUnlockCalls()
 	return a.storeClient.Query(ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes)
 }
 
@@ -46,6 +44,9 @@ func (a *Adapter) FetchMessagesByHashes(ctx context.Context, messageHashes []str
 	hashes := make([][]byte, 0, len(messageHashes))
 	for _, h := range messageHashes {
 		decoded, err := hexutil.Decode(h)
+		if err == nil && len(decoded) != common.HashLength {
+			err = fmt.Errorf("%d bytes, not %d", len(decoded), common.HashLength)
+		}
 		if err != nil {
 			a.logger.Debug("invalid message hash for storenode fetch", zap.String("messageHash", h), zap.Error(err))
 			continue
@@ -56,10 +57,6 @@ func (a *Adapter) FetchMessagesByHashes(ctx context.Context, messageHashes []str
 		return nil
 	}
 
-	if !a.rLockCalls() {
-		return fmt.Errorf("store fetch: %w", messaging.ErrClosed)
-	}
-	defer a.rUnlockCalls()
 	return a.storeClient.FetchByHashes(ctx, func(nodeCtx context.Context, storenode peer.AddrInfo) error {
 		request := &storepb.StoreQueryRequest{
 			RequestId:         uuid.NewString(),
@@ -103,6 +100,21 @@ func (a *Adapter) reportStored(kv *storepb.WakuMessageKeyValue) {
 			Timestamp:    msg.GetTimestamp(),
 		},
 	})
+}
+
+// lockedStoreRequestor holds the native-call lock around each request only, so
+// the store client's callbacks may call into the Adapter.
+type lockedStoreRequestor struct {
+	a         *Adapter
+	requestor waku.StoreRequestor
+}
+
+func (r lockedStoreRequestor) Query(ctx context.Context, peerInfo peer.AddrInfo, request *storepb.StoreQueryRequest) ([]*storepb.WakuMessageKeyValue, []byte, error) {
+	if !r.a.rLockCalls() {
+		return nil, nil, fmt.Errorf("store query: %w", messaging.ErrClosed)
+	}
+	defer r.a.rUnlockCalls()
+	return r.requestor.Query(ctx, peerInfo, request)
 }
 
 // nodeStoreRequestor runs the store client's requests through the node's

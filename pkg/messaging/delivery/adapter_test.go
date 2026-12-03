@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -145,7 +146,8 @@ func TestFetchMessagesByHashesFollowsCursorsAndReportsMessages(t *testing.T) {
 	a.storeClient.SetStorenodes([]peer.AddrInfo{{ID: "16Uiu2HAmStore"}})
 	events := subscribeEvents(t, a)
 
-	require.NoError(t, a.FetchMessagesByHashes(context.Background(), []string{"0x01", "0x02", "not-hex"}))
+	hashes := []string{common.BytesToHash([]byte{1}).Hex(), common.BytesToHash([]byte{2}).Hex()}
+	require.NoError(t, a.FetchMessagesByHashes(context.Background(), append(hashes, "0x01", "not-hex")))
 
 	for _, want := range []string{"a", "b"} {
 		ev := nextEvent(t, events)
@@ -155,9 +157,37 @@ func TestFetchMessagesByHashesFollowsCursorsAndReportsMessages(t *testing.T) {
 		require.Equal(t, "/waku/2/rs/16/32", msg.PubsubTopic)
 	}
 	require.Len(t, requestor.requests, 2)
-	require.Equal(t, [][]byte{{1}, {2}}, requestor.requests[0].MessageHashes)
+	require.Equal(t, [][]byte{common.BytesToHash([]byte{1}).Bytes(), common.BytesToHash([]byte{2}).Bytes()}, requestor.requests[0].MessageHashes)
 	require.Nil(t, requestor.requests[0].PaginationCursor)
 	require.Equal(t, []byte{1}, requestor.requests[1].PaginationCursor)
+}
+
+func TestStoreQueryPageCallbackCanCallTheAdapterWhileStopWaits(t *testing.T) {
+	requestor := &fakeStoreRequestor{pages: [][]*storepb.WakuMessageKeyValue{{storedMessage(1, "a")}}}
+	a := newAdapter(nil, requestor, zap.NewNop())
+	a.storeClient.SetStorenodes([]peer.AddrInfo{{ID: "16Uiu2HAmStore"}})
+	topics := []types.TopicType{{1, 2, 3, 4}}
+	batch := types.MailserverBatch{From: time.Now().Add(-time.Hour), To: time.Now(), PubsubTopic: "/waku/2/rs/16/32", Topics: topics}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- a.StoreQuery(context.Background(), batch, 10, func(int) (bool, uint64) {
+			go func() {
+				a.calls.Lock()
+				defer a.calls.Unlock()
+			}()
+			time.Sleep(50 * time.Millisecond)
+			require.NoError(t, a.Subscribe(context.Background(), "", topics))
+			return false, 0
+		}, false)
+	}()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the page callback deadlocked on the native-call lock")
+	}
 }
 
 func TestStoreQueryWithoutStorenodesFails(t *testing.T) {

@@ -81,14 +81,14 @@ func newAdapter(mc *messaging.MessagingClient, storeRequestor waku.StoreRequesto
 	a := &Adapter{
 		mc:                     mc,
 		logger:                 logger.Named("delivery"),
-		storeRequestor:         storeRequestor,
 		connSubscribers:        make(map[string]*types.ConnStatusSubscription),
 		topics:                 make(map[string]struct{}),
 		historyReconcileNeeded: make(chan types.HistoryReconcileWindow, 16),
 		connStates:             make(chan types.ConnectionState, 16),
 		quit:                   make(chan struct{}),
 	}
-	a.storeClient = waku.NewStoreClientOver(storeRequestor, storeProcessor{a}, a.logger)
+	a.storeRequestor = lockedStoreRequestor{a: a, requestor: storeRequestor}
+	a.storeClient = waku.NewStoreClientOver(a.storeRequestor, storeProcessor{a}, a.logger)
 	return a
 }
 
