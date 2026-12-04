@@ -11,6 +11,7 @@ import (
 	"github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/protocol/common"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
+	"github.com/status-im/status-go/internal/protocol/requests"
 )
 
 // Exercise receipt and reload using two independent test identities.
@@ -185,7 +186,7 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotifiesParentAutho
 		s.Require().NoError(err)
 		return rootID
 	}
-	sendInThread := func(rootID, text string) *ActivityCenterNotification {
+	sendInThreadMessage := func(rootID, text string) (*common.Message, *ActivityCenterNotification) {
 		message := buildTestMessage(*chat)
 		message.Text = text
 		message.ThreadId = &rootID
@@ -209,7 +210,17 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotifiesParentAutho
 		stored, err := receiver.persistence.GetActivityCenterNotificationByID(types.FromHex(message.ID))
 		s.Require().NoError(err)
 		s.Require().Equal(notification == nil, stored == nil)
+		return message, notification
+	}
+	sendInThread := func(rootID, text string) *ActivityCenterNotification {
+		_, notification := sendInThreadMessage(rootID, text)
 		return notification
+	}
+	parentAuthorNotified := func(rootID string) bool {
+		var notified bool
+		s.Require().NoError(receiver.persistence.db.QueryRow(
+			`SELECT parent_author_notified FROM threads WHERE thread_id = ? AND chat_id = ?`, rootID, chat.ID).Scan(&notified))
+		return notified
 	}
 
 	s.Run("first message", func() {
@@ -223,6 +234,51 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotifiesParentAutho
 		s.Require().NotNil(first.ReplyMessage)
 		s.Require().Equal(rootID, first.ReplyMessage.ID)
 		s.Require().Nil(sendInThread(rootID, "Second message"))
+	})
+
+	s.Run("editing the first message keeps the parent", func() {
+		rootID := sendRoot("Hiring")
+		_, err := sender.CreateThread(chat.ID, rootID)
+		s.Require().NoError(err)
+		message, first := sendInThreadMessage(rootID, "Original text")
+		s.Require().NotNil(first)
+		_, err = sender.EditMessage(context.Background(), &requests.EditMessage{ID: types.FromHex(message.ID), Text: "Edited text"})
+		s.Require().NoError(err)
+		_, err = WaitOnMessengerResponse(receiver, func(r *MessengerResponse) bool {
+			for _, n := range r.ActivityCenterNotifications() {
+				if n.Message != nil && n.Message.ID == message.ID && n.Message.Text == "Edited text" {
+					return true
+				}
+			}
+			return false
+		}, "edited notification not received")
+		s.Require().NoError(err)
+		stored, err := receiver.persistence.GetActivityCenterNotificationByID(types.FromHex(message.ID))
+		s.Require().NoError(err)
+		s.Require().NotNil(stored)
+		s.Require().Equal("Edited text", stored.Message.Text)
+		s.Require().NotNil(stored.ReplyMessage)
+		s.Require().Equal(rootID, stored.ReplyMessage.ID)
+	})
+
+	s.Run("threads disabled", func() {
+		// The thread is known locally, as after restoring a backup.
+		rootID := sendRoot("Offsite")
+		_, err := sender.CreateThread(chat.ID, rootID)
+		s.Require().NoError(err)
+		_, err = WaitOnMessengerResponse(receiver, func(r *MessengerResponse) bool {
+			for _, thread := range r.Threads() {
+				if thread.ThreadID == rootID {
+					return true
+				}
+			}
+			return false
+		}, "thread metadata not received")
+		s.Require().NoError(err)
+		receiver.featureFlags.Threads = false
+		defer func() { receiver.featureFlags.Threads = true }()
+		s.Require().Nil(sendInThread(rootID, "Let's plan"))
+		s.Require().False(parentAuthorNotified(rootID))
 	})
 
 	s.Run("first message mentions the parent author", func() {
@@ -272,16 +328,17 @@ func TestClaimThreadStartNotification(t *testing.T) {
 	require.NoError(t, p.SaveMessages([]*common.Message{message(threadID, "me", 1), message("own", "me", 1), later, earlier}))
 	require.NoError(t, p.UpsertThread(threadID, testPK, threadID, "Thread"))
 
-	claimed, err := p.ClaimThreadStartNotification(later, "me")
+	_, claimed, err := p.ClaimThreadStartNotification(later, "me")
 	require.NoError(t, err)
 	require.False(t, claimed, "an earlier message from others exists")
-	claimed, err = p.ClaimThreadStartNotification(earlier, "other")
+	_, claimed, err = p.ClaimThreadStartNotification(earlier, "other")
 	require.NoError(t, err)
 	require.False(t, claimed, "the parent belongs to someone else")
-	claimed, err = p.ClaimThreadStartNotification(earlier, "me")
+	parentMessageID, claimed, err := p.ClaimThreadStartNotification(earlier, "me")
 	require.NoError(t, err)
 	require.True(t, claimed)
-	claimed, err = p.ClaimThreadStartNotification(earlier, "me")
+	require.Equal(t, threadID, parentMessageID)
+	_, claimed, err = p.ClaimThreadStartNotification(earlier, "me")
 	require.NoError(t, err)
 	require.False(t, claimed, "already claimed")
 
@@ -291,9 +348,23 @@ func TestClaimThreadStartNotification(t *testing.T) {
 	own := message("in-own", "other", 4)
 	own.ThreadId = &createdThreadID
 	require.NoError(t, p.SaveMessages([]*common.Message{own}))
-	claimed, err = p.ClaimThreadStartNotification(own, "me")
+	_, claimed, err = p.ClaimThreadStartNotification(own, "me")
 	require.NoError(t, err)
 	require.False(t, claimed, "the parent author created the thread")
+
+	// Restored threads may use a thread ID that differs from their parent's ID.
+	restoredThreadID := "restored"
+	restoredParent := message("restored-parent", "me", 5)
+	restoredParent.ThreadId = nil
+	require.NoError(t, p.SaveMessages([]*common.Message{restoredParent}))
+	require.NoError(t, p.UpsertThread(restoredThreadID, testPK, "restored-parent", "Restored"))
+	restored := message("in-restored", "other", 6)
+	restored.ThreadId = &restoredThreadID
+	require.NoError(t, p.SaveMessages([]*common.Message{restored}))
+	parentMessageID, claimed, err = p.ClaimThreadStartNotification(restored, "me")
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.Equal(t, "restored-parent", parentMessageID)
 }
 
 // Verify thread name resolution respects notification type, chat scope, and the feature flag.
