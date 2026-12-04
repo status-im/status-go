@@ -2749,7 +2749,7 @@ func (db sqlitePersistence) saveBackedUpMessages(messages []*protobuf.BackedUpMe
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	query := sqlutil.In("INSERT OR REPLACE INTO user_messages("+userMessagesAllFields+") VALUES (%s)", db.tableUserMessagesAllFieldsCount())
 	if onlyMissing {
@@ -2863,7 +2863,7 @@ func (db sqlitePersistence) SaveEmojiReactions(reactions []*EmojiReaction) error
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := saveEmojiReactions(tx, reactions); err != nil {
 		return err
 	}
@@ -3503,7 +3503,7 @@ func (db sqlitePersistence) SavePinMessages(messages []*common.PinMessage) error
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := db.savePinMessages(tx, messages); err != nil {
 		return err
 	}
@@ -3574,7 +3574,7 @@ func (db sqlitePersistence) SavePinMessage(message *common.PinMessage) (inserted
 	if err != nil {
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	queries, err := buildPinMessageQueries(tx)
 	if err != nil {
 		return

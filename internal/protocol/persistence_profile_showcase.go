@@ -676,7 +676,7 @@ func (db sqlitePersistence) saveProfileShowcasePreferences(preferences *identity
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Claim the incoming clock before replacing any preference rows.
 	result, err := tx.Exec(upsertProfileShowcasePreferencesQuery, preferences.Clock, preferences.Clock)
