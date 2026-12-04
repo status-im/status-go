@@ -104,6 +104,8 @@ type Service struct {
 	messagingStarted bool
 	// messengerSeam replaces the messenger startMessenger starts, in tests.
 	messengerSeam startableMessenger
+	// messengerShutdownSeam replaces the messenger's Shutdown in teardownLocked, in tests.
+	messengerShutdownSeam func(*protocol.Messenger) error
 
 	connectionStateMu      sync.Mutex
 	lastConnectionState    connection.State
@@ -416,8 +418,9 @@ func (s *Service) Stop() error {
 }
 
 // teardownLocked shuts the messenger and the messaging layer down and drops them, so a
-// start finds nothing to start until InitProtocol publishes replacements. The caller
-// holds startMu.
+// start finds nothing to start until InitProtocol publishes replacements. A messenger
+// whose Shutdown fails is dropped too: Shutdown stopped it before its shutdown tasks ran.
+// A messaging layer that fails to stop is kept, still started. The caller holds startMu.
 func (s *Service) teardownLocked() error {
 	if s.cancelMessenger != nil {
 		select {
@@ -429,10 +432,14 @@ func (s *Service) teardownLocked() error {
 		}
 	}
 
+	var shutdownErr error
 	if messenger := s.currentMessenger(); messenger != nil {
-		if err := messenger.Shutdown(); err != nil {
-			s.logger.Error("failed to stop messenger", zap.Error(err))
-			return err
+		shutdown := messenger.Shutdown
+		if s.messengerShutdownSeam != nil {
+			shutdown = func() error { return s.messengerShutdownSeam(messenger) }
+		}
+		if shutdownErr = shutdown(); shutdownErr != nil {
+			s.logger.Error("failed to stop messenger", zap.Error(shutdownErr))
 		}
 		s.setMessenger(nil)
 	}
@@ -442,14 +449,14 @@ func (s *Service) teardownLocked() error {
 		err := s.messaging.Stop()
 		if err != nil {
 			s.logger.Error("failed to stop messaging", zap.Error(err))
-			return err
+			return errors.Join(shutdownErr, err)
 		}
 		s.messengerMu.Lock()
 		s.messaging = nil
 		s.messengerMu.Unlock()
 	}
 	s.messagingStarted = false
-	return nil
+	return shutdownErr
 }
 
 func buildMessengerOptions(

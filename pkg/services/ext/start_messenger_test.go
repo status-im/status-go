@@ -245,3 +245,24 @@ func (s *StartMessengerSuite) TestTheMessagingReadsWithoutAMessagingLayerDoNotPa
 	s.Require().NotPanics(api.ResetTrafficStats)
 	s.Require().NotPanics(func() { s.Require().Empty(api.PeerID()) })
 }
+
+func (s *StartMessengerSuite) TestAFailedMessengerShutdownStillEndsTheStartedSession() {
+	messaging := &fakeMessaging{}
+	s.svc.messaging = messaging
+	s.svc.messengerSeam = &fakeMessenger{}
+	_, err := s.svc.StartMessenger()
+	s.Require().NoError(err)
+	s.svc.setMessenger(&protocol.Messenger{})
+	stopped := false
+	messaging.onStop = func() { stopped = true }
+	// Like a shutdown task failing once Shutdown closed the messenger's quit channel.
+	s.svc.messengerShutdownSeam = func(*protocol.Messenger) error { return errors.New("shutdown task failed") }
+
+	s.Require().Error(s.svc.Stop())
+
+	s.Require().Nil(s.svc.currentMessenger(), "the stopped messenger is dropped")
+	s.Require().True(stopped, "the messaging layer is still torn down")
+	s.Require().Nil(s.svc.currentMessaging())
+	_, err = s.svc.StartMessenger()
+	s.Require().Error(err, "a start doesn't report the stopped messenger as started")
+}
