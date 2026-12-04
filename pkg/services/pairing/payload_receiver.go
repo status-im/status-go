@@ -320,6 +320,7 @@ type RawMessageStorer struct {
 	accountPayload        *AccountPayload
 	createAccount         *requests.CreateAccount
 	deviceType            string
+	resync                bool
 }
 
 func NewRawMessageStorer(backend *backend.StatusBackend, payload *RawMessagesPayload, accountPayload *AccountPayload, config *ReceiverConfig) *RawMessageStorer {
@@ -329,6 +330,7 @@ func NewRawMessageStorer(backend *backend.StatusBackend, payload *RawMessagesPay
 		accountPayload:        accountPayload,
 		deviceType:            config.DeviceType,
 		createAccount:         config.CreateAccount,
+		resync:                config.LoggedInKeyUID != "",
 	}
 }
 
@@ -336,7 +338,7 @@ func (r *RawMessageStorer) Store() error {
 	if r.accountPayload == nil || r.accountPayload.multiaccount == nil {
 		return fmt.Errorf("no known multiaccount when storing raw messages")
 	}
-	return r.syncRawMessageHandler.HandleRawMessage(r.accountPayload, r.createAccount, r.deviceType, r.payload)
+	return r.syncRawMessageHandler.HandleRawMessage(r.accountPayload, r.createAccount, r.deviceType, r.payload, r.resync)
 }
 
 /*

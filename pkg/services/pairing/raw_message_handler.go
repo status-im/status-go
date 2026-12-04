@@ -95,7 +95,8 @@ func (s *SyncRawMessageHandler) HandleRawMessage(
 	accountPayload *AccountPayload,
 	createAccountRequest *requests.CreateAccount,
 	deviceType string,
-	rmp *RawMessagesPayload) (err error) {
+	rmp *RawMessagesPayload,
+	resync bool) (err error) {
 
 	activeAccount, _ := s.backend.GetActiveAccount()
 	if activeAccount == nil { // not login yet
@@ -116,7 +117,11 @@ func (s *SyncRawMessageHandler) HandleRawMessage(
 
 	installations := GetMessengerInstallationsMap(messenger)
 
-	err = messenger.HandleSyncRawMessages(rmp.rawMessages)
+	if resync {
+		err = messenger.HandleResyncRawMessages(rmp.rawMessages)
+	} else {
+		err = messenger.HandleSyncRawMessages(rmp.rawMessages)
+	}
 
 	if err != nil {
 		return err
