@@ -54,6 +54,9 @@ type loginStateTracker struct {
 	orphanNodeRan bool
 	// pairingSeq is the seq of the last login a local pairing receiver started.
 	pairingSeq uint64
+	// restartSeq is the seq of the session whose node the re-encryption restarts, until
+	// the restart ends. A session ended meanwhile becomes the orphan.
+	restartSeq uint64
 }
 
 func copyAccount(acc *multiaccounts.Account) *multiaccounts.Account {
@@ -147,12 +150,26 @@ func (t *loginStateTracker) loggedInByPairingSince(seqBefore uint64) bool {
 	return t.state == LoginStateLoggedIn && t.seq == t.pairingSeq && t.pairingSeq > seqBefore
 }
 
-// logOut sets the state to none. A login in progress becomes the orphan: it runs until
-// it fails or finishes, then tears down what it opened.
+// endSession ends session seq, if still logged in, after its node failed to restart.
+func (t *loginStateTracker) endSession(seq uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.state == LoginStateLoggedIn && t.seq == seq {
+		t.state = LoginStateNone
+		t.account = nil
+		if t.restartSeq == seq {
+			t.orphanSeq = seq
+		}
+	}
+}
+
+// logOut sets the state to none. A login in progress, or a session whose node the
+// re-encryption restarts, becomes the orphan: it runs until it fails or finishes, then
+// tears down what it opened.
 func (t *loginStateTracker) logOut() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.state == LoginStateInProgress {
+	if t.state == LoginStateInProgress || (t.state == LoginStateLoggedIn && t.restartSeq == t.seq) {
 		t.orphanSeq = t.seq
 	}
 	t.state = LoginStateNone
@@ -192,6 +209,32 @@ func (t *loginStateTracker) orphanNodeWasStopped(seq uint64) bool {
 	return t.orphanSeq == seq && t.orphanNodeRan
 }
 
+// restartStarted marks the re-encryption restart of session seq, read as state before
+// the re-encryption. It returns false, marking nothing, when the session changed since.
+func (t *loginStateTracker) restartStarted(state LoginStateKind, seq uint64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stateLocked() != state || t.seq != seq {
+		return false
+	}
+	t.restartSeq = seq
+	return true
+}
+
+// restartEnded ends the restart of session seq, and the orphan mark a logout or a
+// restart failure set meanwhile.
+func (t *loginStateTracker) restartEnded(seq uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.restartSeq == seq {
+		t.restartSeq = 0
+	}
+	if t.orphanSeq == seq {
+		t.orphanSeq = 0
+		t.orphanNodeRan = false
+	}
+}
+
 func (t *loginStateTracker) view() LoginState {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -203,6 +246,12 @@ func (t *loginStateTracker) view() LoginState {
 		state.EndingLoggedOut = t.orphanSeq != 0
 	}
 	return state
+}
+
+func (t *loginStateTracker) snapshot() (LoginStateKind, uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.stateLocked(), t.seq
 }
 
 // AcceptLoginRequest marks a login in progress with the next seq and returns it. Login
@@ -375,6 +424,6 @@ func (b *StatusBackend) EndPairingLogin(seqBefore uint64) error {
 	if !b.loginState.loggedInByPairingSince(seqBefore) {
 		return nil
 	}
-	_, err := b.logoutLocked(false)
+	_, err := b.logoutLocked(false, false)
 	return err
 }
