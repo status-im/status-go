@@ -419,12 +419,10 @@ func (s *Service) Stop() error {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
 
-	if err := s.teardownLocked(); err != nil {
-		return err
-	}
-
+	// The teardown drops the messenger even when it fails.
+	err := s.teardownLocked()
 	s.MarkStopped()
-	return nil
+	return err
 }
 
 // teardownLocked shuts the messenger and the messaging layer down and drops them, so a

@@ -15,6 +15,7 @@ import (
 	"github.com/status-im/status-go/internal/connection"
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/db/appdatabase"
+	"github.com/status-im/status-go/internal/pausable"
 	"github.com/status-im/status-go/internal/protocol"
 	"github.com/status-im/status-go/internal/protocol/sqlite"
 	"github.com/status-im/status-go/internal/testutils"
@@ -262,6 +263,7 @@ func (s *StartMessengerSuite) TestAFailedMessengerShutdownStillEndsTheStartedSes
 
 	s.Require().Error(s.svc.Stop())
 
+	s.Require().Equal(pausable.ServiceStateStopped, s.svc.PausableState(), "the dropped messenger is reported stopped")
 	s.Require().Nil(s.svc.currentMessenger(), "the stopped messenger is dropped")
 	s.Require().True(stopped, "the messaging layer is still torn down")
 	s.Require().Nil(s.svc.currentMessaging())
