@@ -57,6 +57,8 @@ else
   keep=()
   for prefix in "${prefixes[@]}"; do keep+=(--keep-global-symbol="${prefix}*"); done
   if "${NIM_SEAL_OBJDUMP:-objdump}" -f "$merged" | grep -q 'file format pe-'; then
+    # GCC's .refptr.* COMDATs point at this library's data: the final link must not merge them.
+    "${NIM_SEAL_OBJCOPY:-objcopy}" --set-section-flags '.rdata$.refptr.*=alloc,load,readonly,data,contents' "$merged"
     # COFF resolves C++ inline functions (COMDAT) by name at the final link.
     "${NIM_SEAL_OBJDUMP:-objdump}" -h "$merged" |
       awk '$1 ~ /^[0-9]+$/ {name = $2; next} /LINK_ONCE/ {print name}' > "$merged.comdat"
@@ -64,7 +66,7 @@ else
       awk -F'|' 'NR == FNR {comdat[$1]; next}
         {gsub(/^[ \t]+|[ \t]+$/, "", $1); gsub(/^[ \t]+|[ \t]+$/, "", $NF); if ($NF in comdat) print $1}' \
         "$merged.comdat" - | LC_ALL=C sort -u > "$merged.keep"
-    keep+=(--keep-global-symbols="$merged.keep")
+    [ ! -s "$merged.keep" ] || keep+=(--keep-global-symbols="$merged.keep")
   fi
   "${NIM_SEAL_OBJCOPY:-objcopy}" --wildcard "${keep[@]}" --localize-hidden "$merged"
   rm -f "$merged.comdat" "$merged.keep"
