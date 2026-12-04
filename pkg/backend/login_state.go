@@ -43,6 +43,8 @@ type loginStateTracker struct {
 	account *multiaccounts.Account
 	// orphanSeq is the seq of a login logged out while it ran, until its teardown ends.
 	orphanSeq uint64
+	// pairingSeq is the seq of the last login a local pairing receiver started.
+	pairingSeq uint64
 }
 
 func copyAccount(acc *multiaccounts.Account) *multiaccounts.Account {
@@ -78,7 +80,7 @@ func (t *loginStateTracker) accept() (uint64, error) {
 // begin starts the login of the request accepted as acceptedSeq, or returns
 // ErrLoginCancelled if that request was logged out since. With 0, for a login never
 // accepted (a pairing receiver's), it joins the login in progress or begins a new one.
-func (t *loginStateTracker) begin(acceptedSeq uint64) (uint64, error) {
+func (t *loginStateTracker) begin(acceptedSeq uint64, pairing bool) (uint64, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if acceptedSeq != 0 {
@@ -92,6 +94,9 @@ func (t *loginStateTracker) begin(acceptedSeq uint64) (uint64, error) {
 	}
 	t.seq++
 	t.state = LoginStateInProgress
+	if pairing {
+		t.pairingSeq = t.seq
+	}
 	return t.seq, nil
 }
 
@@ -117,6 +122,14 @@ func (t *loginStateTracker) refreshAccount(acc *multiaccounts.Account) {
 	if t.state == LoginStateLoggedIn && t.account != nil && acc != nil && t.account.KeyUID == acc.KeyUID {
 		t.account = copyAccount(acc)
 	}
+}
+
+// loggedInByPairingSince reports whether the session is logged in with a pairing
+// receiver's login started after seqBefore.
+func (t *loginStateTracker) loggedInByPairingSince(seqBefore uint64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.state == LoginStateLoggedIn && t.seq == t.pairingSeq && t.pairingSeq > seqBefore
 }
 
 // logOut sets the state to none. A login in progress becomes the orphan: it runs until
@@ -168,7 +181,7 @@ func (b *StatusBackend) AcceptLoginRequest() (uint64, error) {
 // logged out since, so an entry point can stop before any work of the login. Such a
 // login opened nothing, so it has nothing to tear down.
 func (b *StatusBackend) CheckLoginRequest(seq uint64) error {
-	if _, err := b.loginState.begin(seq); err != nil {
+	if _, err := b.loginState.begin(seq, false); err != nil {
 		b.loginState.orphanEnded(seq)
 		return err
 	}
@@ -179,7 +192,7 @@ func (b *StatusBackend) CheckLoginRequest(seq uint64) error {
 // login never accepted. A request logged out since may have opened its databases ahead
 // of the login: they are torn down.
 func (b *StatusBackend) loginStarted(acceptedSeq uint64) (uint64, error) {
-	seq, err := b.loginState.begin(acceptedSeq)
+	seq, err := b.loginState.begin(acceptedSeq, b.LocalPairingStateManager.IsPairing())
 	if errors.Is(err, ErrLoginCancelled) {
 		b.endLoggedOutLogin(acceptedSeq)
 	}
@@ -253,4 +266,19 @@ func (b *StatusBackend) LoginState() LoginState {
 	}
 	state.Account = acc
 	return state
+}
+
+// EndPairingLogin logs out the login a local pairing receiver started after seqBefore,
+// the seq read before the receive, if there is one. Pairing logins send no node.login,
+// so a session left logged in after a failed receive would be a login nobody sees
+// finish, and every later login would be refused. Any other session is kept: the check
+// and the logout both hold the backend lock, which every other logout takes.
+func (b *StatusBackend) EndPairingLogin(seqBefore uint64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.loginState.loggedInByPairingSince(seqBefore) {
+		return nil
+	}
+	_, err := b.logoutLocked(false)
+	return err
 }

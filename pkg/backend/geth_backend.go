@@ -2828,7 +2828,11 @@ func (b *StatusBackend) LogoutAndAdvanceSignalEpoch() (uint64, error) {
 func (b *StatusBackend) logout(advanceSignalEpoch bool) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.logoutLocked(advanceSignalEpoch)
+}
 
+// logoutLocked is logout with b.mu held.
+func (b *StatusBackend) logoutLocked(advanceSignalEpoch bool) (uint64, error) {
 	b.logger.Debug("logging out")
 
 	// node.stopped is the old session's last signal; everything the re-initialized

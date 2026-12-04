@@ -1786,13 +1786,20 @@ func inputConnectionStringForBootstrapping(cs, configJSON string) string {
 		return response.toJSON(err)
 	}
 
-	err = pairing.StartUpReceivingClient(statusBackend, cs, &conf)
+	seqBefore := statusBackend.LoginState().Seq
+	err = startUpReceivingClient(statusBackend, cs, &conf)
 	if err != nil {
+		if logoutErr := statusBackend.EndPairingLogin(seqBefore); logoutErr != nil {
+			logutils.ZapLogger().Error("failed to log out after a failed pairing receive", zap.Error(logoutErr))
+		}
 		return response.toJSON(err)
 	}
 
 	return response.toJSON(statusBackend.Logout())
 }
+
+// startUpReceivingClient runs a local pairing receive (a seam for tests).
+var startUpReceivingClient = pairing.StartUpReceivingClient
 
 func InputConnectionStringForBootstrappingV2(requestJSON string) string {
 	return callWithResponse(inputConnectionStringForBootstrappingV2, requestJSON)
@@ -1825,8 +1832,12 @@ func inputConnectionStringForBootstrappingV2(requestJSON string) string {
 		return response.toJSON(err)
 	}
 
-	err = pairing.StartUpReceivingClient(statusBackend, request.ConnectionString, request.ReceiverClientConfig)
+	seqBefore := statusBackend.LoginState().Seq
+	err = startUpReceivingClient(statusBackend, request.ConnectionString, request.ReceiverClientConfig)
 	if err != nil {
+		if logoutErr := statusBackend.EndPairingLogin(seqBefore); logoutErr != nil {
+			logutils.ZapLogger().Error("failed to log out after a failed pairing receive", zap.Error(logoutErr))
+		}
 		return response.toJSON(err)
 	}
 
