@@ -35,6 +35,7 @@ type ReceiverConfig struct {
 
 	DB             *multiaccounts.Database `json:"-"`
 	LoggedInKeyUID string                  `json:"-"`
+	resync         bool
 }
 
 type KeystoreFilesConfig struct {

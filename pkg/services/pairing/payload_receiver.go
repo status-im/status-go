@@ -330,7 +330,7 @@ func NewRawMessageStorer(backend *backend.StatusBackend, payload *RawMessagesPay
 		accountPayload:        accountPayload,
 		deviceType:            config.DeviceType,
 		createAccount:         config.CreateAccount,
-		resync:                config.LoggedInKeyUID != "",
+		resync:                config.resync,
 	}
 }
 
