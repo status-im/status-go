@@ -2,7 +2,9 @@ package protocol
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/protocol/common"
+	"github.com/status-im/status-go/internal/protocol/contacts"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/internal/protocol/requests"
 )
@@ -147,9 +150,7 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadMentionAndReplyNotificat
 	}
 }
 
-// Someone else starting a thread on the user's message notifies them once,
-// without the first thread message quoting the parent.
-func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotifiesParentAuthorOnce() {
+func (s *MessengerActivityCenterMessageSuite) newThreadStartGroupChat() (*Messenger, *Messenger, *Chat) {
 	receiver := s.m
 	sender := s.newMessenger(bobPassword, []string{bobAddress})
 	receiver.featureFlags.Threads = true
@@ -168,6 +169,97 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotifiesParentAutho
 		return false
 	}, "group invitation not received")
 	s.Require().NoError(err)
+	return receiver, sender, chat
+}
+
+// A first thread message received before the thread's creation metadata waits
+// until the creator is known: the parent author is notified only if someone
+// else created the thread.
+func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotificationWaitsForCreator() {
+	receiver, sender, chat := s.newThreadStartGroupChat()
+	senderID := sender.myHexIdentity()
+	nextMessageID := 0
+
+	receiveBeforeCreation := func(rootText string) (string, *common.Message) {
+		root := buildTestMessage(*chat)
+		root.Text = rootText
+		response, err := receiver.SendChatMessage(context.Background(), root)
+		s.Require().NoError(err)
+		rootID := response.Messages()[0].ID
+
+		// Stored as if received before the creation metadata.
+		message := buildTestMessage(*chat)
+		nextMessageID++
+		message.ID = fmt.Sprintf("0x%064x", nextMessageID)
+		message.From = senderID
+		message.Text = "Thread message"
+		message.ThreadId = &rootID
+		message.New = true
+		message.ThreadMetadataCreationAuthorized = true
+		s.Require().NoError(receiver.SaveMessages([]*common.Message{message}))
+		thread, err := receiver.persistence.ThreadByID(chat.ID, rootID)
+		s.Require().NoError(err)
+		s.Require().True(thread.CreatorPending)
+
+		state := &ReceivedMessageState{AllChats: receiver.allChats, Response: &MessengerResponse{}}
+		s.Require().NoError(state.addNewActivityCenterNotification(receiver.identity.PublicKey, receiver, message, nil))
+		s.Require().Empty(state.Response.ActivityCenterNotifications())
+		return rootID, message
+	}
+	handleCreation := func(rootID string, signer *ecdsa.PrivateKey) *MessengerResponse {
+		clock := receiver.getTimesource().GetCurrentTime()
+		state := &ReceivedMessageState{
+			AllChats: receiver.allChats,
+			Response: &MessengerResponse{},
+			CurrentMessageState: &CurrentMessageState{
+				PublicKey:        &signer.PublicKey,
+				WhisperTimestamp: clock,
+			},
+		}
+		metadata := &protobuf.ThreadMetadata{
+			Clock:       clock,
+			ChatId:      chat.ID,
+			ThreadId:    rootID,
+			Name:        "Thread",
+			CreatorId:   contacts.ContactIDFromPublicKey(&signer.PublicKey),
+			MessageType: protobuf.MessageType_PRIVATE_GROUP,
+		}
+		s.Require().NoError(receiver.HandleThreadMetadata(context.Background(), state, metadata, nil))
+		return state.Response
+	}
+
+	s.Run("created by someone else", func() {
+		rootID, message := receiveBeforeCreation("Release planning")
+		notifications := handleCreation(rootID, sender.identity).ActivityCenterNotifications()
+		s.Require().Len(notifications, 1)
+		s.Require().Equal(ActivityCenterNotificationTypeReply, notifications[0].Type)
+		s.Require().Equal(message.ID, notifications[0].Message.ID)
+		s.Require().Equal(rootID, notifications[0].ReplyMessage.ID)
+		stored, err := receiver.persistence.GetActivityCenterNotificationByID(types.FromHex(message.ID))
+		s.Require().NoError(err)
+		s.Require().NotNil(stored)
+		s.Require().Equal(rootID, stored.ReplyMessage.ID)
+
+		// A retry of the creation metadata does not notify again.
+		s.Require().Empty(handleCreation(rootID, sender.identity).ActivityCenterNotifications())
+	})
+
+	s.Run("created by the parent author on another device", func() {
+		rootID, message := receiveBeforeCreation("Roadmap")
+		s.Require().Empty(handleCreation(rootID, receiver.identity).ActivityCenterNotifications())
+		thread, err := receiver.persistence.ThreadByID(chat.ID, rootID)
+		s.Require().NoError(err)
+		s.Require().Equal(receiver.myHexIdentity(), thread.CreatorID)
+		stored, err := receiver.persistence.GetActivityCenterNotificationByID(types.FromHex(message.ID))
+		s.Require().NoError(err)
+		s.Require().Nil(stored)
+	})
+}
+
+// Someone else starting a thread on the user's message notifies them once,
+// without the first thread message quoting the parent.
+func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotifiesParentAuthorOnce() {
+	receiver, sender, chat := s.newThreadStartGroupChat()
 
 	sendRoot := func(text string) string {
 		root := buildTestMessage(*chat)
@@ -351,6 +443,22 @@ func TestClaimThreadStartNotification(t *testing.T) {
 	_, claimed, err = p.ClaimThreadStartNotification(own, "me")
 	require.NoError(t, err)
 	require.False(t, claimed, "the parent author created the thread")
+
+	// Nothing is claimed while the thread's creator is unknown.
+	pendingThreadID := "pending"
+	pendingParent := message(pendingThreadID, "me", 7)
+	pendingParent.ThreadId = nil
+	pending := message("in-pending", "other", 8)
+	pending.ThreadId = &pendingThreadID
+	pending.ThreadMetadataCreationAuthorized = true
+	require.NoError(t, p.SaveMessages([]*common.Message{pendingParent, pending}))
+	_, claimed, err = p.ClaimThreadStartNotification(pending, "me")
+	require.NoError(t, err)
+	require.False(t, claimed, "the creator is unknown")
+	require.NoError(t, p.SetThreadCreator(pendingThreadID, testPK, "other"))
+	_, claimed, err = p.ClaimThreadStartNotification(pending, "me")
+	require.NoError(t, err)
+	require.True(t, claimed)
 
 	// Restored threads may use a thread ID that differs from their parent's ID.
 	restoredThreadID := "restored"

@@ -1942,8 +1942,10 @@ func (m *Messenger) HandleThreadMetadata(ctx context.Context, state *ReceivedMes
 		if err != nil && !errors.Is(err, common.ErrRecordNotFound) {
 			return err
 		}
+		creatorResolved := false
 		switch {
 		case err != nil:
+			creatorResolved = true
 			if err := m.persistence.UpsertThreadAt(metadata.ThreadId, chat.ID, metadata.ThreadId, metadata.Name, state.CurrentMessageState.WhisperTimestamp); err != nil {
 				return err
 			}
@@ -1967,6 +1969,13 @@ func (m *Messenger) HandleThreadMetadata(ctx context.Context, state *ReceivedMes
 			}
 			if !claimed {
 				return nil
+			}
+			creatorResolved = true
+		}
+		// Messages from others may have arrived before the creator was known.
+		if creatorResolved && !state.CurrentMessageState.FromArchive {
+			if err := m.notifyThreadStartAfterCreation(state.Response, chat, metadata.ThreadId); err != nil {
+				return err
 			}
 		}
 	} else {
