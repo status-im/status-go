@@ -126,3 +126,54 @@ func (s *LoginStateSuite) TestTheReEncryptionRestartWindowGatesLoginsOnlyOnceLog
 	_, err = tracker.accept()
 	s.Require().NoError(err)
 }
+
+func (s *LoginStateSuite) TestTheDEKMigrationRestartKeepsTheSession() {
+	keyUID := s.loggedOutProfile()
+	demigrateProfileForTest(s.T(), s.backend, keyUID, testPassword)
+	s.Require().NoError(s.backend.LoginAccount(0, &requests.Login{KeyUID: keyUID, Password: testPassword}))
+	state := s.backend.LoginState()
+	s.Require().Equal(LoginStateLoggedIn, state.State)
+	migrating := false
+	var acceptErr error
+	reEncryptionCrashHook = func(stage string) error {
+		if stage == "migrate:app-swapped" {
+			migrating = true
+			_, acceptErr = s.backend.AcceptLoginRequest()
+		}
+		return nil
+	}
+	s.T().Cleanup(func() { reEncryptionCrashHook = nil })
+
+	s.Require().NoError(s.backend.ChangeDatabasePassword(keyUID, testPassword, rekeyedPassword, false))
+
+	s.Require().True(migrating, "the password change migrates the legacy profile")
+	s.Require().ErrorIs(acceptErr, ErrAlreadyLoggedIn, "the session continues across the migration's internal logout")
+	after := s.backend.LoginState()
+	s.Require().Equal(LoginStateLoggedIn, after.State)
+	s.Require().Equal(state.Seq, after.Seq)
+	s.Require().True(s.backend.IsNodeRunning(), "the migration restarts the node")
+	s.Require().Len(s.seenNodeLogins(), 2, "the restart sends no node.login")
+}
+
+func (s *LoginStateSuite) TestAPairingLoginIsRefusedDuringTheReEncryptionRestart() {
+	keyUID := s.createAccountAndLogin()
+	restarting := s.restartingAfterReEncryption(nil)
+	var beginErr error
+	began := false
+	dbsOpeningHook = func() {
+		if began || !restarting() {
+			return
+		}
+		began = true
+		_, beginErr = s.backend.loginState.begin(0, true)
+	}
+	s.T().Cleanup(func() { dbsOpeningHook = nil })
+
+	s.Require().NoError(s.backend.ChangeDatabasePassword(keyUID, testPassword, rekeyedPassword, true))
+
+	s.Require().True(began)
+	s.Require().ErrorIs(beginErr, ErrLoginInProgress, "no login begins while the session's node restarts")
+	state := s.backend.LoginState()
+	s.Require().Equal(LoginStateLoggedIn, state.State)
+	s.Require().Equal(uint64(1), state.Seq)
+}

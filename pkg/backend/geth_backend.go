@@ -2980,10 +2980,10 @@ func (b *StatusBackend) logoutLocked(advanceSignalEpoch, keepLoginState bool) (u
 }
 
 // tearDownLoggedOutSession closes the databases, node, account and profile secret a
-// login opened for a session logged out meanwhile, and reports whether a node ran. It
-// keeps the setup the client made after its logout: the keystore root, the media server
-// (its port is in the image URLs the client has) and the pairing state. It sends no
-// node.stopped: the caller does once the next login can begin.
+// login or node restart opened for a session logged out meanwhile, and reports whether a
+// node ran. It keeps the setup the client made after its logout: the keystore root, the
+// media server (its port is in the image URLs the client has) and the pairing state. It
+// sends no node.stopped: the caller does once the next login can begin.
 func (b *StatusBackend) tearDownLoggedOutSession() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

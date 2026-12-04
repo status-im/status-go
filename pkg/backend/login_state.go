@@ -94,7 +94,8 @@ func (t *loginStateTracker) accept() (uint64, error) {
 
 // begin starts the login of the request accepted as acceptedSeq, or returns
 // ErrLoginCancelled if that request was logged out since. With 0, for a login never
-// accepted (a pairing receiver's), it joins the login in progress or begins a new one.
+// accepted (a pairing receiver's), it joins the login in progress or begins a new one,
+// refused while a logged out login tears down or the re-encryption restarts the node.
 func (t *loginStateTracker) begin(acceptedSeq uint64, pairing bool) (uint64, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -107,7 +108,7 @@ func (t *loginStateTracker) begin(acceptedSeq uint64, pairing bool) (uint64, err
 	if t.state == LoginStateInProgress {
 		return t.seq, nil
 	}
-	if t.orphanSeq != 0 {
+	if t.orphanSeq != 0 || t.restartSeq != 0 {
 		return 0, ErrLoginInProgress
 	}
 	t.seq++
