@@ -275,6 +275,25 @@ bash scripts/tkl_native.sh
         self.helper(**dict(env, IPHONE_SDK="iphoneos", IOS_TARGET="15.0"))
         self.assertEqual(len(self.count.read_text().splitlines()), 3)
 
+    def test_native_archives_change_the_build_id(self):
+        lib = self.root / "prebuilt"
+        lib.mkdir()
+        (lib / "libtkl.a").write_text("archive")
+        (lib / "tkl.h").write_text("header")
+        host = "/".join(self.run_cmd("go", "env", "GOHOSTOS", "GOHOSTARCH").stdout.split())
+        (lib / "libtkl.target").write_text(host + "\n")
+        extra = self.root / "liblogosdelivery.a"
+
+        def cflags(content):
+            extra.write_text(content)
+            return self.run_cmd(
+                "bash", str(self.repo / "scripts/tkl_env.sh"), "bash", "-c", 'printf "%s" "$CGO_CFLAGS"',
+                env=dict(self.env, NIM_TKL_LIB_DIR=str(lib), NIM_TKL_INC_DIR=str(lib),
+                         TKL_NATIVE_ARCHIVES=str(extra))).stdout
+
+        self.assertEqual(cflags("old"), cflags("old"))
+        self.assertNotEqual(cflags("old"), cflags("new"))
+
     def test_prebuilt_hash_tools(self):
         lib = self.root / "prebuilt"
         lib.mkdir()
