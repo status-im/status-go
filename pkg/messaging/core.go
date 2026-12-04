@@ -43,6 +43,9 @@ type Core struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	quit   chan struct{}
+	// wakuStarted and metricsStarted are the steps of start already done.
+	wakuStarted    bool
+	metricsStarted bool
 
 	connectionState connection.State
 
@@ -343,20 +346,24 @@ func (c *Core) API() *API {
 	return NewAPI(c)
 }
 
+// start resumes after the steps an earlier failed start completed, so a retry starts
+// waku and its metrics once.
 func (c *Core) start() error {
-	err := c.waku.Start()
-	if err != nil {
-		return err
-	}
-
-	if c.metricsEnabled {
-		err := c.startWakuMetrics()
-		if err != nil {
+	if !c.wakuStarted {
+		if err := c.waku.Start(); err != nil {
 			return err
 		}
+		c.wakuStarted = true
 	}
 
-	err = c.controller.Start()
+	if c.metricsEnabled && !c.metricsStarted {
+		if err := c.startWakuMetrics(); err != nil {
+			return err
+		}
+		c.metricsStarted = true
+	}
+
+	err := c.controller.Start()
 	if err != nil {
 		return err
 	}
