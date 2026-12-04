@@ -4,6 +4,8 @@ import (
 	"errors"
 	"sync"
 
+	"go.uber.org/zap"
+
 	"github.com/status-im/status-go/internal/db/multiaccounts"
 	"github.com/status-im/status-go/internal/signal"
 )
@@ -39,6 +41,8 @@ type loginStateTracker struct {
 	// account is a copy of the logged-in account, so reading the state needs neither the
 	// backend's account nor its lock.
 	account *multiaccounts.Account
+	// orphanSeq is the seq of a login logged out while it ran, until its teardown ends.
+	orphanSeq uint64
 }
 
 func copyAccount(acc *multiaccounts.Account) *multiaccounts.Account {
@@ -115,11 +119,32 @@ func (t *loginStateTracker) refreshAccount(acc *multiaccounts.Account) {
 	}
 }
 
+// logOut sets the state to none. A login in progress becomes the orphan: it runs until
+// it fails or finishes, then tears down what it opened.
 func (t *loginStateTracker) logOut() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.state == LoginStateInProgress {
+		t.orphanSeq = t.seq
+	}
 	t.state = LoginStateNone
 	t.account = nil
+}
+
+// orphaned reports whether seq is the login logged out while it ran, with no login begun
+// since.
+func (t *loginStateTracker) orphaned(seq uint64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.orphanSeq != 0 && t.orphanSeq == seq && t.seq == seq
+}
+
+func (t *loginStateTracker) orphanEnded(seq uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.orphanSeq == seq {
+		t.orphanSeq = 0
+	}
 }
 
 func (t *loginStateTracker) view() LoginState {
@@ -140,25 +165,51 @@ func (b *StatusBackend) AcceptLoginRequest() (uint64, error) {
 }
 
 // CheckLoginRequest returns ErrLoginCancelled when the request accepted as seq was
-// logged out since, so an entry point can stop before any work of the login.
+// logged out since, so an entry point can stop before any work of the login. Such a
+// login opened nothing, so it has nothing to tear down.
 func (b *StatusBackend) CheckLoginRequest(seq uint64) error {
-	_, err := b.loginState.begin(seq)
-	return err
+	if _, err := b.loginState.begin(seq); err != nil {
+		b.loginState.orphanEnded(seq)
+		return err
+	}
+	return nil
 }
 
 // loginStarted begins the login of the request accepted as acceptedSeq, or, with 0, a
-// login never accepted.
+// login never accepted. A request logged out since may have opened its databases ahead
+// of the login: they are torn down.
 func (b *StatusBackend) loginStarted(acceptedSeq uint64) (uint64, error) {
-	return b.loginState.begin(acceptedSeq)
+	seq, err := b.loginState.begin(acceptedSeq)
+	if errors.Is(err, ErrLoginCancelled) {
+		b.endLoggedOutLogin(acceptedSeq)
+	}
+	return seq, err
 }
 
 // loginFinished sets the outcome of login seq. It returns false, changing nothing, when
-// seq is no longer the login in progress.
+// seq is no longer the login in progress. A login logged out while it ran tears down
+// what it opened.
 func (b *StatusBackend) loginFinished(seq uint64, err error) bool {
+	var finished bool
 	if err != nil {
-		return b.loginState.finish(seq, LoginStateNone, nil)
+		finished = b.loginState.finish(seq, LoginStateNone, nil)
+	} else {
+		finished = b.loginState.finish(seq, LoginStateLoggedIn, b.sessionAccount())
 	}
-	return b.loginState.finish(seq, LoginStateLoggedIn, b.sessionAccount())
+	if !finished {
+		b.endLoggedOutLogin(seq)
+	}
+	return finished
+}
+
+// endLoggedOutLogin tears down login seq if it is the login logged out while it ran.
+func (b *StatusBackend) endLoggedOutLogin(seq uint64) {
+	if !b.loginState.orphaned(seq) {
+		return
+	}
+	defer b.loginState.orphanEnded(seq)
+	b.logger.Warn("login ended after it was logged out, tearing down its session", zap.Uint64("seq", seq))
+	b.tearDownLoggedOutSession()
 }
 
 // pairingLoginFinished sets the outcome of a login run during local pairing, which

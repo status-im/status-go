@@ -342,9 +342,8 @@ func getActiveAccount() string {
 }
 
 // GetLoginState returns {"state":"none"|"inProgress"|"loggedIn","seq":N}, with "account"
-// (shaped as GetActiveAccount) when logged in, and "endingLoggedOut":true while a login
-// logged out as it ran still tears down. Logins are refused until that teardown ends,
-// which sends node.stopped only if its node ran: otherwise poll until the field clears.
+// (shaped as GetActiveAccount) when logged in. A login logged out as it ran tears down
+// what it opened when it ends, sending node.stopped only if its node ran.
 func GetLoginState() string {
 	return callWithResponse(getLoginState)
 }

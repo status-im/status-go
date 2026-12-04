@@ -514,10 +514,17 @@ func (b *StatusBackend) runDBFileMigrations(account multiaccounts.Account, passw
 	return v4Path, nil
 }
 
+// dbsOpeningHook, when set (tests only), runs in ensureDBsOpened once the profile secret
+// is resolved, before the databases are opened.
+var dbsOpeningHook func()
+
 func (b *StatusBackend) ensureDBsOpened(account multiaccounts.Account, password string) (err error) {
 	resolved, err := b.resolveProfileSecret(account.KeyUID, password, account.KDFIterations)
 	if err != nil {
 		return err
+	}
+	if dbsOpeningHook != nil {
+		dbsOpeningHook()
 	}
 	creds := dbCredentials{secret: resolved.secret, kdfIter: resolved.dbKdfIter, fallbacks: resolved.fallbacks}
 
@@ -1173,7 +1180,7 @@ func (b *StatusBackend) StartNodeWithAccount(acceptedSeq uint64, acc multiaccoun
 
 // loggedIn sets the outcome of login seq, then sends its node.login, so a client reading
 // the state on node.login sees the outcome. Every failure sends node.login with the
-// error. A login logged out while it ran sends nothing.
+// error. A login logged out while it ran sends nothing and returns ErrLoginCancelled.
 func (b *StatusBackend) loggedIn(seq uint64, keyUID string, err error) error {
 	if err != nil {
 		return b.LoginFailed(seq, err)
@@ -1201,12 +1208,15 @@ func (b *StatusBackend) loggedIn(seq uint64, keyUID string, err error) error {
 	}
 
 	// Armed before the signal: a client may pause synchronously from its LoggedIn handler.
+	// A login logged out meanwhile stops them in its teardown.
 	if platform.IsMobilePlatform() {
 		b.memRelease.scheduleAfterLogin(releaseAfterLoginDelay)
-		b.memRelease.watchTokenLists(b.statusNode.WalletFeed())
+		if n := b.currentStatusNode(); n != nil {
+			b.memRelease.watchTokenLists(n.WalletFeed())
+		}
 	}
 	if !b.loginFinished(seq, nil) {
-		return nil
+		return ErrLoginCancelled
 	}
 	signal.SendLoggedIn(seq, acc, s, ensUsernamesJSON, nil)
 	b.statusNode.StartTokenManager()
@@ -2823,7 +2833,7 @@ func (b *StatusBackend) logout(advanceSignalEpoch bool) (uint64, error) {
 
 	// node.stopped is the old session's last signal; everything the re-initialized
 	// backend emits below belongs to the new epoch.
-	err := b.stopSession()
+	_, err := b.stopSession(false)
 	b.loginState.logOut()
 	epoch := signal.Epoch()
 	if advanceSignalEpoch {
@@ -2832,28 +2842,56 @@ func (b *StatusBackend) logout(advanceSignalEpoch bool) (uint64, error) {
 	if err != nil {
 		return epoch, err
 	}
+	return epoch, b.reinitialize()
+}
 
-	if err = b.switchToPreLoginLog(); err != nil {
-		return epoch, err
-	}
+// tearDownLoggedOutSession closes the databases, node, account and profile secret a
+// login opened for a session logged out meanwhile, then re-initializes as a logout does.
+// It sends node.stopped only if a node ran: the logout sent one already.
+func (b *StatusBackend) tearDownLoggedOutSession() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 
-	// re-initialize the node, at some point we should better manage the lifecycle
-	if err = b.initialize(); err != nil {
-		return epoch, err
-	}
-
-	err = b.statusNode.StartMediaServerWithoutDB()
+	nodeRan, err := b.stopSession(true)
 	if err != nil {
-		b.logger.Error("failed to start media server without app db", zap.Error(err))
-		return epoch, err
+		b.logger.Error("failed to stop a logged out session", zap.Error(err))
 	}
+	// Even after a failed stop, so the next login has a node.
+	if err := b.reinitialize(); err != nil {
+		b.logger.Error("failed to re-initialize after a logged out session", zap.Error(err))
+	}
+	if nodeRan && !b.LocalPairingStateManager.IsPairing() {
+		signal.SendNodeStopped()
+	}
+}
 
-	return epoch, nil
+// reinitialize brings the backend back to its logged-out setup. Called with b.mu held.
+func (b *StatusBackend) reinitialize() error {
+	if err := b.switchToPreLoginLog(); err != nil {
+		return err
+	}
+	// re-initialize the node, at some point we should better manage the lifecycle
+	if err := b.initialize(); err != nil {
+		return err
+	}
+	if err := b.statusNode.StartMediaServerWithoutDB(); err != nil {
+		b.logger.Error("failed to start media server without app db", zap.Error(err))
+		return err
+	}
+	return nil
+}
+
+// currentStatusNode returns the node, which a logout may replace or clear meanwhile.
+func (b *StatusBackend) currentStatusNode() *node.StatusNode {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.statusNode
 }
 
 // stopSession tears down the logged-in session: the account, the node, the media
-// server and the databases. Called with b.mu held.
-func (b *StatusBackend) stopSession() error {
+// server and the databases, and reports whether a node ran. teardown sends no
+// node.stopped. Called with b.mu held.
+func (b *StatusBackend) stopSession(teardown bool) (nodeRan bool, err error) {
 	b.memRelease.stop()
 	b.AccountsManager().Logout()
 	b.account = nil
@@ -2861,24 +2899,25 @@ func (b *StatusBackend) stopSession() error {
 
 	if b.statusNode != nil {
 		if b.statusNode.IsRunning() {
+			nodeRan = true
 			if err := b.statusNode.Stop(); err != nil {
-				return err
+				return nodeRan, err
 			}
 		}
 		if err := b.statusNode.StopMediaServer(); err != nil {
-			return err
+			return nodeRan, err
 		}
 		b.statusNode = nil
 	}
 
 	if err := b.closeDBs(); err != nil {
-		return err
+		return nodeRan, err
 	}
 
-	if !b.LocalPairingStateManager.IsPairing() {
+	if !teardown && !b.LocalPairingStateManager.IsPairing() {
 		signal.SendNodeStopped()
 	}
-	return nil
+	return nodeRan, nil
 }
 
 // switchToPreLoginLog switches to global pre-login logging settings.
