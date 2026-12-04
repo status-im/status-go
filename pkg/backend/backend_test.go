@@ -679,7 +679,7 @@ func TestRuntimeLogLevelIsNotWrittenToDatabase(t *testing.T) {
 	require.NoError(t, testContext.backend.StopNode())
 
 	chatPrivKey := strings.TrimPrefix(testContext.chatPrivateKey, "0x")
-	require.NoError(t, testContext.backend.StartNodeWithKey(*testContext.multiAcc, testPassword, chatPrivKey, newConf))
+	require.NoError(t, testContext.backend.StartNodeWithKey(0, *testContext.multiAcc, testPassword, chatPrivKey, newConf))
 
 	defer func() {
 		assert.NoError(t, testContext.backend.Logout())
@@ -724,7 +724,7 @@ func TestLoginAccount(t *testing.T) {
 		}
 	}
 
-	acc, err := testContext.backend.CreateAccountAndLogin(createAccountRequest)
+	acc, err := testContext.backend.CreateAccountAndLogin(0, createAccountRequest)
 	require.NoError(t, err)
 	require.Equal(t, nameserver, testContext.backend.config.WakuV2Config.Nameserver)
 
@@ -753,7 +753,7 @@ func TestLoginAccount(t *testing.T) {
 		WakuV2Nameserver: nameserver,
 		LogFilePath:      migratedLogDir,
 	}
-	err = testContext.backend.LoginAccount(loginAccountRequest)
+	err = testContext.backend.LoginAccount(0, loginAccountRequest)
 	require.NoError(t, err)
 	waitForLogin(c)
 	require.Equal(t, nameserver, testContext.backend.config.WakuV2Config.Nameserver)
@@ -904,7 +904,7 @@ func TestConvertAccount(t *testing.T) {
 	require.NoError(t, testContext.backend.StopNode())
 
 	chatPrivKey := strings.TrimPrefix(testContext.chatPrivateKey, "0x")
-	require.NoError(t, testContext.backend.StartNodeWithKey(*testContext.multiAcc, keycardPassword, chatPrivKey, testContext.config))
+	require.NoError(t, testContext.backend.StartNodeWithKey(0, *testContext.multiAcc, keycardPassword, chatPrivKey, testContext.config))
 
 	defer func() {
 		assert.NoError(t, testContext.backend.Logout())
@@ -1026,7 +1026,7 @@ func loginDesktopUser(t *testing.T, conf *params.NodeConfig, keyUID string) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		err := b.StartNodeWithAccount(accs[0], passwd, conf, nil)
+		err := b.StartNodeWithAccount(0, accs[0], passwd, conf, nil)
 		require.NoError(t, err)
 	}()
 
@@ -1133,7 +1133,7 @@ func TestCreateWallet(t *testing.T) {
 	})
 	t.Cleanup(signal.ResetHandler)
 
-	account, err := testContext.backend.CreateAccountAndLogin(createAccountRequest)
+	account, err := testContext.backend.CreateAccountAndLogin(0, createAccountRequest)
 	require.NoError(t, err)
 	statusNode := testContext.backend.statusNode
 	require.NotNil(t, statusNode)
@@ -1193,7 +1193,7 @@ func TestSetFleet(t *testing.T) {
 	})
 	t.Cleanup(signal.ResetHandler)
 
-	newAccount, err := testContext.backend.CreateAccountAndLogin(createAccountRequest)
+	newAccount, err := testContext.backend.CreateAccountAndLogin(0, createAccountRequest)
 	require.NoError(t, err)
 	statusNode := testContext.backend.statusNode
 	require.NotNil(t, statusNode)
@@ -1220,7 +1220,7 @@ func TestSetFleet(t *testing.T) {
 		KeyUID:   newAccount.KeyUID,
 		Password: testPassword,
 	}
-	require.NoError(t, testContext.backend.LoginAccount(loginAccountRequest))
+	require.NoError(t, testContext.backend.LoginAccount(0, loginAccountRequest))
 	select {
 	case <-c:
 		break
@@ -1324,7 +1324,7 @@ func testWalletConfigOnLoginAccount(t *testing.T) {
 	})
 	t.Cleanup(signal.ResetHandler)
 
-	newAccount, err := testContext.backend.CreateAccountAndLogin(createAccountRequest)
+	newAccount, err := testContext.backend.CreateAccountAndLogin(0, createAccountRequest)
 	require.NoError(t, err)
 	statusNode := testContext.backend.statusNode
 	require.NotNil(t, statusNode)
@@ -1352,7 +1352,7 @@ func testWalletConfigOnLoginAccount(t *testing.T) {
 
 	testContext.backend.UpdateRootDataDir(testContext.config.RootDataDir)
 
-	require.NoError(t, testContext.backend.LoginAccount(loginAccountRequest))
+	require.NoError(t, testContext.backend.LoginAccount(0, loginAccountRequest))
 	select {
 	case <-c:
 		break
@@ -1389,7 +1389,7 @@ func TestTestnetEnabledSettingOnCreateAccount(t *testing.T) {
 		LogFilePath:         tmpdir + "/log",
 		TestNetworksEnabled: true,
 	}
-	_, err := b.CreateAccountAndLogin(createAccountRequest1)
+	_, err := b.CreateAccountAndLogin(0, createAccountRequest1)
 	require.NoError(t, err)
 	statusNode := b.statusNode
 	require.NotNil(t, statusNode)
@@ -1408,7 +1408,7 @@ func TestTestnetEnabledSettingOnCreateAccount(t *testing.T) {
 		RootDataDir:        tmpdir,
 		LogFilePath:        tmpdir + "/log",
 	}
-	_, err = b.CreateAccountAndLogin(createAccountRequest2)
+	_, err = b.CreateAccountAndLogin(0, createAccountRequest2)
 	require.NoError(t, err)
 	statusNode = b.statusNode
 	require.NotNil(t, statusNode)
@@ -1436,14 +1436,14 @@ func TestRestoreAccountAndLogin(t *testing.T) {
 			RootDataDir:        tmpdir,
 		},
 	}
-	account, err := backend.RestoreAccountAndLogin(restoreRequest)
+	account, err := backend.RestoreAccountAndLogin(0, restoreRequest)
 	require.NoError(t, err)
 	require.NotNil(t, account)
 	require.Equal(t, "Account1", account.Name)
 
 	// Test case 2: Invalid restore account request
 	invalidRequest := &requests.RestoreAccount{}
-	_, err = backend.RestoreAccountAndLogin(invalidRequest)
+	_, err = backend.RestoreAccountAndLogin(0, invalidRequest)
 	require.Error(t, err)
 
 	db, err := accounts.NewDB(backend.appDB)
@@ -1468,7 +1468,7 @@ func TestRestoreAccountAndLoginWithoutDisplayName(t *testing.T) {
 			RootDataDir:        tmpdir,
 		},
 	}
-	account, err := backend.RestoreAccountAndLogin(restoreRequest)
+	account, err := backend.RestoreAccountAndLogin(0, restoreRequest)
 	require.NoError(t, err)
 	require.NotNil(t, account)
 	require.NotEmpty(t, account.Name)
@@ -1492,7 +1492,7 @@ func TestAcceptTerms(t *testing.T) {
 		WakuV2Nameserver:   &nameserver,
 		WakuV2Fleet:        "status.staging",
 	}
-	_, err = b.CreateAccountAndLogin(createAccountRequest)
+	_, err = b.CreateAccountAndLogin(0, createAccountRequest)
 	require.NoError(t, err)
 	err = b.AcceptTerms()
 	require.NoError(t, err)
@@ -1675,7 +1675,7 @@ func TestRestoreKeycardAccountAndLogin(t *testing.T) {
 		},
 	}
 
-	acc, err := backend.RestoreKeycardAccountAndLogin(request)
+	acc, err := backend.RestoreKeycardAccountAndLogin(0, request)
 	require.NoError(t, err)
 	require.NotNil(t, acc)
 
@@ -1824,7 +1824,7 @@ func TestRestoreKeycardAccountRejectedWhenKeycardNotInPairingsFile(t *testing.T)
 	// and StopNode does not close them
 	t.Cleanup(func() { _ = backend.Logout() })
 
-	_, err = backend.RestoreKeycardAccountAndLogin(request)
+	_, err = backend.RestoreKeycardAccountAndLogin(0, request)
 	require.ErrorContains(t, err, "keycard not found in pairings file",
 		"Expected the restore to fail because the desktop pairing branch must reject a keycard absent from the pairings file")
 
@@ -1867,7 +1867,7 @@ func restoreSeedIntoKeycard(t *testing.T, tmpdir string, pairingKey string) (*St
 		},
 	}
 
-	acc, err := backend.RestoreAccountAndLogin(request)
+	acc, err := backend.RestoreAccountAndLogin(0, request)
 	require.NoError(t, err)
 	require.NotNil(t, acc)
 
@@ -2095,7 +2095,7 @@ func TestKeycardReLoginViaLoginAccountAfterConversion(t *testing.T) {
 	})
 	t.Cleanup(signal.ResetHandler)
 
-	err = testContext.backend.LoginAccount(&requests.Login{
+	err = testContext.backend.LoginAccount(0, &requests.Login{
 		KeyUID:                   testContext.profileKeypair.KeyUID,
 		Password:                 testKeycardPassword,
 		KeycardWhisperPrivateKey: strings.TrimPrefix(testContext.chatPrivateKey, "0x"),
@@ -2247,7 +2247,7 @@ func setupKeycardConvertedContext(t *testing.T) *setupContext {
 	require.NoError(t, testContext.backend.StopNode())
 
 	chatPrivKey := strings.TrimPrefix(testContext.chatPrivateKey, "0x")
-	require.NoError(t, testContext.backend.StartNodeWithKey(*testContext.multiAcc, testKeycardPassword, chatPrivKey, testContext.config))
+	require.NoError(t, testContext.backend.StartNodeWithKey(0, *testContext.multiAcc, testKeycardPassword, chatPrivKey, testContext.config))
 
 	t.Cleanup(func() {
 		assert.NoError(t, testContext.backend.Logout())
@@ -2474,7 +2474,7 @@ func TestConvertToKeycardAccountOnLegacyProfileWipesMnemonicOnWrongPassword(t *t
 	require.False(t, b.ProfileEncryptionInfo(keyUID))
 
 	chatPrivKey := strings.TrimPrefix(testContext.chatPrivateKey, "0x")
-	require.NoError(t, b.StartNodeWithKey(multiAcc, testPassword, chatPrivKey, testContext.config))
+	require.NoError(t, b.StartNodeWithKey(0, multiAcc, testPassword, chatPrivKey, testContext.config))
 	defer func() {
 		_ = b.Logout()
 		_ = b.StopNode()

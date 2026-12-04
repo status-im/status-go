@@ -76,7 +76,7 @@ func copiedProfile(t *testing.T, zeroOnboarded bool) (b *StatusBackend, keyUID, 
 		require.NoError(t, err)
 		tpl.dir = dir
 		creator := NewStatusBackend(testutils.MustCreateTestLogger())
-		acc, err := creator.CreateAccountAndLogin(newCreateAccountRequest(t, dir, zeroOnboarded))
+		acc, err := creator.CreateAccountAndLogin(0, newCreateAccountRequest(t, dir, zeroOnboarded))
 		require.NoError(t, err)
 		tpl.keyUID = acc.KeyUID
 		tpl.dek, err = creator.ExportProfileDEK(acc.KeyUID, zeroOnboardedGeneratedPassword)
@@ -100,7 +100,7 @@ func copiedProfile(t *testing.T, zeroOnboarded bool) (b *StatusBackend, keyUID, 
 func zeroOnboardedProfileLoggedInWithDEK(t *testing.T) (b *StatusBackend, keyUID, dek string) {
 	t.Helper()
 	b, keyUID, dek = copiedProfile(t, true)
-	require.NoError(t, b.LoginAccount(&requests.Login{KeyUID: keyUID, DEK: dek}))
+	require.NoError(t, b.LoginAccount(0, &requests.Login{KeyUID: keyUID, DEK: dek}))
 	active, err := b.GetActiveAccount()
 	require.NoError(t, err)
 	require.True(t, active.ZeroOnboarded)
@@ -110,7 +110,7 @@ func zeroOnboardedProfileLoggedInWithDEK(t *testing.T) (b *StatusBackend, keyUID
 func regularProfileLoggedIn(t *testing.T) (b *StatusBackend, keyUID, dek string) {
 	t.Helper()
 	b, keyUID, dek = copiedProfile(t, false)
-	require.NoError(t, b.LoginAccount(&requests.Login{KeyUID: keyUID, Password: zeroOnboardedGeneratedPassword}))
+	require.NoError(t, b.LoginAccount(0, &requests.Login{KeyUID: keyUID, Password: zeroOnboardedGeneratedPassword}))
 	return b, keyUID, dek
 }
 
@@ -138,12 +138,12 @@ func TestZeroOnboardedProfileSetPassword(t *testing.T) {
 	require.Error(t, b.SetZeroOnboardedProfilePassword(keyUID, "0xanother"))
 
 	require.NoError(t, b.Logout())
-	require.NoError(t, b.LoginAccount(&requests.Login{KeyUID: keyUID, Password: zeroOnboardedNewPassword}))
+	require.NoError(t, b.LoginAccount(0, &requests.Login{KeyUID: keyUID, Password: zeroOnboardedNewPassword}))
 	active, err = b.GetActiveAccount()
 	require.NoError(t, err)
 	require.False(t, active.ZeroOnboarded)
 	require.NoError(t, b.Logout())
-	require.NoError(t, b.LoginAccount(&requests.Login{KeyUID: keyUID, DEK: dek}))
+	require.NoError(t, b.LoginAccount(0, &requests.Login{KeyUID: keyUID, DEK: dek}))
 	require.NoError(t, b.Logout())
 }
 
@@ -185,7 +185,7 @@ func TestCreateZeroOnboardedRejectedWhenAccountExists(t *testing.T) {
 	t.Parallel()
 	b, _, _ := copiedProfile(t, false)
 
-	_, err := b.CreateAccountAndLogin(newCreateAccountRequest(t, b.rootDataDir, true))
+	_, err := b.CreateAccountAndLogin(0, newCreateAccountRequest(t, b.rootDataDir, true))
 	require.ErrorIs(t, err, ErrZeroOnboardedProfileNotAllowed)
 	accounts, err := b.GetAccounts()
 	require.NoError(t, err)
@@ -197,7 +197,7 @@ func TestCreateZeroOnboardedRejectedForKeycard(t *testing.T) {
 	b := NewStatusBackend(testutils.MustCreateTestLogger())
 	request := newCreateAccountRequest(t, t.TempDir(), true)
 	request.KeycardInstanceUID = "keycard-instance"
-	_, err := b.CreateAccountAndLogin(request)
+	_, err := b.CreateAccountAndLogin(0, request)
 	require.ErrorIs(t, err, ErrZeroOnboardedProfileNotAllowed)
 }
 
@@ -208,7 +208,7 @@ func TestRestoreZeroOnboardedRejected(t *testing.T) {
 		Mnemonic:      "test test test test test test test test test test test junk",
 		CreateAccount: *newCreateAccountRequest(t, t.TempDir(), true),
 	}
-	_, err := b.RestoreAccountAndLogin(request)
+	_, err := b.RestoreAccountAndLogin(0, request)
 	require.ErrorIs(t, err, ErrZeroOnboardedProfileNotAllowed)
 	require.NoError(t, b.OpenAccounts())
 	accounts, err := b.GetAccounts()
@@ -269,7 +269,7 @@ func restartAndLoginWithDEK(t *testing.T, rootDir, keyUID, dek string) *StatusBa
 	restarted := NewStatusBackend(testutils.MustCreateTestLogger())
 	restarted.UpdateRootDataDir(rootDir)
 	require.NoError(t, restarted.OpenAccounts())
-	require.NoError(t, restarted.LoginAccount(&requests.Login{KeyUID: keyUID, DEK: dek}))
+	require.NoError(t, restarted.LoginAccount(0, &requests.Login{KeyUID: keyUID, DEK: dek}))
 	t.Cleanup(func() { require.NoError(t, restarted.Logout()) })
 	return restarted
 }
@@ -396,7 +396,7 @@ func TestChangeDatabasePasswordRekeyRefusedWhileMarked(t *testing.T) {
 	require.Equal(t, dek, unwrapped)
 
 	require.NoError(t, b.Logout())
-	require.NoError(t, b.LoginAccount(&requests.Login{KeyUID: keyUID, DEK: dek}))
+	require.NoError(t, b.LoginAccount(0, &requests.Login{KeyUID: keyUID, DEK: dek}))
 	require.NoError(t, b.Logout())
 }
 
@@ -442,7 +442,7 @@ func TestConcurrentZeroOnboardedCreation(t *testing.T) {
 	results := make(chan outcome, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
-			acc, err := b.CreateAccountAndLogin(newCreateAccountRequest(t, rootDir, true))
+			acc, err := b.CreateAccountAndLogin(0, newCreateAccountRequest(t, rootDir, true))
 			results <- outcome{acc, err}
 		}()
 	}
@@ -464,7 +464,7 @@ func TestConcurrentZeroOnboardedCreation(t *testing.T) {
 	dek, err := b.ExportProfileDEK(winner.acc.KeyUID, zeroOnboardedGeneratedPassword)
 	require.NoError(t, err)
 	require.NoError(t, b.Logout())
-	require.NoError(t, b.LoginAccount(&requests.Login{KeyUID: winner.acc.KeyUID, DEK: dek}))
+	require.NoError(t, b.LoginAccount(0, &requests.Login{KeyUID: winner.acc.KeyUID, DEK: dek}))
 	require.NoError(t, b.Logout())
 }
 
@@ -477,12 +477,12 @@ func setZeroOnboardedCreationFailHook(t *testing.T, hook func() error) {
 // requireUsableZeroOnboardedProfile creates a zero-onboarded profile and reopens it with its DEK.
 func requireUsableZeroOnboardedProfile(t *testing.T, b *StatusBackend, rootDir string) {
 	t.Helper()
-	acc, err := b.CreateAccountAndLogin(newCreateAccountRequest(t, rootDir, true))
+	acc, err := b.CreateAccountAndLogin(0, newCreateAccountRequest(t, rootDir, true))
 	require.NoError(t, err)
 	dek, err := b.ExportProfileDEK(acc.KeyUID, zeroOnboardedGeneratedPassword)
 	require.NoError(t, err)
 	require.NoError(t, b.Logout())
-	require.NoError(t, b.LoginAccount(&requests.Login{KeyUID: acc.KeyUID, DEK: dek}))
+	require.NoError(t, b.LoginAccount(0, &requests.Login{KeyUID: acc.KeyUID, DEK: dek}))
 	require.NoError(t, b.Logout())
 }
 
@@ -499,7 +499,7 @@ func TestFailedZeroOnboardedCreationIsDiscarded(t *testing.T) {
 		keyUID = accounts[0].KeyUID
 		return failure
 	})
-	_, err := b.CreateAccountAndLogin(newCreateAccountRequest(t, rootDir, true))
+	_, err := b.CreateAccountAndLogin(0, newCreateAccountRequest(t, rootDir, true))
 	require.ErrorIs(t, err, failure)
 	require.NotEmpty(t, keyUID)
 
@@ -521,7 +521,7 @@ func TestZeroOnboardedCreationRetryableAfterRestart(t *testing.T) {
 	rootDir := t.TempDir()
 	b := NewStatusBackend(testutils.MustCreateTestLogger())
 	setZeroOnboardedCreationFailHook(t, func() error { return errors.New("initialization failed") })
-	_, err := b.CreateAccountAndLogin(newCreateAccountRequest(t, rootDir, true))
+	_, err := b.CreateAccountAndLogin(0, newCreateAccountRequest(t, rootDir, true))
 	require.Error(t, err)
 	zeroOnboardedCreationFailHook = nil
 
@@ -540,7 +540,7 @@ func TestCloseAccountsWaitsForZeroOnboardedCreation(t *testing.T) {
 
 	created := make(chan error, 1)
 	go func() {
-		_, err := b.CreateAccountAndLogin(newCreateAccountRequest(t, t.TempDir(), true))
+		_, err := b.CreateAccountAndLogin(0, newCreateAccountRequest(t, t.TempDir(), true))
 		created <- err
 	}()
 	<-saved
@@ -573,7 +573,7 @@ func TestExportZeroOnboardedSessionDEK(t *testing.T) {
 func TestExportZeroOnboardedSessionDEKRightAfterCreation(t *testing.T) {
 	t.Parallel()
 	b := NewStatusBackend(testutils.MustCreateTestLogger())
-	acc, err := b.CreateAccountAndLogin(newCreateAccountRequest(t, t.TempDir(), true))
+	acc, err := b.CreateAccountAndLogin(0, newCreateAccountRequest(t, t.TempDir(), true))
 	require.NoError(t, err)
 
 	exported, err := b.ExportZeroOnboardedSessionDEK(acc.KeyUID)
@@ -583,7 +583,7 @@ func TestExportZeroOnboardedSessionDEKRightAfterCreation(t *testing.T) {
 	require.Equal(t, dek, exported)
 
 	require.NoError(t, b.Logout())
-	require.NoError(t, b.LoginAccount(&requests.Login{KeyUID: acc.KeyUID, DEK: exported}))
+	require.NoError(t, b.LoginAccount(0, &requests.Login{KeyUID: acc.KeyUID, DEK: exported}))
 	require.NoError(t, b.Logout())
 }
 
@@ -716,4 +716,16 @@ func TestExportWaitsForPasswordChange(t *testing.T) {
 	require.NoError(t, <-changed)
 	require.ErrorIs(t, <-exported, ErrNotZeroOnboardedProfile)
 	requireStoredZeroOnboarded(t, b, keyUID, false)
+}
+
+// LoginState falls back to the copy taken at login when the accounts database can't be read.
+func TestZeroOnboardedSetPasswordRefreshesTheLoginStateAccount(t *testing.T) {
+	t.Parallel()
+	b, keyUID, _ := zeroOnboardedProfileLoggedInWithDEK(t)
+	require.True(t, b.loginState.view().Account.ZeroOnboarded)
+
+	require.NoError(t, b.SetZeroOnboardedProfilePassword(keyUID, zeroOnboardedNewPassword))
+
+	require.False(t, b.loginState.view().Account.ZeroOnboarded)
+	require.NoError(t, b.Logout())
 }

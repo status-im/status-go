@@ -211,6 +211,7 @@ func (b *StatusBackend) clearZeroOnboardedLocked(keyUID string) error {
 	// GetActiveAccount (Android resume) reads the session copy.
 	if b.account != nil && b.account.KeyUID == keyUID {
 		b.account.ZeroOnboarded = false
+		b.loginState.refreshAccount(b.account)
 	}
 	return nil
 }
