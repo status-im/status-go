@@ -1974,7 +1974,7 @@ func (m *Messenger) HandleThreadMetadata(ctx context.Context, state *ReceivedMes
 		}
 		// Messages from others may have arrived before the creator was known.
 		if creatorResolved && !state.CurrentMessageState.FromArchive {
-			if err := m.notifyThreadStartAfterCreation(state.Response, chat, metadata.ThreadId); err != nil {
+			if err := m.reconcileThreadStartNotification(state.Response, chat, metadata.ThreadId); err != nil {
 				return err
 			}
 		}
