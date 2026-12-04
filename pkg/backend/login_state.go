@@ -49,6 +49,9 @@ type loginStateTracker struct {
 	// No other login begins meanwhile: the orphan still opens and closes the backend's
 	// databases, node and profile secret.
 	orphanSeq uint64
+	// orphanNodeRan is set when the orphan's node was stopped on a failure path, which
+	// sends no node.stopped: its teardown sends it.
+	orphanNodeRan bool
 	// pairingSeq is the seq of the last login a local pairing receiver started.
 	pairingSeq uint64
 }
@@ -169,7 +172,24 @@ func (t *loginStateTracker) orphanEnded(seq uint64) {
 	defer t.mu.Unlock()
 	if t.orphanSeq == seq {
 		t.orphanSeq = 0
+		t.orphanNodeRan = false
 	}
+}
+
+// orphanNodeStopped records that the node of orphan seq ran and was stopped.
+func (t *loginStateTracker) orphanNodeStopped(seq uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.orphanSeq == seq {
+		t.orphanNodeRan = true
+	}
+}
+
+// orphanNodeWasStopped reports whether the node of orphan seq ran and was stopped.
+func (t *loginStateTracker) orphanNodeWasStopped(seq uint64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.orphanSeq == seq && t.orphanNodeRan
 }
 
 func (t *loginStateTracker) view() LoginState {
@@ -247,7 +267,7 @@ func (b *StatusBackend) endLoggedOutLogin(seq uint64, discard func(error) error)
 	if !b.loginState.orphaned(seq) {
 		return
 	}
-	nodeRan := false
+	nodeRan := b.loginState.orphanNodeWasStopped(seq)
 	defer func() {
 		b.loginState.orphanEnded(seq)
 		b.sendTeardownNodeStopped(nodeRan)
@@ -255,7 +275,9 @@ func (b *StatusBackend) endLoggedOutLogin(seq uint64, discard func(error) error)
 	b.logger.Warn("login ended after it was logged out, tearing down its session", zap.Uint64("seq", seq))
 	if discard != nil {
 		// Stopped here, so the discard sends no node.stopped while the gate is up.
-		nodeRan = b.stopLoggedOutNode()
+		if b.stopLoggedOutNode() {
+			nodeRan = true
+		}
 		_ = discard(ErrLoginCancelled)
 	}
 	if b.tearDownLoggedOutSession() {
@@ -275,6 +297,24 @@ func (b *StatusBackend) stopLoggedOutNode() bool {
 	return nodeRan
 }
 
+// stopFailedLoginNode stops the node of failed login seq. A login logged out while it
+// ran sends no node.stopped here: its teardown does, once the next login can begin.
+func (b *StatusBackend) stopFailedLoginNode(seq uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.loginState.orphaned(seq) {
+		_ = b.stopNode()
+		return
+	}
+	nodeRan, err := b.stopRunningNode()
+	if err != nil {
+		b.logger.Error("failed to stop a logged out login's node", zap.Error(err))
+	}
+	if nodeRan {
+		b.loginState.orphanNodeStopped(seq)
+	}
+}
+
 // sendTeardownNodeStopped sends the node.stopped of a teardown whose node ran, unless
 // pairing.
 func (b *StatusBackend) sendTeardownNodeStopped(nodeRan bool) {
@@ -292,7 +332,13 @@ func (b *StatusBackend) sessionAccount() *multiaccounts.Account {
 // LoginFailed sets login seq back to none and sends its node.login with err. A login
 // that already finished, or was logged out, sends nothing. It returns err.
 func (b *StatusBackend) LoginFailed(seq uint64, err error) error {
-	if b.loginFinished(seq, err, nil) {
+	return b.loginFailed(seq, err, nil)
+}
+
+// loginFailed is LoginFailed running discard, when set, in the teardown of a login
+// logged out while it ran.
+func (b *StatusBackend) loginFailed(seq uint64, err error, discard func(error) error) error {
+	if b.loginFinished(seq, err, discard) {
 		signal.SendLoggedIn(seq, nil, nil, nil, err)
 	}
 	return err

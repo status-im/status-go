@@ -477,3 +477,86 @@ func (s *LoginStateSuite) TestAnOrphanedZeroOnboardedCreationSendsNodeStoppedAft
 	s.Require().Equal([]bool{false}, recorder.seen(), "one node.stopped, sent after the gate cleared")
 	s.Require().False(s.backend.LoginState().EndingLoggedOut)
 }
+
+// A login logged out before its node started that fails once its node runs stops that
+// node in its teardown: node.stopped follows only once the gate cleared.
+func (s *LoginStateSuite) TestAnOrphanedLoginFailingAfterItsNodeStartedSendsNodeStoppedAfterTheGateClears() {
+	failure := errors.New("failed after the node started")
+	for _, tc := range []struct {
+		name string
+		// logOutAt is the database opening, once the login is accepted, the logout runs at:
+		// the last one before the node starts.
+		logOutAt int
+		prepare  func() func(seq uint64) error
+	}{
+		{name: "a login", logOutAt: 1, prepare: func() func(seq uint64) error {
+			acc, err := s.backend.multiaccountsDB.GetAccount(s.loggedOutProfile())
+			s.Require().NoError(err)
+			return func(seq uint64) error {
+				return s.backend.StartNodeWithAccount(seq, *acc, testPassword, nil, nil)
+			}
+		}},
+		{name: "a zero-onboarded creation", logOutAt: 3, prepare: func() func(seq uint64) error {
+			return func(seq uint64) error {
+				_, err := s.backend.CreateAccountAndLogin(seq, newCreateAccountRequest(s.T(), s.rootDir, true))
+				return err
+			}
+		}},
+	} {
+		s.Run(tc.name, func() {
+			s.SetupTest()
+			defer s.TearDownTest()
+			login := tc.prepare()
+			recorder := s.recordNodeStopped()
+			accepted, opens := false, 0
+			loggedOut := s.logOutAtDBsOpening(func() bool {
+				if !accepted {
+					return false
+				}
+				opens++
+				return opens == tc.logOutAt
+			}, true, recorder.arm)
+			nodeLoginFailHook = func() error { return failure }
+			defer func() { nodeLoginFailHook = nil }()
+
+			seq := s.acceptLogin()
+			accepted = true
+			s.Require().Error(login(seq))
+
+			s.Require().True(*loggedOut)
+			s.Require().False(s.backend.IsNodeRunning())
+			s.Require().Equal([]bool{false}, recorder.seen(), "one node.stopped, sent after the gate cleared")
+			s.Require().False(s.backend.LoginState().EndingLoggedOut)
+		})
+	}
+}
+
+// An orphaned login whose node.login fails while its node runs discards in its teardown,
+// after the node is stopped there: node.stopped follows only once the gate cleared.
+func (s *LoginStateSuite) TestAnOrphanedLoginFailingAtItsNodeLoginSendsNodeStoppedAfterTheGateClears() {
+	keyUID := s.createAccountAndLogin()
+	s.Require().NoError(s.backend.Logout())
+	s.Require().NoError(s.backend.LoginAccount(0, &requests.Login{KeyUID: keyUID, Password: testPassword}))
+	s.backend.loginState.mu.Lock()
+	s.backend.loginState.state = LoginStateInProgress
+	s.backend.loginState.seq++
+	seq := s.backend.loginState.seq
+	s.backend.loginState.mu.Unlock()
+	s.backend.loginState.logOut()
+	recorder := s.recordNodeStopped()
+	recorder.arm()
+
+	discards := 0
+	discard := func(cause error) error {
+		discards++
+		// Like the zero-onboarded discard.
+		_ = s.backend.StopNode()
+		return cause
+	}
+	s.Require().Error(s.backend.loggedIn(seq, "no-such-key-uid", nil, discard))
+
+	s.Require().Equal(1, discards)
+	s.Require().False(s.backend.IsNodeRunning())
+	s.Require().Equal([]bool{false}, recorder.seen(), "one node.stopped, sent after the gate cleared")
+	s.Require().False(s.backend.LoginState().EndingLoggedOut)
+}

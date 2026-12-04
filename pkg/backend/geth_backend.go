@@ -777,8 +777,7 @@ func (b *StatusBackend) StartNodeWithKey(acceptedSeq uint64, acc multiaccounts.A
 
 	err = b.startNodeWithAccount(acc, password, nodecfg, chatKey)
 	if err != nil {
-		// Stop node for clean up
-		_ = b.StopNode()
+		b.stopFailedLoginNode(seq)
 	}
 	// get logged in
 	if b.LocalPairingStateManager.IsPairing() {
@@ -846,8 +845,7 @@ func (b *StatusBackend) LoginAccount(acceptedSeq uint64, request *requests.Login
 	}
 	err = b.loginAccount(request)
 	if err != nil {
-		// Stop node for clean up
-		_ = b.StopNode()
+		b.stopFailedLoginNode(seq)
 		b.clearProfileSecretCache()
 	}
 	if b.LocalPairingStateManager.IsPairing() {
@@ -1210,8 +1208,7 @@ func (b *StatusBackend) startNodeWithAccountLogin(acceptedSeq uint64, acc multia
 		err = nodeLoginFailHook()
 	}
 	if err != nil {
-		// Stop node for clean up
-		_ = b.StopNode()
+		b.stopFailedLoginNode(seq)
 	}
 	// get logged in
 	if !b.LocalPairingStateManager.IsPairing() {
@@ -1235,10 +1232,13 @@ var nodeLoginFailHook func() error
 // failing is as in startNodeWithAccountLogin.
 func (b *StatusBackend) loggedIn(seq uint64, keyUID string, err error, failing func(error) error) error {
 	fail := func(err error) error {
-		if failing != nil {
+		// A login logged out while it ran fails in its teardown, which stops the node
+		// before failing runs, so no node.stopped is sent while the gate is up.
+		if failing != nil && !b.loginState.orphaned(seq) {
 			err = failing(err)
+			failing = nil
 		}
-		return b.LoginFailed(seq, err)
+		return b.loginFailed(seq, err, failing)
 	}
 	if err != nil {
 		return fail(err)
