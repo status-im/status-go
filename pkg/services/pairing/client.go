@@ -540,8 +540,12 @@ func StartUpReceivingClient(backend *backend.StatusBackend, cs string, conf *Rec
 	if err != nil {
 		return err
 	}
+	return c.receiveAll()
+}
 
-	err = c.getChallenge()
+// receiveAll triggers all `receive` calls in sequence to the SenderServer
+func (c *ReceiverClient) receiveAll() error {
+	err := c.getChallenge()
 	if err != nil {
 		return err
 	}

@@ -355,7 +355,7 @@ func (m *Messenger) HandleSyncRawMessages(rawMessages []*protobuf.RawMessage) er
 			if err != nil {
 				return err
 			}
-			err = m.persistence.SaveBackedUpMessages(messageBatch.Messages)
+			err = m.persistence.SaveMissingBackedUpMessages(messageBatch.Messages)
 			if err != nil {
 				return err
 			}

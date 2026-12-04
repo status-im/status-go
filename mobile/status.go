@@ -1789,6 +1789,60 @@ func inputConnectionStringForBootstrappingV2(requestJSON string) string {
 	return response.toJSON(statusBackend.Logout())
 }
 
+type inputConnectionStringForResyncingResponse struct {
+	InstallationID string                  `json:"installationId"`
+	KeyUID         string                  `json:"keyUID"`
+	Error          string                  `json:"error"`
+	ErrorCode      pairing.ResyncErrorCode `json:"errorCode"`
+}
+
+func (i *inputConnectionStringForResyncingResponse) toJSON(err error) string {
+	if err != nil {
+		i.Error = err.Error()
+	}
+	i.ErrorCode = pairing.ResyncErrorCodeFor(err)
+	j, _ := json.Marshal(i)
+	return string(j)
+}
+
+func InputConnectionStringForResyncing(requestJSON string) string {
+	return callWithResponse(inputConnectionStringForResyncing, requestJSON)
+}
+
+// inputConnectionStringForResyncing starts a pairing.ReceiverClient on a logged in device and receives the data of
+// another device of the same profile, read from that device's "bootstrapping another device" connection string.
+// Unlike bootstrapping, the received data is merged into the running profile and the device stays logged in.
+//
+// Example: a device restored from a recovery phrase (or already paired) syncing all data from another device
+func inputConnectionStringForResyncing(requestJSON string) string {
+	response := &inputConnectionStringForResyncingResponse{}
+
+	var request m_requests.InputConnectionStringForResyncing
+	err := json.Unmarshal([]byte(requestJSON), &request)
+	if err != nil {
+		return response.toJSON(err)
+	}
+	if err = request.Validate(); err != nil {
+		return response.toJSON(err)
+	}
+
+	params := &pairing.ConnectionParams{}
+	if err = params.FromString(request.ConnectionString); err != nil {
+		return response.toJSON(fmt.Errorf("could not parse connection string"))
+	}
+	response.InstallationID = params.InstallationID()
+	response.KeyUID = params.KeyUID()
+
+	err = statusBackend.LocalPairingStateManager.StartPairing(request.ConnectionString)
+	defer func() { statusBackend.LocalPairingStateManager.StopPairing(request.ConnectionString, err) }()
+	if err != nil {
+		return response.toJSON(err)
+	}
+
+	err = pairing.StartUpResyncingClient(statusBackend, request.ConnectionString)
+	return response.toJSON(err)
+}
+
 // Deprecated: Use InputConnectionStringForBootstrappingAnotherDeviceV2 instead.
 func InputConnectionStringForBootstrappingAnotherDevice(cs, configJSON string) string {
 	return callWithResponse(inputConnectionStringForBootstrappingAnotherDevice, cs, configJSON)

@@ -104,9 +104,15 @@ func NewAccountPayloadReceiver(e *PayloadEncryptor, p *AccountPayload, config *R
 
 	// The account arrives later, through a server serving after this call returned.
 	session := signal.CurrentSession()
+	// A logged in receiver doesn't store the received account, so it has no use for the sender's secrets.
+	keepSecrets := config == nil || config.LoggedInKeyUID == ""
 	return NewBasePayloadReceiver(e, NewPairingPayloadMarshaller(p, l), aps,
 		func() {
-			data := AccountData{Account: p.multiaccount, Password: p.password, ChatKey: p.chatKey}
+			data := AccountData{Account: p.multiaccount}
+			if keepSecrets {
+				data.Password = p.password
+				data.ChatKey = p.chatKey
+			}
 			session.SendLocalPairingEvent(Event{Type: EventReceivedAccount, Action: ActionPairingAccount, Data: data})
 		},
 	), nil
