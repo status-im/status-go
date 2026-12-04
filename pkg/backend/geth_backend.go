@@ -1159,7 +1159,7 @@ func (b *StatusBackend) GetEnsUsernames() ([]*ens.UsernameDetail, error) {
 func (b *StatusBackend) Login(keyUID, password string) error {
 	err := b.startNodeWithAccount(multiaccounts.Account{KeyUID: keyUID}, password, nil, nil)
 	if err == nil {
-		b.statusNode.StartTokenManager()
+		b.startTokenManager()
 	}
 	return err
 }
@@ -1387,7 +1387,7 @@ func (b *StatusBackend) restartNodeAfterReEncryption(acc *multiaccounts.Account,
 		b.logger.Error("failed to start node", zap.Error(err))
 		return
 	}
-	b.statusNode.StartTokenManager()
+	b.startTokenManager()
 }
 
 // reEncryptionCrashHook, when set (tests only), simulates a process crash at named boundaries of the migration/rekey flows.
