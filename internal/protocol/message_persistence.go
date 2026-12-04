@@ -1180,12 +1180,12 @@ func (db sqlitePersistence) SetThreadCreator(threadID, chatID, creatorID string)
 // from someone else in a thread started on ownID's message by someone else,
 // and records it so the parent author is notified only once per thread.
 // It returns the thread's stored parent message ID when claimed. Threads whose
-// creator is not known yet are skipped until the creation metadata arrives.
+// creator is unknown are skipped, since the parent author may have created them.
 func (db sqlitePersistence) ClaimThreadStartNotification(message *common.Message, ownID string) (string, bool, error) {
 	var parentMessageID string
 	err := db.db.QueryRow(`UPDATE threads SET parent_author_notified = TRUE
 		WHERE thread_id = ? AND chat_id = ? AND NOT parent_author_notified AND NOT deleted
-			AND NOT creator_pending AND creator_id != ?
+			AND NOT creator_pending AND creator_id NOT IN ('', ?)
 			AND EXISTS (
 				SELECT 1 FROM user_messages parent
 				WHERE parent.id = threads.parent_message_id AND parent.local_chat_id = threads.chat_id

@@ -3146,10 +3146,10 @@ func (r *ReceivedMessageState) updateExistingActivityCenterNotification(publicKe
 	}
 
 	notification.Message = message
-	// A thread start notification points to the thread's parent without the
-	// message replying to it, so keep that parent across edits.
-	keepThreadParent := responseTo == nil && message.ResponseTo == "" && message.GetThreadId() != "" &&
-		notification.Type == ActivityCenterNotificationTypeReply && notification.ReplyMessage != nil
+	// A thread start notification points to the thread's parent rather than to
+	// the message's reply target, so keep that parent across edits.
+	keepThreadParent := message.GetThreadId() != "" && notification.Type == ActivityCenterNotificationTypeReply &&
+		notification.ReplyMessage != nil && notification.ReplyMessage.ID != message.ResponseTo
 	if !keepThreadParent {
 		notification.ReplyMessage = responseTo
 	}
