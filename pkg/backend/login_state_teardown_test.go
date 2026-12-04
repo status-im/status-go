@@ -350,6 +350,7 @@ func (s *LoginStateSuite) TestAFailedLoggedOutLoginTeardownLeavesANodeForTheNext
 func (s *LoginStateSuite) TestStartingTheTokenManagerWithNoNodeDoesNothing() {
 	s.Require().NoError(s.backend.Logout())
 	s.backend.mu.Lock()
+	s.Require().NoError(s.backend.statusNode.StopMediaServer())
 	s.backend.setStatusNode(nil)
 	s.backend.mu.Unlock()
 	s.T().Cleanup(func() {
