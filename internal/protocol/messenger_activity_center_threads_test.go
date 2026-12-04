@@ -278,10 +278,13 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotifiesParentAutho
 		s.Require().NoError(err)
 		return rootID
 	}
-	sendInThreadMessage := func(rootID, text string) (*common.Message, *ActivityCenterNotification) {
+	sendInThreadMessage := func(rootID, text string, responseTo ...string) (*common.Message, *ActivityCenterNotification) {
 		message := buildTestMessage(*chat)
 		message.Text = text
 		message.ThreadId = &rootID
+		if len(responseTo) > 0 {
+			message.ResponseTo = responseTo[0]
+		}
 		_, err := sender.SendChatMessage(context.Background(), message)
 		s.Require().NoError(err)
 		received, err := WaitOnMessengerResponse(receiver, func(r *MessengerResponse) bool {
@@ -328,30 +331,52 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotifiesParentAutho
 		s.Require().Nil(sendInThread(rootID, "Second message"))
 	})
 
-	s.Run("editing the first message keeps the parent", func() {
-		rootID := sendRoot("Hiring")
-		_, err := sender.CreateThread(chat.ID, rootID)
-		s.Require().NoError(err)
-		message, first := sendInThreadMessage(rootID, "Original text")
-		s.Require().NotNil(first)
-		_, err = sender.EditMessage(context.Background(), &requests.EditMessage{ID: types.FromHex(message.ID), Text: "Edited text"})
-		s.Require().NoError(err)
-		_, err = WaitOnMessengerResponse(receiver, func(r *MessengerResponse) bool {
-			for _, n := range r.ActivityCenterNotifications() {
-				if n.Message != nil && n.Message.ID == message.ID && n.Message.Text == "Edited text" {
-					return true
-				}
+	// The edit's reply target must not replace the thread's parent, also when
+	// the first message quotes someone else's message.
+	for _, quote := range []bool{false, true} {
+		s.Run(fmt.Sprintf("editing the first message keeps the parent (quote=%t)", quote), func() {
+			var responseTo string
+			if quote {
+				quoted := buildTestMessage(*chat)
+				quoted.Text = "Quoted message"
+				response, err := sender.SendChatMessage(context.Background(), quoted)
+				s.Require().NoError(err)
+				responseTo = response.Messages()[0].ID
+				_, err = WaitOnMessengerResponse(receiver, func(r *MessengerResponse) bool {
+					for _, m := range r.Messages() {
+						if m.ID == responseTo {
+							return true
+						}
+					}
+					return false
+				}, "quoted message not received")
+				s.Require().NoError(err)
 			}
-			return false
-		}, "edited notification not received")
-		s.Require().NoError(err)
-		stored, err := receiver.persistence.GetActivityCenterNotificationByID(types.FromHex(message.ID))
-		s.Require().NoError(err)
-		s.Require().NotNil(stored)
-		s.Require().Equal("Edited text", stored.Message.Text)
-		s.Require().NotNil(stored.ReplyMessage)
-		s.Require().Equal(rootID, stored.ReplyMessage.ID)
-	})
+			rootID := sendRoot("Hiring")
+			_, err := sender.CreateThread(chat.ID, rootID)
+			s.Require().NoError(err)
+			message, first := sendInThreadMessage(rootID, "Original text", responseTo)
+			s.Require().NotNil(first)
+			s.Require().Equal(rootID, first.ReplyMessage.ID)
+			_, err = sender.EditMessage(context.Background(), &requests.EditMessage{ID: types.FromHex(message.ID), Text: "Edited text"})
+			s.Require().NoError(err)
+			_, err = WaitOnMessengerResponse(receiver, func(r *MessengerResponse) bool {
+				for _, n := range r.ActivityCenterNotifications() {
+					if n.Message != nil && n.Message.ID == message.ID && n.Message.Text == "Edited text" {
+						return true
+					}
+				}
+				return false
+			}, "edited notification not received")
+			s.Require().NoError(err)
+			stored, err := receiver.persistence.GetActivityCenterNotificationByID(types.FromHex(message.ID))
+			s.Require().NoError(err)
+			s.Require().NotNil(stored)
+			s.Require().Equal("Edited text", stored.Message.Text)
+			s.Require().NotNil(stored.ReplyMessage)
+			s.Require().Equal(rootID, stored.ReplyMessage.ID)
+		})
+	}
 
 	s.Run("threads disabled", func() {
 		// The thread is known locally, as after restoring a backup.
@@ -419,6 +444,7 @@ func TestClaimThreadStartNotification(t *testing.T) {
 	later, earlier := message("later", "other", 3), message("earlier", "other", 2)
 	require.NoError(t, p.SaveMessages([]*common.Message{message(threadID, "me", 1), message("own", "me", 1), later, earlier}))
 	require.NoError(t, p.UpsertThread(threadID, testPK, threadID, "Thread"))
+	require.NoError(t, p.SetThreadCreator(threadID, testPK, "other"))
 
 	_, claimed, err := p.ClaimThreadStartNotification(later, "me")
 	require.NoError(t, err)
@@ -469,6 +495,11 @@ func TestClaimThreadStartNotification(t *testing.T) {
 	restored := message("in-restored", "other", 6)
 	restored.ThreadId = &restoredThreadID
 	require.NoError(t, p.SaveMessages([]*common.Message{restored}))
+	// A restored thread without a known creator may have been created by the user.
+	_, claimed, err = p.ClaimThreadStartNotification(restored, "me")
+	require.NoError(t, err)
+	require.False(t, claimed, "the creator was never recorded")
+	require.NoError(t, p.SetThreadCreator(restoredThreadID, testPK, "other"))
 	parentMessageID, claimed, err = p.ClaimThreadStartNotification(restored, "me")
 	require.NoError(t, err)
 	require.True(t, claimed)
