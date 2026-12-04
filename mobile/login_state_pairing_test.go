@@ -102,3 +102,69 @@ func TestAFailedReceiveLogsOutOnlyTheLoginItStarted(t *testing.T) {
 		}
 	}
 }
+
+// receiverPairingEntryPoints start a local pairing receive, each with a request that
+// would otherwise get as far as a pairing attempt.
+func receiverPairingEntryPoints(t *testing.T) map[string]func() string {
+	const cs = "cs3:kDDauj5:Q4:uqnnMwVUfJc2Fkcaojet8F1ufKC3hZdGEt47joyBx9yd:BbnZ7Gc66t54a9kEFCf7FW8SGQuYypwHVeNkRYeNoqV6:XxovYsfDefUHFJy8U98wtV:3BM1jGMPFuHMhJqEB"
+	receiverConfig := map[string]interface{}{
+		"createAccount": map[string]interface{}{
+			"rootDataDir":        t.TempDir(),
+			"password":           "0xpassword",
+			"customizationColor": "#ffffff",
+			"displayName":        "receiver",
+			"kdfIterations":      1,
+		},
+	}
+	clientConfig, err := json.Marshal(map[string]interface{}{"receiverConfig": receiverConfig, "clientConfig": map[string]interface{}{}})
+	require.NoError(t, err)
+	serverConfig, err := json.Marshal(map[string]interface{}{"receiverConfig": receiverConfig})
+	require.NoError(t, err)
+	v2Request, err := json.Marshal(map[string]interface{}{
+		"connectionString":     cs,
+		"receiverClientConfig": map[string]interface{}{"receiverConfig": receiverConfig, "clientConfig": map[string]interface{}{}},
+	})
+	require.NoError(t, err)
+
+	return map[string]func() string{
+		"InputConnectionStringForBootstrapping": func() string {
+			return inputConnectionStringForBootstrapping(cs, string(clientConfig))
+		},
+		"InputConnectionStringForBootstrappingV2": func() string {
+			return inputConnectionStringForBootstrappingV2(string(v2Request))
+		},
+		"GetConnectionStringForBeingBootstrapped": func() string {
+			return getConnectionStringForBeingBootstrapped(string(serverConfig))
+		},
+	}
+}
+
+func TestAReceiverPairingIsRefusedWhileALoginRunsOrALoggedOutLoginTearsDown(t *testing.T) {
+	for name, receive := range receiverPairingEntryPoints(t) {
+		t.Run(name, func(t *testing.T) {
+			lt := newLoginTest(t)
+			statusBackend.UpdateRootDataDir(t.TempDir())
+			require.NoError(t, statusBackend.OpenAccounts())
+			requireAccepted(t, loginEntryPoints()["LoginAccount"](t), 1)
+
+			var refused APIResponse
+			require.NoError(t, json.Unmarshal([]byte(receive()), &refused))
+			require.Equal(t, backend.ErrLoginInProgress.Error(), refused.Error, "refused while a login is in progress")
+
+			var loggedOut LogoutResponse
+			require.NoError(t, json.Unmarshal([]byte(logout()), &loggedOut))
+			require.Empty(t, loggedOut.Error)
+			require.JSONEq(t, `{"state":"none","seq":1,"endingLoggedOut":true}`, getLoginState())
+
+			refused.Error = ""
+			require.NoError(t, json.Unmarshal([]byte(receive()), &refused))
+			require.Equal(t, backend.ErrLoginInProgress.Error(), refused.Error, "refused while a logged out login tears down")
+			require.False(t, statusBackend.LocalPairingStateManager.IsPairing())
+			accounts, err := statusBackend.GetMultiaccountDB().GetAccounts()
+			require.NoError(t, err)
+			require.Empty(t, accounts, "the refused receive saves no account")
+
+			require.ErrorIs(t, lt.pendingLogins[0](), backend.ErrLoginCancelled)
+		})
+	}
+}

@@ -265,6 +265,12 @@ func (t *loginStateTracker) view() LoginState {
 	return state
 }
 
+func (t *loginStateTracker) refusesPairingReceive() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.orphanSeq != 0 || t.state == LoginStateInProgress
+}
+
 // AcceptLoginRequest marks a login in progress with the next seq and returns it. Login
 // API entry points call it before the login runs asynchronously. It rejects the request,
 // changing nothing, while a login is in progress or a session is logged in.
@@ -422,6 +428,16 @@ func (b *StatusBackend) LoginState() LoginState {
 	}
 	state.Account = acc
 	return state
+}
+
+// CheckPairingReceive returns ErrLoginInProgress while a login is in progress or a
+// logged out login still tears down: a pairing receiver opens databases and applies
+// sync data to the active account, which would be the other login's.
+func (b *StatusBackend) CheckPairingReceive() error {
+	if b.loginState.refusesPairingReceive() {
+		return ErrLoginInProgress
+	}
+	return nil
 }
 
 // EndPairingLogin logs out the login a local pairing receiver started after seqBefore,
