@@ -3146,7 +3146,13 @@ func (r *ReceivedMessageState) updateExistingActivityCenterNotification(publicKe
 	}
 
 	notification.Message = message
-	notification.ReplyMessage = responseTo
+	// A thread start notification points to the thread's parent without the
+	// message replying to it, so keep that parent across edits.
+	keepThreadParent := responseTo == nil && message.ResponseTo == "" && message.GetThreadId() != "" &&
+		notification.Type == ActivityCenterNotificationTypeReply && notification.ReplyMessage != nil
+	if !keepThreadParent {
+		notification.ReplyMessage = responseTo
+	}
 	notification.UpdatedAt = m.GetCurrentTimeInMillis()
 
 	err = m.addActivityCenterNotification(r.Response, notification, nil)
@@ -3195,7 +3201,7 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 	isNotification, notificationType := showMentionOrReplyActivityCenterNotification(publicKey, message, chat, responseTo)
 	ownID := ""
 	mayStartThreadOnOwnMessage := false
-	if message.GetThreadId() != "" && chatShowsMentionAndReplyActivityCenterNotifications(chat) {
+	if m.featureFlags.Threads && message.GetThreadId() != "" && chatShowsMentionAndReplyActivityCenterNotifications(chat) {
 		ownID = crypto.PubkeyToHex(&publicKey)
 		mayStartThreadOnOwnMessage = message.From != ownID
 	}
@@ -3214,12 +3220,12 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 	if mayStartThreadOnOwnMessage {
 		// Someone else starting a thread on the user's message notifies them
 		// once, unless that first message already mentions or replies to them.
-		claimed, err := m.persistence.ClaimThreadStartNotification(message, ownID)
+		parentMessageID, claimed, err := m.persistence.ClaimThreadStartNotification(message, ownID)
 		if err != nil {
 			return err
 		}
 		if claimed && !isNotification {
-			parent, err := m.persistence.MessageByID(message.GetThreadId())
+			parent, err := m.persistence.MessageByID(parentMessageID)
 			if err != nil {
 				return err
 			}
