@@ -1230,16 +1230,27 @@ func (api *PublicAPI) Peers() messagingtypes.PeerStats {
 }
 
 // GetTrafficReport tells what Waku moved over libp2p, by protocol and by peer.
+// It is empty while the messaging layer is re-initialized or after a failed init.
 func (api *PublicAPI) GetTrafficReport() messagingtypes.TrafficReport {
-	return api.service.currentMessaging().TrafficReport()
+	messaging := api.service.currentMessaging()
+	if messaging == nil {
+		return messagingtypes.TrafficReport{}
+	}
+	return messaging.TrafficReport()
 }
 
 func (api *PublicAPI) ResetTrafficStats() {
-	api.service.currentMessaging().ResetTrafficStats()
+	if messaging := api.service.currentMessaging(); messaging != nil {
+		messaging.ResetTrafficStats()
+	}
 }
 
 func (api *PublicAPI) PeerID() string {
-	return api.service.currentMessaging().PeerID().String()
+	messaging := api.service.currentMessaging()
+	if messaging == nil {
+		return ""
+	}
+	return messaging.PeerID().String()
 }
 
 func (api *PublicAPI) ChangeIdentityImageShowTo(showTo settings.ProfilePicturesShowToType) error {

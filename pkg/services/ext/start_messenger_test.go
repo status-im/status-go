@@ -236,3 +236,12 @@ func (s *StartMessengerSuite) TestMessagingIsReadSafelyWhileStopping() {
 	wg.Wait()
 	s.Require().Nil(s.svc.currentMessaging())
 }
+
+func (s *StartMessengerSuite) TestTheMessagingReadsWithoutAMessagingLayerDoNotPanic() {
+	api := NewPublicAPI(s.svc)
+
+	s.Require().NotPanics(func() { s.Require().Empty(s.svc.Metrics()) })
+	s.Require().NotPanics(func() { s.Require().Equal(messagingtypes.TrafficReport{}, api.GetTrafficReport()) })
+	s.Require().NotPanics(api.ResetTrafficStats)
+	s.Require().NotPanics(func() { s.Require().Empty(api.PeerID()) })
+}

@@ -264,7 +264,8 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 }
 
 // newMessenger builds the messenger on the messaging layer and initializes its
-// installations. A failure shuts down what it built.
+// installations. On a failure the messenger never started, so there is nothing of it to
+// shut down: the caller stops the messaging layer.
 func (s *Service) newMessenger(params InitProtocolParams, messagingAPI *messaging.API, envelopeEventsConfig *messagingtypes.EnvelopeEventsConfig, tracer trace.Tracer) (*protocol.Messenger, error) {
 	ensVerifier := ens.New(
 		s.logger,
@@ -297,9 +298,6 @@ func (s *Service) newMessenger(params InitProtocolParams, messagingAPI *messagin
 	// impact login times for mobile users. For example, we avoid calling
 	// messenger.InitFilters here.
 	if err := messenger.InitInstallations(); err != nil {
-		if shutdownErr := messenger.Shutdown(); shutdownErr != nil {
-			s.logger.Warn("failed to shut down the messenger of a failed init", zap.Error(shutdownErr))
-		}
 		return nil, err
 	}
 	return messenger, nil
@@ -542,7 +540,11 @@ func (s *Service) Messenger() *protocol.Messenger {
 }
 
 func (s *Service) Metrics() string {
-	return s.currentMessaging().Metrics()
+	messaging := s.currentMessaging()
+	if messaging == nil {
+		return ""
+	}
+	return messaging.Metrics()
 }
 
 func tokenURIToCommunityID(tokenURI string) string {
