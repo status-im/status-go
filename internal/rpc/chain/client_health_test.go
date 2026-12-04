@@ -67,7 +67,7 @@ func (s *ClientWithFallbackSuite) TestSingleClientSuccess() {
 	block := &sdkethclient.BlockWithTxHashes{}
 
 	// GIVEN
-	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(block, nil).Times(1)
+	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(block, nil).Times(1)
 
 	// WHEN
 	result, err := s.client.EthGetBlockByHashWithTxHashes(ctx, hash)
@@ -88,7 +88,7 @@ func (s *ClientWithFallbackSuite) TestSingleClientConnectionError() {
 	hash := common.HexToHash("0x1234")
 
 	// GIVEN
-	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("connection error")).Times(1)
+	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("connection error")).Times(1)
 
 	// WHEN
 	_, err := s.client.EthGetBlockByHashWithTxHashes(ctx, hash)
@@ -109,7 +109,7 @@ func (s *ClientWithFallbackSuite) TestRPSLimitErrorDoesNotMarkChainDown() {
 	hash := common.HexToHash("0x1234")
 
 	// WHEN
-	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, rpclimiter.ErrRequestsOverLimit).Times(1)
+	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, rpclimiter.ErrRequestsOverLimit).Times(1)
 
 	_, err := s.client.EthGetBlockByHashWithTxHashes(ctx, hash)
 	require.Error(s.T(), err)
@@ -152,7 +152,7 @@ func (s *ClientWithFallbackSuite) TestVMErrorDoesNotMarkChainDown() {
 	vmError := vm.ErrOutOfGas
 
 	// GIVEN
-	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, vmError).Times(1)
+	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, vmError).Times(1)
 
 	// WHEN
 	_, err := s.client.EthGetBlockByHashWithTxHashes(ctx, hash)
@@ -188,9 +188,9 @@ func (s *ClientWithFallbackSuite) TestAllClientsDifferentErrors() {
 	hash := common.HexToHash("0x1234")
 
 	// GIVEN
-	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("no such host")).Times(1)
-	s.mockEthClients[1].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, rpclimiter.ErrRequestsOverLimit).Times(1)
-	s.mockEthClients[2].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, vm.ErrOutOfGas).Times(1)
+	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("no such host")).Times(1)
+	s.mockEthClients[1].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, rpclimiter.ErrRequestsOverLimit).Times(1)
+	s.mockEthClients[2].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, vm.ErrOutOfGas).Times(1)
 
 	// WHEN
 	_, err := s.client.EthGetBlockByHashWithTxHashes(ctx, hash)
@@ -214,9 +214,9 @@ func (s *ClientWithFallbackSuite) TestAllClientsNetworkErrors() {
 	hash := common.HexToHash("0x1234")
 
 	// GIVEN
-	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("no such host")).Times(1)
-	s.mockEthClients[1].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("no such host")).Times(1)
-	s.mockEthClients[2].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("no such host")).Times(1)
+	s.mockEthClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("no such host")).Times(1)
+	s.mockEthClients[1].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("no such host")).Times(1)
+	s.mockEthClients[2].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("no such host")).Times(1)
 
 	// WHEN
 	_, err := s.client.EthGetBlockByHashWithTxHashes(ctx, hash)
