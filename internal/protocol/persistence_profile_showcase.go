@@ -79,11 +79,6 @@ WHERE
 
 // Queries for the profile showcase preferences
 
-func (db sqlitePersistence) saveProfileShowcasePreferencesClock(tx *sql.Tx, clock uint64) error {
-	_, err := tx.Exec(upsertProfileShowcasePreferencesQuery, clock, clock)
-	return err
-}
-
 func (db sqlitePersistence) getProfileShowcasePreferencesClock(tx *sql.Tx) (uint64, error) {
 	var clock uint64
 	err := tx.QueryRow(selectProfileShowcasePreferencesQuery).Scan(&clock)
@@ -671,18 +666,32 @@ func (db sqlitePersistence) clearProfileShowcaseSocialLinksContact(tx *sql.Tx, c
 
 // public functions
 func (db sqlitePersistence) SaveProfileShowcasePreferences(preferences *identity.ProfileShowcasePreferences) error {
-	tx, err := db.db.BeginTx(context.Background(), &sql.TxOptions{})
+	return db.saveProfileShowcasePreferences(preferences, false)
+}
+
+var errStaleProfileShowcasePreferences = errors.New("stale profile showcase preferences")
+
+func (db sqlitePersistence) saveProfileShowcasePreferences(preferences *identity.ProfileShowcasePreferences, onlyNewer bool) error {
+	tx, err := db.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err == nil {
-			err = tx.Commit()
-			return
+	defer func() { _ = tx.Rollback() }()
+
+	// Claim the incoming clock before replacing any preference rows.
+	result, err := tx.Exec(upsertProfileShowcasePreferencesQuery, preferences.Clock, preferences.Clock)
+	if err != nil {
+		return err
+	}
+	if onlyNewer {
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return err
 		}
-		// don't shadow original error
-		_ = tx.Rollback()
-	}()
+		if updated == 0 {
+			return errStaleProfileShowcasePreferences
+		}
+	}
 
 	err = db.clearProfileShowcaseCommunityPreferences(tx)
 	if err != nil {
@@ -756,12 +765,7 @@ func (db sqlitePersistence) SaveProfileShowcasePreferences(preferences *identity
 		}
 	}
 
-	err = db.saveProfileShowcasePreferencesClock(tx, preferences.Clock)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return tx.Commit()
 }
 
 func (db sqlitePersistence) SaveProfileShowcaseAccountPreference(account *identity.ProfileShowcaseAccountPreference) error {

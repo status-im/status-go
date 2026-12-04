@@ -61,6 +61,55 @@ func TestBackedUpMessagesPreserveThreadID(t *testing.T) {
 	require.Equal(t, "thread", reply.GetThreadId())
 }
 
+func TestSaveMissingBackedUpMessagesPreservesExistingMessages(t *testing.T) {
+	db, err := openTestDB()
+	require.NoError(t, err)
+	defer db.Close()
+	p := newSQLitePersistence(db)
+
+	chat := CreatePublicChat(testPublicChatID, &testTimeSource{})
+	require.NoError(t, p.ClearHistory(chat, 2))
+	require.NoError(t, insertMinimalDeletedMessage(p, "existing"))
+
+	backupMessage := func(id string, clock uint64) *protobuf.BackedUpMessage {
+		return &protobuf.BackedUpMessage{
+			Id: id, ChatId: testPublicChatID, Text: "backed-up-text", Clock: clock, Timestamp: clock,
+			ContentType: int64(protobuf.ChatMessage_TEXT_PLAIN), MessageType: protobuf.MessageType_COMMUNITY_CHAT,
+			PinnedBy:       "sender",
+			EmojiReactions: []*protobuf.BackedUpEmojiReaction{{Clock: clock, From: "sender", Emoji: "👍"}},
+		}
+	}
+	batch := []*protobuf.BackedUpMessage{
+		backupMessage("cleared", 1),
+		backupMessage("at-cutoff", 2),
+		backupMessage("existing", 3),
+		backupMessage("missing", 4),
+	}
+	require.NoError(t, p.SaveMissingBackedUpMessages(batch))
+	require.NoError(t, p.SaveMissingBackedUpMessages(batch))
+
+	restored, err := p.MessagesExist([]string{"cleared", "at-cutoff"})
+	require.NoError(t, err)
+	require.False(t, restored["cleared"])
+	require.False(t, restored["at-cutoff"])
+	for _, table := range []string{"pin_messages", "emoji_reactions"} {
+		var count int
+		require.NoError(t, db.QueryRow("SELECT count(*) FROM "+table+" WHERE message_id <> 'missing'").Scan(&count))
+		require.Zero(t, count)
+		require.NoError(t, db.QueryRow("SELECT count(*) FROM "+table+" WHERE message_id = 'missing'").Scan(&count))
+		require.Equal(t, 1, count)
+	}
+
+	existing, err := p.MessageByID("existing")
+	require.NoError(t, err)
+	require.Equal(t, "some-text", existing.Text, "Expected the local copy to be kept because it already existed")
+	require.True(t, existing.Deleted, "Expected the local state of an existing message not to be reset by the backup")
+
+	missing, err := p.MessageByID("missing")
+	require.NoError(t, err)
+	require.Equal(t, "backed-up-text", missing.Text)
+}
+
 func TestBackedUpMessagesRestoreTextDerivedFields(t *testing.T) {
 	db, err := openTestDB()
 	require.NoError(t, err)

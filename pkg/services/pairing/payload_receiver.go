@@ -104,9 +104,15 @@ func NewAccountPayloadReceiver(e *PayloadEncryptor, p *AccountPayload, config *R
 
 	// The account arrives later, through a server serving after this call returned.
 	session := signal.CurrentSession()
+	// A logged in receiver doesn't store the received account, so it has no use for the sender's secrets.
+	keepSecrets := config == nil || config.LoggedInKeyUID == ""
 	return NewBasePayloadReceiver(e, NewPairingPayloadMarshaller(p, l), aps,
 		func() {
-			data := AccountData{Account: p.multiaccount, Password: p.password, ChatKey: p.chatKey}
+			data := AccountData{Account: p.multiaccount}
+			if keepSecrets {
+				data.Password = p.password
+				data.ChatKey = p.chatKey
+			}
 			session.SendLocalPairingEvent(Event{Type: EventReceivedAccount, Action: ActionPairingAccount, Data: data})
 		},
 	), nil
@@ -314,6 +320,7 @@ type RawMessageStorer struct {
 	accountPayload        *AccountPayload
 	createAccount         *requests.CreateAccount
 	deviceType            string
+	resync                bool
 }
 
 func NewRawMessageStorer(backend *backend.StatusBackend, payload *RawMessagesPayload, accountPayload *AccountPayload, config *ReceiverConfig) *RawMessageStorer {
@@ -323,6 +330,7 @@ func NewRawMessageStorer(backend *backend.StatusBackend, payload *RawMessagesPay
 		accountPayload:        accountPayload,
 		deviceType:            config.DeviceType,
 		createAccount:         config.CreateAccount,
+		resync:                config.resync,
 	}
 }
 
@@ -330,7 +338,7 @@ func (r *RawMessageStorer) Store() error {
 	if r.accountPayload == nil || r.accountPayload.multiaccount == nil {
 		return fmt.Errorf("no known multiaccount when storing raw messages")
 	}
-	return r.syncRawMessageHandler.HandleRawMessage(r.accountPayload, r.createAccount, r.deviceType, r.payload)
+	return r.syncRawMessageHandler.HandleRawMessage(r.accountPayload, r.createAccount, r.deviceType, r.payload, r.resync)
 }
 
 /*

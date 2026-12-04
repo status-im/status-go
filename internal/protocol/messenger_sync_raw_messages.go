@@ -16,6 +16,15 @@ import (
 type RawMessageHandler func(ctx context.Context, rawMessage common.RawMessage) (common.RawMessage, error)
 
 func (m *Messenger) HandleSyncRawMessages(rawMessages []*protobuf.RawMessage) error {
+	return m.handleSyncRawMessages(rawMessages, true)
+}
+
+// HandleResyncRawMessages merges data into an existing profile without importing keys.
+func (m *Messenger) HandleResyncRawMessages(rawMessages []*protobuf.RawMessage) error {
+	return m.handleSyncRawMessages(rawMessages, false)
+}
+
+func (m *Messenger) handleSyncRawMessages(rawMessages []*protobuf.RawMessage, initialTransfer bool) error {
 	ctx, span := m.tracer.Start(context.Background(), "Messenger.HandleSyncRawMessages")
 	defer span.End()
 
@@ -231,7 +240,7 @@ func (m *Messenger) HandleSyncRawMessages(rawMessages []*protobuf.RawMessage) er
 			if err != nil {
 				return err
 			}
-			err = m.handleSyncKeypairInternal(state, &message, true)
+			err = m.handleSyncKeypairInternal(state, &message, initialTransfer)
 			if err != nil {
 				m.logger.Error("failed to HandleSyncKeypair when HandleSyncRawMessages", zap.Error(err))
 				continue
@@ -355,7 +364,7 @@ func (m *Messenger) HandleSyncRawMessages(rawMessages []*protobuf.RawMessage) er
 			if err != nil {
 				return err
 			}
-			err = m.persistence.SaveBackedUpMessages(messageBatch.Messages)
+			err = m.persistence.SaveMissingBackedUpMessages(messageBatch.Messages)
 			if err != nil {
 				return err
 			}
