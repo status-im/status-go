@@ -1179,8 +1179,10 @@ func (db sqlitePersistence) SetThreadCreator(threadID, chatID, creatorID string)
 // ClaimThreadStartNotification reports whether message is the earliest message
 // from someone else in a thread started on ownID's message by someone else,
 // and records it so the parent author is notified only once per thread.
-func (db sqlitePersistence) ClaimThreadStartNotification(message *common.Message, ownID string) (bool, error) {
-	result, err := db.db.Exec(`UPDATE threads SET parent_author_notified = TRUE
+// It returns the thread's stored parent message ID when claimed.
+func (db sqlitePersistence) ClaimThreadStartNotification(message *common.Message, ownID string) (string, bool, error) {
+	var parentMessageID string
+	err := db.db.QueryRow(`UPDATE threads SET parent_author_notified = TRUE
 		WHERE thread_id = ? AND chat_id = ? AND NOT parent_author_notified AND NOT deleted
 			AND creator_id != ?
 			AND EXISTS (
@@ -1190,16 +1192,16 @@ func (db sqlitePersistence) ClaimThreadStartNotification(message *common.Message
 			AND NOT EXISTS (
 				SELECT 1 FROM user_messages earlier
 				WHERE earlier.thread_id = threads.thread_id AND earlier.local_chat_id = threads.chat_id
-					AND earlier.source != ? AND earlier.id != ? AND earlier.clock_value < ?)`,
-		message.GetThreadId(), message.LocalChatID, ownID, ownID, ownID, message.ID, message.Clock)
-	if err != nil {
-		return false, err
+					AND earlier.source != ? AND earlier.id != ? AND earlier.clock_value < ?)
+		RETURNING parent_message_id`,
+		message.GetThreadId(), message.LocalChatID, ownID, ownID, ownID, message.ID, message.Clock).Scan(&parentMessageID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
 	}
-	affected, err := result.RowsAffected()
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return affected > 0, nil
+	return parentMessageID, true, nil
 }
 
 func (db sqlitePersistence) UpdateThreadMetadata(chatID, threadID, name string, clock uint64) (bool, error) {
