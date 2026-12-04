@@ -433,6 +433,11 @@ func (b *StatusBackend) LoginState() LoginState {
 // CheckPairingReceive returns ErrLoginInProgress while a login is in progress or a
 // logged out login still tears down: a pairing receiver opens databases and applies
 // sync data to the active account, which would be the other login's.
+//
+// It checks at the receive's start only: the receiver's own login begins after the
+// transfer, so a login accepted meanwhile is joined by it, not refused. A receive while
+// logged in takes over the session, and its failure cleanup stops that session's node,
+// as on develop.
 func (b *StatusBackend) CheckPairingReceive() error {
 	if b.loginState.refusesPairingReceive() {
 		return ErrLoginInProgress
