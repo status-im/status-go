@@ -2731,6 +2731,31 @@ func (db sqlitePersistence) SaveBackedUpMessages(messages []*protobuf.BackedUpMe
 	return nil
 }
 
+// SaveMissingBackedUpMessages saves only the backed up messages this device doesn't have yet, so the local copies
+// (and their local state like edits, deletions, pins and reactions) of messages that already exist are preserved.
+func (db sqlitePersistence) SaveMissingBackedUpMessages(messages []*protobuf.BackedUpMessage) error {
+	if len(messages) == 0 {
+		return nil
+	}
+
+	ids := make([]string, 0, len(messages))
+	for _, msg := range messages {
+		ids = append(ids, msg.GetId())
+	}
+	existing, err := db.MessagesExist(ids)
+	if err != nil {
+		return err
+	}
+
+	missing := make([]*protobuf.BackedUpMessage, 0, len(messages))
+	for _, msg := range messages {
+		if !existing[msg.GetId()] {
+			missing = append(missing, msg)
+		}
+	}
+	return db.SaveBackedUpMessages(missing)
+}
+
 // saveBackedUpEmojiReactions persists emoji reactions found on backed up messages.
 // Only non-retracted reactions are included in backups, so we store them directly.
 func (db sqlitePersistence) saveBackedUpEmojiReactions(messages []*protobuf.BackedUpMessage) error {

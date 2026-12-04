@@ -61,6 +61,29 @@ func TestBackedUpMessagesPreserveThreadID(t *testing.T) {
 	require.Equal(t, "thread", reply.GetThreadId())
 }
 
+func TestSaveMissingBackedUpMessagesPreservesExistingMessages(t *testing.T) {
+	db, err := openTestDB()
+	require.NoError(t, err)
+	defer db.Close()
+	p := newSQLitePersistence(db)
+
+	require.NoError(t, insertMinimalDeletedMessage(p, "existing"))
+
+	require.NoError(t, p.SaveMissingBackedUpMessages([]*protobuf.BackedUpMessage{
+		{Id: "existing", ChatId: testPublicChatID, Text: "backed-up-text", ContentType: int64(protobuf.ChatMessage_TEXT_PLAIN), MessageType: protobuf.MessageType_COMMUNITY_CHAT, Clock: 1, Timestamp: 1},
+		{Id: "missing", ChatId: testPublicChatID, Text: "backed-up-text", ContentType: int64(protobuf.ChatMessage_TEXT_PLAIN), MessageType: protobuf.MessageType_COMMUNITY_CHAT, Clock: 2, Timestamp: 2},
+	}))
+
+	existing, err := p.MessageByID("existing")
+	require.NoError(t, err)
+	require.Equal(t, "some-text", existing.Text, "Expected the local copy to be kept because it already existed")
+	require.True(t, existing.Deleted, "Expected the local state of an existing message not to be reset by the backup")
+
+	missing, err := p.MessageByID("missing")
+	require.NoError(t, err)
+	require.Equal(t, "backed-up-text", missing.Text)
+}
+
 func TestBackedUpMessagesRestoreTextDerivedFields(t *testing.T) {
 	db, err := openTestDB()
 	require.NoError(t, err)
