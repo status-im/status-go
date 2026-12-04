@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/golang/protobuf/proto"
 	"github.com/stretchr/testify/suite"
 
 	accsmanagementtypes "github.com/status-im/status-go/internal/accounts-management/types"
@@ -149,6 +150,37 @@ func (s *MessengerSyncKeypairsAutoApplySuite) TestUnknownKeypairAdoptsWireStateW
 
 	dbKp := s.dbKeypair(kp.KeyUID)
 	s.Require().Equal(accsmanagementtypes.ColdWalletTypeStatusKeycard, dbKp.ColdWallet)
+}
+
+func (s *MessengerSyncKeypairsAutoApplySuite) TestResyncPreservesLocalKeypairOperabilityAndMigrationPreference() {
+	s.setAutoApply(false)
+	local := s.saveProfileKeypair(accsmanagementtypes.ColdWalletTypeNone)
+	imported, _, _, err := accounts.GetSeedImportedKeypair1ForTest()
+	s.Require().NoError(err)
+	for _, account := range imported.Accounts {
+		account.Operable = accsmanagementtypes.AccountFullyOperable
+	}
+
+	var rawMessages []*protobuf.RawMessage
+	for _, message := range []*protobuf.SyncKeypair{
+		s.syncMessageFor(local, 2, "Renamed on sender", accsmanagementtypes.ColdWalletTypeStatusKeycard),
+		s.syncMessageFor(imported, 2, imported.Name, accsmanagementtypes.ColdWalletTypeNone),
+	} {
+		payload, err := proto.Marshal(message)
+		s.Require().NoError(err)
+		rawMessages = append(rawMessages, &protobuf.RawMessage{
+			MessageType: protobuf.ApplicationMetadataMessage_SYNC_KEYPAIR,
+			Payload:     payload,
+		})
+	}
+	s.Require().NoError(s.m.HandleResyncRawMessages(rawMessages))
+
+	updated := s.dbKeypair(local.KeyUID)
+	s.Require().Equal("Renamed on sender", updated.Name)
+	s.Require().Equal(accsmanagementtypes.ColdWalletTypeNone, updated.ColdWallet)
+	for _, account := range s.dbKeypair(imported.KeyUID).Accounts {
+		s.Require().Equal(accsmanagementtypes.AccountNonOperable, account.Operable)
+	}
 }
 
 func (s *MessengerSyncKeypairsAutoApplySuite) TestLocalPairingBypassesAutoApply() {
