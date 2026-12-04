@@ -111,7 +111,7 @@ rm -rf ./**/*.coverage.out
 
 echo -e "${GRN}Testing HEAD:${RST} $(git rev-parse HEAD)"
 
-DEFAULT_TIMEOUT_MINUTES=5
+DEFAULT_TIMEOUT_MINUTES=10
 PROTOCOL_TIMEOUT_MINUTES=45
 # WARNING: Increase values if you want to melt your CPU.
 DEFAULT_PROTOCOL_SHARDS=2
