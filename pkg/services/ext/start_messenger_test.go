@@ -16,9 +16,11 @@ import (
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/db/appdatabase"
 	"github.com/status-im/status-go/internal/protocol"
+	"github.com/status-im/status-go/internal/protocol/sqlite"
 	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/internal/timesource"
 	messagingtypes "github.com/status-im/status-go/pkg/messaging/types"
+	"github.com/status-im/status-go/pkg/services/media"
 )
 
 type StartMessengerSuite struct {
@@ -265,4 +267,28 @@ func (s *StartMessengerSuite) TestAFailedMessengerShutdownStillEndsTheStartedSes
 	s.Require().Nil(s.svc.currentMessaging())
 	_, err = s.svc.StartMessenger()
 	s.Require().Error(err, "a start doesn't report the stopped messenger as started")
+}
+
+func (s *StartMessengerSuite) TestAFailedMessengerInitKeepsTheMediaServersCommunityReaders() {
+	s.svc.config.ShhextConfig.PFSEnabled = true
+	s.svc.config.RootDataDir = s.T().TempDir()
+	appDB, err := testutils.SetupTestMemorySQLDB(appdatabase.DbInitializer{})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(appDB.Close()) })
+	mediaServer, err := media.NewServer(appDB, nil, nil, nil)
+	s.Require().NoError(err)
+	mediaServer.SetCommunityImageVersionReader(func(string) uint32 { return 7 })
+	// The messenger is built, then its installations can't be read.
+	s.Require().NoError(sqlite.Migrate(appDB))
+	_, err = appDB.Exec(`ALTER TABLE installations RENAME TO installations_hidden`)
+	s.Require().NoError(err)
+	identity, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+
+	err = s.svc.InitProtocol(InitProtocolParams{Identity: identity, AppDB: appDB, HTTPServer: mediaServer, TimeSource: timesource.DefaultService()})
+	s.Require().ErrorContains(err, "installations")
+
+	readers := mediaServer.CommunityReaders()
+	s.Require().NotNil(readers.ImageVersion)
+	s.Require().Equal(uint32(7), readers.ImageVersion("0x01"), "the discarded messenger's readers are not left on the shared media server")
 }

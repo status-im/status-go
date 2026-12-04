@@ -267,8 +267,18 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 
 // newMessenger builds the messenger on the messaging layer and initializes its
 // installations. On a failure the messenger never started, so there is nothing of it to
-// shut down: the caller stops the messaging layer.
-func (s *Service) newMessenger(params InitProtocolParams, messagingAPI *messaging.API, envelopeEventsConfig *messagingtypes.EnvelopeEventsConfig, tracer trace.Tracer) (*protocol.Messenger, error) {
+// shut down: the caller stops the messaging layer. The community readers its
+// communities manager set on the shared media server are put back as they were.
+func (s *Service) newMessenger(params InitProtocolParams, messagingAPI *messaging.API, envelopeEventsConfig *messagingtypes.EnvelopeEventsConfig, tracer trace.Tracer) (_ *protocol.Messenger, err error) {
+	if params.HTTPServer != nil {
+		readers := params.HTTPServer.CommunityReaders()
+		defer func() {
+			if err != nil {
+				params.HTTPServer.SetCommunityReaders(readers)
+			}
+		}()
+	}
+
 	ensVerifier := ens.New(
 		s.logger,
 		params.TimeSource,
