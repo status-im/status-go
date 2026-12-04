@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	"github.com/status-im/status-go/internal/protocol/common"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
@@ -318,6 +319,39 @@ func (s *MessengerThreadsSuite) TestSectionUnreadCountsLifecycle() {
 	s.Require().NoError(err)
 	s.Require().True(response.HasSectionUnreadCountsChanges())
 	assertCounts(3, 0)
+}
+
+func TestSectionUnreadCountsMarkThreadReadWithNewerOutgoingReply(t *testing.T) {
+	ctx := context.Background()
+	const chatID, communityID, threadID = "channel", "0x01", "thread"
+	p := sectionCountsTestDB(t)
+	_, err := p.db.Exec(`INSERT INTO communities_communities(id, description, joined) VALUES (X'01', X'', 1)`)
+	require.NoError(t, err)
+	insertSectionCountChat(t, p, chatID, communityID, ChatTypeCommunityChat, 0, 0)
+	insertSectionCountThread(t, p, chatID, threadID, 2, 1)
+	_, err = p.db.Exec(`UPDATE user_messages SET outgoing_status = ?, timestamp = 1, seen = 1
+		WHERE id = 'thread-1'`, common.OutgoingStatusSent)
+	require.NoError(t, err)
+	require.NoError(t, p.MarkThreadMessageAsUnread(chatID, threadID, "thread-0"))
+
+	m := &Messenger{persistence: p, allChats: &chatMap{}, allInstallations: &installationMap{}, logger: zap.NewNop()}
+	m.featureFlags.Threads = true
+	m.allChats.Store(chatID, &Chat{ID: chatID, CommunityID: communityID, ChatType: ChatTypeCommunityChat, Active: true})
+	counts, err := m.SectionUnreadCounts(ctx, true)
+	require.NoError(t, err)
+	require.Equal(t, []SectionUnreadCount{{PersonalSectionID, 0, 0}, {communityID, 2, 1}}, counts.Sections)
+
+	response, err := m.MarkThreadRead(ctx, chatID, threadID)
+	require.NoError(t, err)
+	require.Len(t, response.Threads(), 1)
+	require.Zero(t, response.Threads()[0].UnviewedMessagesCount)
+	threads, err := p.ThreadsByChatIDs([]string{chatID})
+	require.NoError(t, err)
+	require.Len(t, threads, 1)
+	require.Zero(t, threads[0].UnviewedMessagesCount)
+	counts, err = m.SectionUnreadCounts(ctx, true)
+	require.NoError(t, err)
+	require.Equal(t, []SectionUnreadCount{{PersonalSectionID, 0, 0}, {communityID, 0, 0}}, counts.Sections)
 }
 
 func TestSectionUnreadCountsResponseInvalidation(t *testing.T) {
