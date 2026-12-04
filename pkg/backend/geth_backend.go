@@ -127,6 +127,9 @@ type StatusBackend struct {
 	// statusNodeHandle mirrors statusNode for StatusNode, which callers use without mu
 	// while a logged out session's teardown replaces the node.
 	statusNodeHandle atomic.Pointer[node.StatusNode]
+	// pendingMediaServerOptions keeps the media server options set while there is no
+	// node, for the next node. Guarded by mu.
+	pendingMediaServerOptions *node.MediaServerOptions
 
 	shutdownTasks []func() error
 }
@@ -221,6 +224,10 @@ func (b *StatusBackend) initializeNode(setUp func(*node.StatusNode, *accsmanagem
 	personalService := personal.New()
 	statusNode := node.New(transactor, accountsManager, b.logger)
 	statusNode.SetMultiaccountsDB(b.multiaccountsDB)
+	if o := b.pendingMediaServerOptions; o != nil {
+		statusNode.SetMediaServerOptions(o.Address, o.EnableTLS, o.AdvertizeHost, o.AdvertizePort)
+		b.pendingMediaServerOptions = nil
+	}
 	if setUp != nil {
 		if err := setUp(statusNode, accountsManager); err != nil {
 			return err
@@ -246,13 +253,16 @@ func (b *StatusBackend) StatusNode() *node.StatusNode {
 
 // SetMediaServerOptions sets the current node's media server options, restarting its
 // media server. It holds b.mu, so a logged out login's teardown, which hands the media
-// server setup over to the next node, applies them to that node.
+// server setup over to the next node, applies them to that node. With no node, the next
+// node gets them.
 func (b *StatusBackend) SetMediaServerOptions(address *string, enableTLS *bool, advertizeHost string, advertizePort int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.statusNode != nil {
-		b.statusNode.SetMediaServerOptions(address, enableTLS, advertizeHost, advertizePort)
+	if b.statusNode == nil {
+		b.pendingMediaServerOptions = &node.MediaServerOptions{Address: address, EnableTLS: enableTLS, AdvertizeHost: advertizeHost, AdvertizePort: advertizePort}
+		return
 	}
+	b.statusNode.SetMediaServerOptions(address, enableTLS, advertizeHost, advertizePort)
 }
 
 // AccountsManager returns reference to accounts manager
@@ -2951,6 +2961,8 @@ func (b *StatusBackend) tearDownLoggedOutSession() bool {
 	if b.statusNode != nil {
 		mediaOptions = b.statusNode.MediaServerOptions()
 		mediaServer = b.statusNode.MediaServer()
+	} else if b.pendingMediaServerOptions != nil {
+		mediaOptions = *b.pendingMediaServerOptions
 	}
 	if loggedOutTeardownMediaReadHook != nil {
 		loggedOutTeardownMediaReadHook()

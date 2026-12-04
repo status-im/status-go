@@ -591,3 +591,20 @@ func (s *LoginStateSuite) TestMediaServerOptionsSetDuringATeardownApplyToTheNext
 	s.Require().Equal(host, s.backend.StatusNode().MediaServerOptions().AdvertizeHost, "the client's options apply to the next node")
 	s.Require().True(s.backend.StatusNode().MediaServer().IsRunning())
 }
+
+// Media server options set while the backend has no node apply to the next one.
+func (s *LoginStateSuite) TestMediaServerOptionsSetWithNoNodeApplyToTheNextNode() {
+	const host = "no-node-host"
+	s.Require().NoError(s.backend.Logout())
+	s.backend.mu.Lock()
+	s.Require().NoError(s.backend.statusNode.StopMediaServer())
+	s.backend.setStatusNode(nil)
+	s.backend.mu.Unlock()
+
+	s.setClientMediaServerOptions(host)
+	s.Require().NoError(s.backend.Logout())
+
+	s.Require().NotNil(s.backend.StatusNode())
+	s.Require().Equal(host, s.backend.StatusNode().MediaServerOptions().AdvertizeHost, "the client's options apply to the next node")
+	s.Require().True(s.backend.StatusNode().MediaServer().IsRunning())
+}
