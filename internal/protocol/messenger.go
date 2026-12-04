@@ -3269,13 +3269,10 @@ func (m *Messenger) notifyThreadStartAfterCreation(response *MessengerResponse, 
 	if err != nil || !claimed || message.Deleted || message.DeletedForMe {
 		return err
 	}
-	responseTo, err := m.persistence.replyTarget(chat.ID, message.ResponseTo)
-	if err != nil {
+	// The message may already have notified the user, e.g. as a mention.
+	existing, err := m.persistence.GetActivityCenterNotificationByID(activityCenterMessageNotificationID(message))
+	if err != nil || existing != nil {
 		return err
-	}
-	// That message already notified the user if it mentions or replies to them.
-	if notified, _ := showMentionOrReplyActivityCenterNotification(m.identity.PublicKey, message, chat, responseTo); notified {
-		return nil
 	}
 	parent, err := m.persistence.MessageByID(parentMessageID)
 	if err != nil {
@@ -3290,15 +3287,19 @@ func (m *Messenger) notifyThreadStartAfterCreation(response *MessengerResponse, 
 	return m.addMessageActivityCenterNotification(response, chat, message, parent, ActivityCenterNotificationTypeReply)
 }
 
-func (m *Messenger) addMessageActivityCenterNotification(response *MessengerResponse, chat *Chat, message *common.Message, responseTo *common.Message, notificationType ActivityCenterType) error {
-	// Use albumId as notificationId to prevent multiple notifications
-	// for same message with multiple images
-	var notificationID string
+// activityCenterMessageNotificationID uses the album ID for images, so an album
+// gets one notification rather than one per image.
+func activityCenterMessageNotificationID(message *common.Message) cryptotypes.HexBytes {
+	if image := message.GetImage(); image != nil && image.GetAlbumId() != "" {
+		return cryptotypes.FromHex(image.GetAlbumId())
+	}
+	return cryptotypes.FromHex(message.ID)
+}
 
+func (m *Messenger) addMessageActivityCenterNotification(response *MessengerResponse, chat *Chat, message *common.Message, responseTo *common.Message, notificationType ActivityCenterType) error {
 	image := message.GetImage()
 	var albumMessages = []*common.Message{}
 	if image != nil && image.GetAlbumId() != "" {
-		notificationID = image.GetAlbumId()
 		album, err := m.persistence.albumMessages(message.LocalChatID, image.AlbumId)
 		if err != nil {
 			return err
@@ -3311,12 +3312,10 @@ func (m *Messenger) addMessageActivityCenterNotification(response *MessengerResp
 		}
 
 		albumMessages = album
-	} else {
-		notificationID = message.ID
 	}
 
 	notification := &ActivityCenterNotification{
-		ID:            cryptotypes.FromHex(notificationID),
+		ID:            activityCenterMessageNotificationID(message),
 		Name:          chat.Name,
 		Message:       message,
 		ReplyMessage:  responseTo,
