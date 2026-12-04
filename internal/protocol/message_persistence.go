@@ -1182,8 +1182,36 @@ func (db sqlitePersistence) SetThreadCreator(threadID, chatID, creatorID string)
 // It returns the thread's stored parent message ID when claimed. Threads whose
 // creator is unknown are skipped, since the parent author may have created them.
 func (db sqlitePersistence) ClaimThreadStartNotification(message *common.Message, ownID string) (string, bool, error) {
+	return claimThreadStartNotification(db.db, message, ownID)
+}
+
+func (db sqlitePersistence) ClaimThreadStartNotificationAndSave(message *common.Message, ownID string, notification *ActivityCenterNotification) (bool, error) {
+	tx, err := db.db.BeginTx(context.Background(), &sql.TxOptions{})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	_, claimed, err := claimThreadStartNotification(tx, message, ownID)
+	if err != nil || !claimed {
+		return claimed, err
+	}
+	if _, err := db.saveActivityCenterNotification(tx, notification, true); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+type threadStartNotificationQueryer interface {
+	QueryRow(query string, args ...interface{}) *sql.Row
+}
+
+func claimThreadStartNotification(queryer threadStartNotificationQueryer, message *common.Message, ownID string) (string, bool, error) {
 	var parentMessageID string
-	err := db.db.QueryRow(`UPDATE threads SET parent_author_notified = TRUE
+	err := queryer.QueryRow(`UPDATE threads SET parent_author_notified = TRUE
 		WHERE thread_id = ? AND chat_id = ? AND NOT parent_author_notified AND NOT deleted
 			AND NOT creator_pending AND creator_id NOT IN ('', ?)
 			AND EXISTS (
@@ -1193,10 +1221,12 @@ func (db sqlitePersistence) ClaimThreadStartNotification(message *common.Message
 			AND NOT EXISTS (
 				SELECT 1 FROM user_messages earlier
 				WHERE earlier.thread_id = threads.thread_id AND earlier.local_chat_id = threads.chat_id
-					AND earlier.source != ? AND earlier.id != ? AND earlier.clock_value < ?)
+					AND earlier.source != ? AND earlier.id != ?
+					AND (earlier.clock_value < ? OR (earlier.clock_value = ? AND earlier.id < ?)))
 		RETURNING parent_message_id`,
-		message.GetThreadId(), message.LocalChatID, ownID, ownID, ownID, message.ID, message.Clock).Scan(&parentMessageID)
-	if errors.Is(err, sql.ErrNoRows) {
+		message.GetThreadId(), message.LocalChatID, ownID, ownID, ownID, message.ID,
+		message.Clock, message.Clock, message.ID).Scan(&parentMessageID)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, common.ErrRecordNotFound) {
 		return "", false, nil
 	}
 	if err != nil {
@@ -1212,7 +1242,7 @@ func (db sqlitePersistence) EarliestThreadMessageIDFromOthers(chatID, threadID, 
 	err := db.db.QueryRow(`SELECT id FROM user_messages
 		WHERE local_chat_id = ? AND thread_id = ? AND source != ?
 		ORDER BY clock_value, id LIMIT 1`, chatID, threadID, ownID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, common.ErrRecordNotFound) {
 		return "", nil
 	}
 	return id, err
