@@ -560,3 +560,34 @@ func (s *LoginStateSuite) TestAnOrphanedLoginFailingAtItsNodeLoginSendsNodeStopp
 	s.Require().Equal([]bool{false}, recorder.seen(), "one node.stopped, sent after the gate cleared")
 	s.Require().False(s.backend.LoginState().EndingLoggedOut)
 }
+
+// setClientMediaServerOptions sets the media server options as InitializeApplication does.
+func (s *LoginStateSuite) setClientMediaServerOptions(advertizeHost string) {
+	s.backend.SetMediaServerOptions(nil, nil, advertizeHost, 0)
+}
+
+// An InitializeApplication landing after the teardown read the media server setup it
+// keeps applies to the next node, not to the discarded one.
+func (s *LoginStateSuite) TestMediaServerOptionsSetDuringATeardownApplyToTheNextNode() {
+	const host = "client-host"
+	keyUID := s.loggedOutProfile()
+	seq := s.acceptLogin()
+	s.logOutAtDBsOpening(nil, true, nil)
+	set := make(chan struct{})
+	loggedOutTeardownMediaReadHook = func() {
+		go func() {
+			defer close(set)
+			s.setClientMediaServerOptions(host)
+		}()
+		select {
+		case <-set:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	s.T().Cleanup(func() { loggedOutTeardownMediaReadHook = nil })
+
+	s.Require().ErrorIs(s.backend.LoginAccount(seq, &requests.Login{KeyUID: keyUID, Password: testPassword}), ErrLoginCancelled)
+	<-set
+	s.Require().Equal(host, s.backend.StatusNode().MediaServerOptions().AdvertizeHost, "the client's options apply to the next node")
+	s.Require().True(s.backend.StatusNode().MediaServer().IsRunning())
+}

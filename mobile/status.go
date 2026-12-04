@@ -100,7 +100,7 @@ func initializeApplication(requestJSON string) string {
 		return makeJSONResponse(err)
 	}
 
-	statusBackend.StatusNode().SetMediaServerOptions(
+	statusBackend.SetMediaServerOptions(
 		request.MediaServerAddress,
 		request.MediaServerEnableTLS,
 		request.MediaServerAdvertizeHost,

@@ -244,6 +244,17 @@ func (b *StatusBackend) StatusNode() *node.StatusNode {
 	return b.statusNodeHandle.Load()
 }
 
+// SetMediaServerOptions sets the current node's media server options, restarting its
+// media server. It holds b.mu, so a logged out login's teardown, which hands the media
+// server setup over to the next node, applies them to that node.
+func (b *StatusBackend) SetMediaServerOptions(address *string, enableTLS *bool, advertizeHost string, advertizePort int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.statusNode != nil {
+		b.statusNode.SetMediaServerOptions(address, enableTLS, advertizeHost, advertizePort)
+	}
+}
+
 // AccountsManager returns reference to accounts manager
 func (b *StatusBackend) AccountsManager() *accsmanagement.AccountsManager {
 	return b.accountsManager
@@ -2941,6 +2952,9 @@ func (b *StatusBackend) tearDownLoggedOutSession() bool {
 		mediaOptions = b.statusNode.MediaServerOptions()
 		mediaServer = b.statusNode.MediaServer()
 	}
+	if loggedOutTeardownMediaReadHook != nil {
+		loggedOutTeardownMediaReadHook()
+	}
 	if err == nil {
 		err = b.reinitializeKeepingClientSetup(mediaOptions, mediaServer)
 	}
@@ -2954,6 +2968,10 @@ func (b *StatusBackend) tearDownLoggedOutSession() bool {
 // loggedOutTeardownHook, when set (tests only), runs in tearDownLoggedOutSession once the
 // session is stopped and before the node is replaced. An error fails the teardown there.
 var loggedOutTeardownHook func() error
+
+// loggedOutTeardownMediaReadHook, when set (tests only), runs in tearDownLoggedOutSession
+// once it read the media server setup it keeps for the next node.
+var loggedOutTeardownMediaReadHook func()
 
 // recoverFromFailedTeardown leaves a failed teardown with no account, closed databases
 // and a fresh node, so the next login can run. Called with b.mu held.
