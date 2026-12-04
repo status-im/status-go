@@ -66,6 +66,7 @@ func (s *LoginStateSuite) TestALoginLoggedOutWhileOpeningItsDatabasesStopsItsNod
 
 	err := s.backend.LoginAccount(seq, &requests.Login{KeyUID: keyUID, Password: testPassword})
 	s.Require().ErrorIs(err, ErrLoginCancelled, "a login logged out while it ran doesn't report success")
+	s.Require().EqualError(err, ErrLoginCancelled.Error(), "reported as cancelled, not as a failed node.login")
 
 	s.Require().True(*loggedOut)
 	s.Require().False(s.backend.IsNodeRunning(), "a login logged out while it ran leaves no node running")

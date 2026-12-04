@@ -833,6 +833,10 @@ func (b *StatusBackend) LoginAccount(acceptedSeq uint64, request *requests.Login
 		return nil
 	}
 	err = b.loggedIn(seq, request.KeyUID, err)
+	if errors.Is(err, ErrLoginCancelled) {
+		b.logger.Info("login cancelled by a logout while it ran", zap.Uint64("seq", seq))
+		return err
+	}
 	if err != nil {
 		return errors.Wrap(err, "failed to send LoggedIn signal")
 	}
