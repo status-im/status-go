@@ -229,7 +229,7 @@ func (b *StatusBackend) endLoggedOutLogin(seq uint64) {
 // sends no node.login.
 func (b *StatusBackend) pairingLoginFinished(seq uint64, err error) {
 	if b.loginFinished(seq, err) && err == nil {
-		b.statusNode.StartTokenManager()
+		b.startTokenManager()
 	}
 }
 

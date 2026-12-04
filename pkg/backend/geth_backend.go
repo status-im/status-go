@@ -1223,8 +1223,16 @@ func (b *StatusBackend) loggedIn(seq uint64, keyUID string, err error) error {
 		return ErrLoginCancelled
 	}
 	signal.SendLoggedIn(seq, acc, s, ensUsernamesJSON, nil)
-	b.statusNode.StartTokenManager()
+	b.startTokenManager()
 	return nil
+}
+
+// startTokenManager starts the current node's token manager. A logout may have
+// replaced the node meanwhile.
+func (b *StatusBackend) startTokenManager() {
+	if n := b.currentStatusNode(); n != nil {
+		n.StartTokenManager()
+	}
 }
 
 func (b *StatusBackend) ExportUnencryptedDatabase(acc multiaccounts.Account, password, directory string) error {
