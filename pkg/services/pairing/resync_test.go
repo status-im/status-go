@@ -6,6 +6,10 @@ import (
 	"path/filepath"
 	"sync"
 
+	accsmanagementtypes "github.com/status-im/status-go/internal/accounts-management/types"
+	"github.com/status-im/status-go/internal/db/multiaccounts/accounts"
+	"github.com/status-im/status-go/internal/db/multiaccounts/settings"
+	"github.com/status-im/status-go/internal/protocol/requests"
 	"github.com/status-im/status-go/internal/signal"
 	"github.com/status-im/status-go/pkg/backend"
 )
@@ -115,6 +119,74 @@ func (s *SyncDeviceSuite) TestResyncLoggedInDeviceOfSameProfile() {
 	err = StartUpResyncingClient(clientBackend, cs)
 	s.Require().NoError(err, "Expected an already paired device to be able to resync")
 	s.requireInstallationEnabled(clientBackend, serverBackend.InstallationID())
+}
+
+func (s *SyncDeviceSuite) TestLoggedInBootstrapAndResyncUseDifferentKeypairModes() {
+	serverDir := filepath.Join(s.tmpdir, "server")
+	sender := s.prepareBackendWithAccount(profileKeypairMnemonic, serverDir)
+	defer func() { s.Require().NoError(sender.Logout()) }()
+
+	saveKeypair := func(b *backend.StatusBackend, clock uint64, name string, coldWallet accsmanagementtypes.ColdWalletType) string {
+		db, err := accounts.NewDB(b.StatusNode().GetAppDB())
+		s.Require().NoError(err)
+		keypair, _, _, err := accounts.GetSeedImportedKeypair1ForTest()
+		s.Require().NoError(err)
+		keypair.Clock = clock
+		keypair.Name = name
+		keypair.ColdWallet = coldWallet
+		for _, account := range keypair.Accounts {
+			account.Clock = clock
+			account.Operable = accsmanagementtypes.AccountFullyOperable
+		}
+		s.Require().NoError(db.SaveOrUpdateKeypair(keypair))
+		return keypair.KeyUID
+	}
+
+	const senderName = "Updated on sender"
+	keyUID := saveKeypair(sender, 2, senderName, accsmanagementtypes.ColdWalletTypeStatusKeycard)
+
+	for _, tc := range []struct {
+		name           string
+		receive        func(*backend.StatusBackend, string, string) error
+		wantColdWallet accsmanagementtypes.ColdWalletType
+	}{
+		{
+			name: "bootstrap",
+			receive: func(receiver *backend.StatusBackend, cs, dir string) error {
+				return StartUpReceivingClient(receiver, cs, &ReceiverClientConfig{
+					ReceiverConfig: &ReceiverConfig{
+						CreateAccount: &requests.CreateAccount{RootDataDir: dir},
+					},
+					ClientConfig: new(ClientConfig),
+				})
+			},
+			wantColdWallet: accsmanagementtypes.ColdWalletTypeStatusKeycard,
+		},
+		{
+			name: "resync",
+			receive: func(receiver *backend.StatusBackend, cs, _ string) error {
+				return StartUpResyncingClient(receiver, cs)
+			},
+			wantColdWallet: accsmanagementtypes.ColdWalletTypeNone,
+		},
+	} {
+		s.Run(tc.name, func() {
+			receiverDir := filepath.Join(s.tmpdir, tc.name)
+			receiver := s.prepareBackendWithAccount(profileKeypairMnemonic, receiverDir)
+			defer func() { s.Require().NoError(receiver.Logout()) }()
+			saveKeypair(receiver, 1, "Receiver copy", accsmanagementtypes.ColdWalletTypeNone)
+			db, err := accounts.NewDB(receiver.StatusNode().GetAppDB())
+			s.Require().NoError(err)
+			s.Require().NoError(db.SaveSettingField(settings.AutoApplyKeypairMigrations, false))
+
+			s.Require().NoError(tc.receive(receiver, s.startSenderServer(sender, serverDir), receiverDir))
+
+			keypair, err := db.GetKeypairByKeyUID(keyUID)
+			s.Require().NoError(err)
+			s.Require().Equal(senderName, keypair.Name)
+			s.Require().Equal(tc.wantColdWallet, keypair.ColdWallet)
+		})
+	}
 }
 
 func (s *SyncDeviceSuite) TestResyncRejectsDifferentProfileBeforeTransfer() {

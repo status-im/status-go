@@ -77,6 +77,7 @@ func StartUpResyncingClient(backend *backend.StatusBackend, cs string) error {
 			DeviceType:     runtime.GOOS,
 			DB:             backend.GetMultiaccountDB(),
 			LoggedInKeyUID: activeAccount.KeyUID,
+			resync:         true,
 		},
 		ClientConfig: new(ClientConfig),
 	}
