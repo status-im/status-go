@@ -379,10 +379,10 @@ func (m *Messenger) fromProfileShowcaseSocialLinkProto(messages []*protobuf.Prof
 func (m *Messenger) SetProfileShowcasePreferences(preferences *identity.ProfileShowcasePreferences, sync bool) error {
 	clock, _ := m.getLastClockWithRelatedChat()
 	preferences.Clock = clock
-	return m.setProfileShowcasePreferences(preferences, sync)
+	return m.setProfileShowcasePreferences(preferences, sync, false)
 }
 
-func (m *Messenger) setProfileShowcasePreferences(preferences *identity.ProfileShowcasePreferences, sync bool) error {
+func (m *Messenger) setProfileShowcasePreferences(preferences *identity.ProfileShowcasePreferences, sync, onlyNewer bool) error {
 	err := identity.Validate(preferences)
 	if err != nil {
 		return err
@@ -393,7 +393,7 @@ func (m *Messenger) setProfileShowcasePreferences(preferences *identity.ProfileS
 		return err
 	}
 
-	err = m.persistence.SaveProfileShowcasePreferences(preferences)
+	err = m.persistence.saveProfileShowcasePreferences(preferences, onlyNewer)
 	if err != nil {
 		return err
 	}
@@ -749,7 +749,11 @@ func (m *Messenger) saveProfileShowcasePreferencesProto(p *protobuf.SyncProfileS
 		return nil, nil
 	}
 	preferences := FromProfileShowcasePreferencesProto(p)
-	return preferences, m.setProfileShowcasePreferences(preferences, shouldSync)
+	err := m.setProfileShowcasePreferences(preferences, shouldSync, true)
+	if errors.Is(err, errStaleProfileShowcasePreferences) {
+		return nil, nil
+	}
+	return preferences, err
 }
 
 func (m *Messenger) syncProfileShowcasePreferences(ctx context.Context, rawMessageHandler RawMessageHandler) error {
