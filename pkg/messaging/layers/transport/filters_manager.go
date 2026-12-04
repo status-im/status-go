@@ -212,13 +212,17 @@ func (f *FiltersManager) InitCommunityFilters(communityFiltersToInitialize []Com
 		for _, pubsubTopic := range topics {
 			pk := &cf.PrivKey.PublicKey
 			identityStr := PublicKeyToStr(pk)
+			filterID := identityStr + "-admin" + pubsubTopic
+			if existing, ok := f.filters[filterID]; ok {
+				filters = append(filters, existing)
+				continue
+			}
 			id, topic, err := f.addAsymmetric(identityStr, cf.PrivKey)
 			if err != nil {
 				f.logger.Debug("could not register community filter", zap.Error(err))
 				return nil, err
 
 			}
-			filterID := identityStr + "-admin" + pubsubTopic
 			filter := &Filter{
 				ChatID:       filterID,
 				FilterID:     id,

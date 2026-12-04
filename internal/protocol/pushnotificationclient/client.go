@@ -218,12 +218,14 @@ func New(persistence *Persistence, config *Config, messaging *messaging.API, sen
 	}
 }
 
-func (c *Client) Start() error {
-	err := c.loadLastPushNotificationRegistration()
-	if err != nil {
-		return err
-	}
+// Prepare loads the last registration. It is the only step of a start that can fail,
+// and it spawns nothing, so it can run again on a retried start.
+func (c *Client) Prepare() error {
+	return c.loadLastPushNotificationRegistration()
+}
 
+// Start starts the client prepared by Prepare.
+func (c *Client) Start() {
 	c.subscribeForMessageEvents()
 
 	// We start even if push notifications are disabled, as we might
@@ -231,8 +233,6 @@ func (c *Client) Start() error {
 	c.startRegistrationLoop()
 
 	c.startResendingLoop()
-
-	return nil
 }
 
 func (c *Client) Offline() {
