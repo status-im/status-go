@@ -3265,10 +3265,9 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 	return nil
 }
 
-// notifyThreadStartAfterCreation notifies the parent author once a thread's
-// creator is known, when someone else's first message arrived before the
-// creation metadata and could not be attributed yet.
-func (m *Messenger) notifyThreadStartAfterCreation(response *MessengerResponse, chat *Chat, threadID string) error {
+// reconcileThreadStartNotification retries the earliest message once the
+// thread's creator or its parent message becomes available.
+func (m *Messenger) reconcileThreadStartNotification(response *MessengerResponse, chat *Chat, threadID string) error {
 	if !m.featureFlags.Threads || !chatShowsMentionAndReplyActivityCenterNotifications(chat) {
 		return nil
 	}
@@ -3331,6 +3330,32 @@ func (m *Messenger) notifyThreadStartAfterCreation(response *MessengerResponse, 
 		return err
 	}
 	return m.appendActivityCenterNotification(response, notification)
+}
+
+func (m *Messenger) retryThreadStartNotificationsForParents(state *ReceivedMessageState, messages []*common.Message) error {
+	if !m.featureFlags.Threads {
+		return nil
+	}
+	ownID := m.myHexIdentity()
+	for _, parent := range messages {
+		if parent.From != ownID || parent.Deleted || parent.DeletedForMe {
+			continue
+		}
+		chat, ok := state.AllChats.Load(parent.LocalChatID)
+		if !ok || !chatShowsMentionAndReplyActivityCenterNotifications(chat) {
+			continue
+		}
+		threadIDs, err := m.persistence.unnotifiedThreadIDsByParent(chat.ID, parent.ID, ownID)
+		if err != nil {
+			return err
+		}
+		for _, threadID := range threadIDs {
+			if err := m.reconcileThreadStartNotification(state.Response, chat, threadID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // activityCenterMessageNotificationID uses the album ID for images, so an album
@@ -4148,6 +4173,11 @@ func (m *Messenger) saveDataAndPrepareResponse(messageState *ReceivedMessageStat
 				return nil, err
 			}
 		}
+	}
+
+	// Let ordinary Mention and Reply notifications from this batch take precedence.
+	if err := m.retryThreadStartNotificationsForParents(messageState, messagesToSave); err != nil {
+		return nil, err
 	}
 
 	// Reset installations

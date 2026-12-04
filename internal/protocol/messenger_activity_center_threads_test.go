@@ -288,6 +288,62 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotificationWaitsFo
 	})
 }
 
+func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotificationWaitsForParent() {
+	receiver, sender, chat := s.newThreadStartGroupChat()
+
+	// The author's receiving installation learns about the thread before it
+	// receives the author's original message from another installation.
+	parent := buildTestMessage(*chat)
+	parent.ID = fmt.Sprintf("0x%064x", 1)
+	parent.From = receiver.myHexIdentity()
+	parent.Clock = 1
+
+	first := buildTestMessage(*chat)
+	first.ID = fmt.Sprintf("0x%064x", 2)
+	first.From = sender.myHexIdentity()
+	first.Clock = 2
+	first.ThreadId = &parent.ID
+	first.New = true
+	first.ThreadMetadataCreationAuthorized = true
+
+	receive := func(message *common.Message) *MessengerResponse {
+		state := receiver.buildMessageState()
+		state.Response.AddMessage(message)
+		response, err := receiver.saveDataAndPrepareResponse(state)
+		s.Require().NoError(err)
+		return response
+	}
+
+	s.Require().Empty(receive(first).ActivityCenterNotifications())
+
+	state := receiver.buildMessageState()
+	state.CurrentMessageState = &CurrentMessageState{
+		PublicKey: sender.IdentityPublicKey(), WhisperTimestamp: 3,
+	}
+	metadata := &protobuf.ThreadMetadata{
+		Clock:       3,
+		ChatId:      chat.ID,
+		ThreadId:    parent.ID,
+		Name:        "Thread",
+		CreatorId:   sender.myHexIdentity(),
+		MessageType: protobuf.MessageType_PRIVATE_GROUP,
+	}
+	s.Require().NoError(receiver.HandleThreadMetadata(context.Background(), state, metadata, nil))
+	s.Require().Empty(state.Response.ActivityCenterNotifications())
+
+	notifications := receive(parent).ActivityCenterNotifications()
+	s.Require().Len(notifications, 1)
+	s.Require().Equal(ActivityCenterNotificationTypeReply, notifications[0].Type)
+	s.Require().Equal(first.ID, notifications[0].Message.ID)
+	s.Require().Equal(parent.ID, notifications[0].ReplyMessage.ID)
+
+	stored, err := receiver.persistence.GetActivityCenterNotificationByID(types.FromHex(first.ID))
+	s.Require().NoError(err)
+	s.Require().NotNil(stored)
+	s.Require().Equal(parent.ID, stored.ReplyMessage.ID)
+	s.Require().Empty(receive(parent).ActivityCenterNotifications())
+}
+
 // Someone else starting a thread on the user's message notifies them once,
 // without the first thread message quoting the parent.
 func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotifiesParentAuthorOnce() {

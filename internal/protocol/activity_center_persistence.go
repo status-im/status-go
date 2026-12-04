@@ -229,7 +229,7 @@ func (db sqlitePersistence) saveActivityCenterNotification(tx *sql.Tx, notificat
 		_, err = tx.Exec(`UPDATE activity_center_states SET has_seen = 0, updated_at = ?`, notification.UpdatedAt)
 	}
 
-	return n, nil
+	return n, err
 }
 
 func (db sqlitePersistence) parseRowFromTableActivityCenterNotification(rows *sql.Rows, withNotification func(notification *ActivityCenterNotification)) ([]*ActivityCenterNotification, error) {
