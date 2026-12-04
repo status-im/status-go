@@ -1700,12 +1700,11 @@ func (i *inputConnectionStringForBootstrappingResponse) toJSON(err error) string
 	return string(j)
 }
 
-// Deprecated: Use InputConnectionStringForBootstrappingV2 instead.
-func InputConnectionStringForBootstrapping(cs, configJSON string) string {
-	return callWithResponse(inputConnectionStringForBootstrapping, cs, configJSON)
+func InputConnectionStringForBootstrappingV2(requestJSON string) string {
+	return callWithResponse(inputConnectionStringForBootstrappingV2, requestJSON)
 }
 
-// inputConnectionStringForBootstrapping starts a pairing.ReceiverClient
+// inputConnectionStringForBootstrappingV2 starts a pairing.ReceiverClient
 // The given pairing.ConnectionParams string will determine the pairing.Mode
 //
 // pairing.Mode = pairing.Sending
@@ -1713,47 +1712,6 @@ func InputConnectionStringForBootstrapping(cs, configJSON string) string {
 //
 // Example: A mobile device (device with a camera) receiving account data from
 // a device with a screen (mobile or desktop devices)
-func inputConnectionStringForBootstrapping(cs, configJSON string) string {
-	var err error
-	if configJSON == "" {
-		return makeJSONResponse(fmt.Errorf("no config given, ReceiverClientConfig is expected"))
-	}
-
-	params := &pairing.ConnectionParams{}
-	err = params.FromString(cs)
-	if err != nil {
-		response := &inputConnectionStringForBootstrappingResponse{}
-		return response.toJSON(fmt.Errorf("could not parse connection string"))
-	}
-	response := &inputConnectionStringForBootstrappingResponse{
-		InstallationID: params.InstallationID(),
-		KeyUID:         params.KeyUID(),
-	}
-
-	err = statusBackend.LocalPairingStateManager.StartPairing(cs)
-	defer func() { statusBackend.LocalPairingStateManager.StopPairing(cs, err) }()
-	if err != nil {
-		return response.toJSON(err)
-	}
-
-	var conf pairing.ReceiverClientConfig
-	err = json.Unmarshal([]byte(configJSON), &conf)
-	if err != nil {
-		return response.toJSON(err)
-	}
-
-	err = pairing.StartUpReceivingClient(statusBackend, cs, &conf)
-	if err != nil {
-		return response.toJSON(err)
-	}
-
-	return response.toJSON(statusBackend.Logout())
-}
-
-func InputConnectionStringForBootstrappingV2(requestJSON string) string {
-	return callWithResponse(inputConnectionStringForBootstrappingV2, requestJSON)
-}
-
 func inputConnectionStringForBootstrappingV2(requestJSON string) string {
 	var request m_requests.InputConnectionStringForBootstrapping
 	err := json.Unmarshal([]byte(requestJSON), &request)
