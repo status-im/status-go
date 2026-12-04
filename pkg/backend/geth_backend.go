@@ -108,6 +108,7 @@ type StatusBackend struct {
 	pprof                    pprofServer
 	memRelease               *memoryReleaser
 	sentryDSN                string
+	messagingBackend         string
 
 	logger            *zap.Logger
 	preLoginLogConfig *logutils.PreLoginLogConfig
@@ -2438,6 +2439,10 @@ func (b *StatusBackend) loadNodeConfig(inputNodeCfg *params.NodeConfig) error {
 
 	b.config = conf
 
+	if b.messagingBackend != "" {
+		b.config.WakuV2Config.Backend = b.messagingBackend
+	}
+
 	if inputNodeCfg != nil && inputNodeCfg.RuntimeLogLevel != "" {
 		b.config.LogLevel = inputNodeCfg.RuntimeLogLevel
 	}
@@ -3032,13 +3037,18 @@ func (b *StatusBackend) SwitchFleet(fleet string, conf *params.NodeConfig) error
 		return ErrDBNotAvailable
 	}
 
-	if conf != nil && conf.WalletConfig.EFPBaseURL == "" {
+	if conf != nil && (conf.WalletConfig.EFPBaseURL == "" || conf.WakuV2Config.Backend == "") {
 		saved, err := nodecfg.GetNodeConfigFromDB(b.appDB)
 		if err != nil {
 			return err
 		}
 		if saved != nil {
-			conf.WalletConfig.EFPBaseURL = saved.WalletConfig.EFPBaseURL
+			if conf.WalletConfig.EFPBaseURL == "" {
+				conf.WalletConfig.EFPBaseURL = saved.WalletConfig.EFPBaseURL
+			}
+			if conf.WakuV2Config.Backend == "" {
+				conf.WakuV2Config.Backend = saved.WakuV2Config.Backend
+			}
 		}
 	}
 
@@ -3074,6 +3084,14 @@ func (b *StatusBackend) getWalletDBPath(keyUID string) (string, error) {
 	}
 
 	return filepath.Join(b.rootDataDir, fmt.Sprintf("%s-wallet.db", keyUID)), nil
+}
+
+// SetMessagingBackend makes backend the messaging backend of every login,
+// whatever the profile's setting. An empty backend clears it.
+func (b *StatusBackend) SetMessagingBackend(backend string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.messagingBackend = backend
 }
 
 func (b *StatusBackend) SetSentryDSN(dsn string) {
