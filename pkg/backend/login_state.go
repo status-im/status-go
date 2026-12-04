@@ -254,9 +254,25 @@ func (b *StatusBackend) endLoggedOutLogin(seq uint64, discard func(error) error)
 	}()
 	b.logger.Warn("login ended after it was logged out, tearing down its session", zap.Uint64("seq", seq))
 	if discard != nil {
+		// Stopped here, so the discard sends no node.stopped while the gate is up.
+		nodeRan = b.stopLoggedOutNode()
 		_ = discard(ErrLoginCancelled)
 	}
-	nodeRan = b.tearDownLoggedOutSession()
+	if b.tearDownLoggedOutSession() {
+		nodeRan = true
+	}
+}
+
+// stopLoggedOutNode stops the node of a login logged out while it ran, sending no
+// node.stopped, and reports whether it ran.
+func (b *StatusBackend) stopLoggedOutNode() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	nodeRan, err := b.stopRunningNode()
+	if err != nil {
+		b.logger.Error("failed to stop a logged out login's node", zap.Error(err))
+	}
+	return nodeRan
 }
 
 // sendTeardownNodeStopped sends the node.stopped of a teardown whose node ran, unless

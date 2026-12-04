@@ -455,3 +455,24 @@ func (s *LoginStateSuite) TestALoginLoggedOutAfterItsNodeStartedDiscardsBeforeIt
 		s.Require().NotEqual(seq, seen.Seq, "a logged out login sends no node.login")
 	}
 }
+
+// A zero-onboarded creation logged out before its node started discards its profile in
+// its teardown, and node.stopped still follows only once the gate cleared.
+func (s *LoginStateSuite) TestAnOrphanedZeroOnboardedCreationSendsNodeStoppedAfterTheGateClears() {
+	recorder := s.recordNodeStopped()
+	seq := s.acceptLogin()
+	opens := 0
+	loggedOut := s.logOutAtDBsOpening(func() bool {
+		opens++
+		// The creation opens its databases twice, then again as its node starts.
+		return opens == 3
+	}, true, recorder.arm)
+
+	_, err := s.backend.CreateAccountAndLogin(seq, newCreateAccountRequest(s.T(), s.rootDir, true))
+	s.Require().ErrorIs(err, ErrLoginCancelled)
+	s.Require().True(*loggedOut)
+	s.Require().Zero(s.profileCount(), "the orphaned zero-onboarded profile is discarded")
+	s.Require().False(s.backend.IsNodeRunning())
+	s.Require().Equal([]bool{false}, recorder.seen(), "one node.stopped, sent after the gate cleared")
+	s.Require().False(s.backend.LoginState().EndingLoggedOut)
+}

@@ -2664,12 +2664,19 @@ func (b *StatusBackend) StopNode() error {
 }
 
 func (b *StatusBackend) stopNode() error {
+	nodeRan, err := b.stopRunningNode()
+	if nodeRan && !b.LocalPairingStateManager.IsPairing() {
+		signal.SendNodeStopped()
+	}
+	return err
+}
+
+// stopRunningNode stops the node, if it runs, without sending node.stopped, and reports
+// whether it ran. Called with b.mu held.
+func (b *StatusBackend) stopRunningNode() (bool, error) {
 	b.memRelease.stop()
 	if b.statusNode == nil || !b.IsNodeRunning() {
-		return nil
-	}
-	if !b.LocalPairingStateManager.IsPairing() {
-		defer signal.SendNodeStopped()
+		return false, nil
 	}
 
 	for _, task := range b.shutdownTasks {
@@ -2679,7 +2686,7 @@ func (b *StatusBackend) stopNode() error {
 	}
 	b.shutdownTasks = []func() error{}
 
-	return b.statusNode.Stop()
+	return true, b.statusNode.Stop()
 }
 
 // RestartNode restart running Status node, fails if node is not running
