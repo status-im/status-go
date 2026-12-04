@@ -1326,20 +1326,8 @@ func (api *PublicAPI) RemoveCommunityToken(chainID int, contractAddress string) 
 	return api.service.messenger.RemoveCommunityToken(chainID, contractAddress)
 }
 
-func (api *PublicAPI) ToggleCollapsedCommunityCategory(request *requests.ToggleCollapsedCommunityCategory) error {
-	return api.service.messenger.ToggleCollapsedCommunityCategory(request)
-}
-
 func (api *PublicAPI) CollapsedCommunityCategories() ([]protocol.CollapsedCommunityCategory, error) {
 	return api.service.messenger.CollapsedCommunityCategories()
-}
-
-func (api *PublicAPI) ToggleCollapsedChatThreads(request *requests.ToggleCollapsedChatThreads) error {
-	return api.service.messenger.ToggleCollapsedChatThreads(request)
-}
-
-func (api *PublicAPI) CollapsedChatThreads() ([]protocol.CollapsedChatThreads, error) {
-	return api.service.messenger.CollapsedChatThreads()
 }
 
 func (api *PublicAPI) CheckPermissionsToJoinCommunity(request *requests.CheckPermissionToJoinCommunity) (*communities.CheckPermissionToJoinResponse, error) {

@@ -3,41 +3,26 @@ package protocol
 import (
 	"testing"
 
-	"github.com/stretchr/testify/suite"
-
-	"github.com/status-im/status-go/internal/protocol/requests"
+	"github.com/stretchr/testify/require"
 )
 
-func TestMessengerCollapsedCommunityCategoriesSuite(t *testing.T) {
-	suite.Run(t, new(MessengerCollapsedCommunityCategoriesSuite))
-}
+func TestCollapsedCommunityCategoriesReadsLegacyRows(t *testing.T) {
+	db, err := openTestDB()
+	require.NoError(t, err)
+	defer db.Close()
 
-type MessengerCollapsedCommunityCategoriesSuite struct {
-	MessengerBaseTestSuite
-}
+	_, err = db.Exec("INSERT INTO collapsed_community_categories(community_id, category_id) VALUES (?, ?)",
+		"community-id", "category-id")
+	require.NoError(t, err)
 
-func (s *MessengerCollapsedCommunityCategoriesSuite) TestUpsertCollapsedCommunityCategories() {
-	communityID := "community-id"
-	categoryID := "category-id"
-	request := &requests.ToggleCollapsedCommunityCategory{
-		CommunityID: communityID,
-		CategoryID:  categoryID,
-		Collapsed:   true,
-	}
+	messenger := &Messenger{persistence: newSQLitePersistence(db)}
+	categories, err := messenger.CollapsedCommunityCategories()
+	require.NoError(t, err)
+	require.Equal(t, []CollapsedCommunityCategory{{CommunityID: "community-id", CategoryID: "category-id"}}, categories)
 
-	s.Require().NoError(s.m.ToggleCollapsedCommunityCategory(request))
-
-	categories, err := s.m.CollapsedCommunityCategories()
-	s.Require().NoError(err)
-	s.Require().Len(categories, 1)
-	s.Require().Equal(communityID, categories[0].CommunityID)
-	s.Require().Equal(categoryID, categories[0].CategoryID)
-
-	request.Collapsed = false
-
-	s.Require().NoError(s.m.ToggleCollapsedCommunityCategory(request))
-
-	categories, err = s.m.CollapsedCommunityCategories()
-	s.Require().NoError(err)
-	s.Require().Len(categories, 0)
+	var threadTableCount int
+	err = db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'collapsed_chat_threads'").
+		Scan(&threadTableCount)
+	require.NoError(t, err)
+	require.Zero(t, threadTableCount)
 }
