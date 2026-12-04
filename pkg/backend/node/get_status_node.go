@@ -356,6 +356,25 @@ func (n *StatusNode) LoadLocalBackup(filePath string) error {
 	return n.localBackup.LoadBackup(filePath)
 }
 
+// MediaServerOptions are the media server options a client set.
+type MediaServerOptions struct {
+	Address       *string
+	EnableTLS     *bool
+	AdvertizeHost string
+	AdvertizePort int
+}
+
+func (n *StatusNode) MediaServerOptions() MediaServerOptions {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return MediaServerOptions{
+		Address:       n.mediaServerAddress,
+		EnableTLS:     n.mediaServerEnableTLS,
+		AdvertizeHost: n.mediaServerAdvertizeHost,
+		AdvertizePort: n.mediaServerAdvertizePort,
+	}
+}
+
 func (n *StatusNode) SetMediaServerOptions(address *string, enableTLS *bool, advertizeHost string, advertizePort int) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -369,6 +388,28 @@ func (n *StatusNode) SetMediaServerOptions(address *string, enableTLS *bool, adv
 		if err := n.startMediaServer(); err != nil {
 			n.logger.Error("failed to restart media server with updated options", zap.Error(err))
 		}
+	}
+}
+
+// DetachMediaServer hands the running media server over to the caller, leaving the node
+// without one. It returns nil when there is none.
+func (n *StatusNode) DetachMediaServer() *media.Server {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	s := n.mediaServer
+	n.mediaServer = nil
+	return s
+}
+
+// AttachMediaServer gives the node a media server detached from an earlier node. A node
+// that already has one keeps it.
+func (n *StatusNode) AttachMediaServer(s *media.Server) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.mediaServer == nil {
+		n.mediaServer = s
 	}
 }
 
