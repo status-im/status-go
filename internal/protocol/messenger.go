@@ -3146,7 +3146,13 @@ func (r *ReceivedMessageState) updateExistingActivityCenterNotification(publicKe
 	}
 
 	notification.Message = message
-	notification.ReplyMessage = responseTo
+	// A thread start notification points to the thread's parent rather than to
+	// the message's reply target, so keep that parent across edits.
+	keepThreadParent := message.GetThreadId() != "" && notification.Type == ActivityCenterNotificationTypeReply &&
+		notification.ReplyMessage != nil && notification.ReplyMessage.ID != message.ResponseTo
+	if !keepThreadParent {
+		notification.ReplyMessage = responseTo
+	}
 	notification.UpdatedAt = m.GetCurrentTimeInMillis()
 
 	err = m.addActivityCenterNotification(r.Response, notification, nil)
@@ -3193,7 +3199,13 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 
 	// Thread muting preserves mentions and replies in the activity center.
 	isNotification, notificationType := showMentionOrReplyActivityCenterNotification(publicKey, message, chat, responseTo)
-	if !isNotification {
+	ownID := ""
+	mayStartThreadOnOwnMessage := false
+	if m.featureFlags.Threads && message.GetThreadId() != "" && chatShowsMentionAndReplyActivityCenterNotifications(chat) {
+		ownID = crypto.PubkeyToHex(&publicKey)
+		mayStartThreadOnOwnMessage = message.From != ownID
+	}
+	if !isNotification && !mayStartThreadOnOwnMessage {
 		return nil
 	}
 
@@ -3205,32 +3217,184 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 		}
 	}
 
-	// Use albumId as notificationId to prevent multiple notifications
-	// for same message with multiple images
-	var notificationID string
+	if mayStartThreadOnOwnMessage {
+		if !isNotification {
+			thread, err := m.persistence.ThreadByID(chat.ID, message.GetThreadId())
+			if errors.Is(err, common.ErrRecordNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if thread.Deleted || thread.CreatorPending || thread.CreatorID == "" || thread.CreatorID == ownID {
+				return nil
+			}
+			parent, err := m.persistence.MessageByID(thread.ParentMessageID)
+			if errors.Is(err, common.ErrRecordNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if err := m.prepareMessage(parent, m.httpServer); err != nil {
+				return err
+			}
+			notification, err := m.buildMessageActivityCenterNotification(
+				chat, message, parent, ActivityCenterNotificationTypeReply)
+			if err != nil {
+				return err
+			}
+			claimed, err := m.persistence.ClaimThreadStartNotificationAndSave(message, ownID, notification)
+			if err != nil || !claimed {
+				return err
+			}
+			return m.appendActivityCenterNotification(r.Response, notification)
+		}
+	}
+	if !isNotification {
+		return nil
+	}
 
+	if err := m.addMessageActivityCenterNotification(r.Response, chat, message, responseTo, notificationType); err != nil {
+		return err
+	}
+	if mayStartThreadOnOwnMessage {
+		_, _, err := m.persistence.ClaimThreadStartNotification(message, ownID)
+		return err
+	}
+	return nil
+}
+
+// reconcileThreadStartNotification retries the earliest message once the
+// thread's creator or its parent message becomes available.
+func (m *Messenger) reconcileThreadStartNotification(response *MessengerResponse, chat *Chat, threadID string) error {
+	if !m.featureFlags.Threads || !chatShowsMentionAndReplyActivityCenterNotifications(chat) {
+		return nil
+	}
+	ownID := m.myHexIdentity()
+	messageID, err := m.persistence.EarliestThreadMessageIDFromOthers(chat.ID, threadID, ownID)
+	if err != nil || messageID == "" {
+		return err
+	}
+	message, err := m.persistence.MessageByID(messageID)
+	if err != nil {
+		return err
+	}
+	thread, err := m.persistence.ThreadByID(chat.ID, threadID)
+	if errors.Is(err, common.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if thread.Deleted || thread.CreatorPending || thread.CreatorID == "" || thread.CreatorID == ownID {
+		return nil
+	}
+	if chat.CommunityChat() {
+		ok, err := m.isCommunityJoinedBeforeClock(m.identity.PublicKey, chat.CommunityID, message.Clock)
+		if err != nil || !ok {
+			return nil
+		}
+	}
+	if message.Deleted || message.DeletedForMe {
+		return nil
+	}
+	// The message may already have notified the user, e.g. as a mention.
+	existing, err := m.persistence.GetActivityCenterNotificationByID(activityCenterMessageNotificationID(message))
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		_, _, err := m.persistence.ClaimThreadStartNotification(message, ownID)
+		return err
+	}
+	parent, err := m.persistence.MessageByID(thread.ParentMessageID)
+	if errors.Is(err, common.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := m.prepareMessage(message, m.httpServer); err != nil {
+		return err
+	}
+	if err := m.prepareMessage(parent, m.httpServer); err != nil {
+		return err
+	}
+	notification, err := m.buildMessageActivityCenterNotification(chat, message, parent, ActivityCenterNotificationTypeReply)
+	if err != nil {
+		return err
+	}
+	claimed, err := m.persistence.ClaimThreadStartNotificationAndSave(message, ownID, notification)
+	if err != nil || !claimed {
+		return err
+	}
+	return m.appendActivityCenterNotification(response, notification)
+}
+
+func (m *Messenger) retryThreadStartNotificationsForParents(state *ReceivedMessageState, messages []*common.Message) error {
+	if !m.featureFlags.Threads {
+		return nil
+	}
+	ownID := m.myHexIdentity()
+	for _, parent := range messages {
+		if parent.From != ownID || parent.Deleted || parent.DeletedForMe {
+			continue
+		}
+		chat, ok := state.AllChats.Load(parent.LocalChatID)
+		if !ok || !chatShowsMentionAndReplyActivityCenterNotifications(chat) {
+			continue
+		}
+		threadIDs, err := m.persistence.unnotifiedThreadIDsByParent(chat.ID, parent.ID, ownID)
+		if err != nil {
+			return err
+		}
+		for _, threadID := range threadIDs {
+			if err := m.reconcileThreadStartNotification(state.Response, chat, threadID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// activityCenterMessageNotificationID uses the album ID for images, so an album
+// gets one notification rather than one per image.
+func activityCenterMessageNotificationID(message *common.Message) cryptotypes.HexBytes {
+	if image := message.GetImage(); image != nil && image.GetAlbumId() != "" {
+		return cryptotypes.FromHex(image.GetAlbumId())
+	}
+	return cryptotypes.FromHex(message.ID)
+}
+
+func (m *Messenger) addMessageActivityCenterNotification(response *MessengerResponse, chat *Chat, message *common.Message, responseTo *common.Message, notificationType ActivityCenterType) error {
+	notification, err := m.buildMessageActivityCenterNotification(chat, message, responseTo, notificationType)
+	if err != nil {
+		return err
+	}
+	return m.addActivityCenterNotification(response, notification, nil)
+}
+
+func (m *Messenger) buildMessageActivityCenterNotification(chat *Chat, message *common.Message, responseTo *common.Message, notificationType ActivityCenterType) (*ActivityCenterNotification, error) {
 	image := message.GetImage()
 	var albumMessages = []*common.Message{}
 	if image != nil && image.GetAlbumId() != "" {
-		notificationID = image.GetAlbumId()
 		album, err := m.persistence.albumMessages(message.LocalChatID, image.AlbumId)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if m.httpServer != nil {
 			err = m.prepareMessagesList(album)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
 
 		albumMessages = album
-	} else {
-		notificationID = message.ID
 	}
 
-	notification := &ActivityCenterNotification{
-		ID:            cryptotypes.FromHex(notificationID),
+	return &ActivityCenterNotification{
+		ID:            activityCenterMessageNotificationID(message),
 		Name:          chat.Name,
 		Message:       message,
 		ReplyMessage:  responseTo,
@@ -3242,9 +3406,7 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 		UpdatedAt:     m.GetCurrentTimeInMillis(),
 		AlbumMessages: albumMessages,
 		Read:          message.Seen,
-	}
-
-	return m.addActivityCenterNotification(r.Response, notification, nil)
+	}, nil
 }
 
 func (m *Messenger) buildMessageState() *ReceivedMessageState {
@@ -4011,6 +4173,11 @@ func (m *Messenger) saveDataAndPrepareResponse(messageState *ReceivedMessageStat
 				return nil, err
 			}
 		}
+	}
+
+	// Let ordinary Mention and Reply notifications from this batch take precedence.
+	if err := m.retryThreadStartNotificationsForParents(messageState, messagesToSave); err != nil {
+		return nil, err
 	}
 
 	// Reset installations

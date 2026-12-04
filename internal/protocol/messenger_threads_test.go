@@ -2205,7 +2205,7 @@ func (s *MessengerThreadsSuite) TestMutedThreadPreservesMentionAndReplyActivity(
 			}
 		}
 		state := &ReceivedMessageState{AllChats: s.m.allChats, Response: &MessengerResponse{}}
-		s.Require().NoError(state.addNewActivityCenterNotification(s.m.identity.PublicKey, s.m, message, responseTo))
+		s.Require().NoError(state.addNewActivityCenterNotification(s.m.identity.PublicKey, s.m, message, responseTo), kind)
 		if kind == "mention" || kind == "reply" {
 			s.Require().Len(state.Response.ActivityCenterNotifications(), 1, kind)
 			expected := ActivityCenterNotificationTypeMention

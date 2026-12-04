@@ -112,26 +112,29 @@ func (db sqlitePersistence) DeleteActivityCenterNotificationForMessage(chatID st
 }
 
 func (db sqlitePersistence) SaveActivityCenterNotification(notification *ActivityCenterNotification, updateState bool) (int64, error) {
-	var tx *sql.Tx
-	var err error
-
-	err = notification.Valid()
-	if err != nil {
-		return 0, err
-	}
-
-	tx, err = db.db.BeginTx(context.Background(), &sql.TxOptions{})
+	tx, err := db.db.BeginTx(context.Background(), &sql.TxOptions{})
 	if err != nil {
 		return 0, err
 	}
 	defer func() {
-		if err == nil {
-			err = tx.Commit()
-			return
-		}
-		// don't shadow original error
 		_ = tx.Rollback()
 	}()
+
+	n, err := db.saveActivityCenterNotification(tx, notification, updateState)
+	if err != nil {
+		return n, err
+	}
+	if err := tx.Commit(); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+func (db sqlitePersistence) saveActivityCenterNotification(tx *sql.Tx, notification *ActivityCenterNotification, updateState bool) (int64, error) {
+	if err := notification.Valid(); err != nil {
+		return 0, err
+	}
+	var err error
 
 	// encode message
 	var encodedMessage []byte
@@ -226,7 +229,7 @@ func (db sqlitePersistence) SaveActivityCenterNotification(notification *Activit
 		_, err = tx.Exec(`UPDATE activity_center_states SET has_seen = 0, updated_at = ?`, notification.UpdatedAt)
 	}
 
-	return n, nil
+	return n, err
 }
 
 func (db sqlitePersistence) parseRowFromTableActivityCenterNotification(rows *sql.Rows, withNotification func(notification *ActivityCenterNotification)) ([]*ActivityCenterNotification, error) {

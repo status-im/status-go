@@ -1176,6 +1176,99 @@ func (db sqlitePersistence) SetThreadCreator(threadID, chatID, creatorID string)
 	return db.setThreadCreator(tx, threadID, chatID, creatorID)
 }
 
+// ClaimThreadStartNotification reports whether message is the earliest message
+// from someone else in a thread started on ownID's message by someone else,
+// and records it so the parent author is notified only once per thread.
+// It returns the thread's stored parent message ID when claimed. Threads whose
+// creator is unknown are skipped, since the parent author may have created them.
+func (db sqlitePersistence) ClaimThreadStartNotification(message *common.Message, ownID string) (string, bool, error) {
+	return claimThreadStartNotification(db.db, message, ownID)
+}
+
+func (db sqlitePersistence) ClaimThreadStartNotificationAndSave(message *common.Message, ownID string, notification *ActivityCenterNotification) (bool, error) {
+	tx, err := db.db.BeginTx(context.Background(), &sql.TxOptions{})
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, claimed, err := claimThreadStartNotification(tx, message, ownID)
+	if err != nil || !claimed {
+		return claimed, err
+	}
+	if _, err := db.saveActivityCenterNotification(tx, notification, true); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+type threadStartNotificationQueryer interface {
+	QueryRow(query string, args ...interface{}) *sql.Row
+}
+
+func claimThreadStartNotification(queryer threadStartNotificationQueryer, message *common.Message, ownID string) (string, bool, error) {
+	var parentMessageID string
+	err := queryer.QueryRow(`UPDATE threads SET parent_author_notified = TRUE
+		WHERE thread_id = ? AND chat_id = ? AND NOT parent_author_notified AND NOT deleted
+			AND NOT creator_pending AND creator_id NOT IN ('', ?)
+			AND EXISTS (
+				SELECT 1 FROM user_messages parent
+				WHERE parent.id = threads.parent_message_id AND parent.local_chat_id = threads.chat_id
+					AND parent.source = ? AND NOT parent.deleted AND NOT parent.deleted_for_me)
+			AND NOT EXISTS (
+				SELECT 1 FROM user_messages earlier
+				WHERE earlier.thread_id = threads.thread_id AND earlier.local_chat_id = threads.chat_id
+					AND earlier.source != ? AND earlier.id != ?
+					AND (earlier.clock_value < ? OR (earlier.clock_value = ? AND earlier.id < ?)))
+		RETURNING parent_message_id`,
+		message.GetThreadId(), message.LocalChatID, ownID, ownID, ownID, message.ID,
+		message.Clock, message.Clock, message.ID).Scan(&parentMessageID)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, common.ErrRecordNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return parentMessageID, true, nil
+}
+
+func (db sqlitePersistence) unnotifiedThreadIDsByParent(chatID, parentMessageID, ownID string) ([]string, error) {
+	rows, err := db.db.Query(`SELECT thread_id FROM threads
+		WHERE chat_id = ? AND parent_message_id = ? AND NOT parent_author_notified
+			AND NOT deleted AND NOT creator_pending AND creator_id NOT IN ('', ?)`,
+		chatID, parentMessageID, ownID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var threadIDs []string
+	for rows.Next() {
+		var threadID string
+		if err := rows.Scan(&threadID); err != nil {
+			return nil, err
+		}
+		threadIDs = append(threadIDs, threadID)
+	}
+	return threadIDs, rows.Err()
+}
+
+// EarliestThreadMessageIDFromOthers returns the ID of the earliest message in
+// a thread that was not sent by ownID, in the order ClaimThreadStartNotification uses.
+func (db sqlitePersistence) EarliestThreadMessageIDFromOthers(chatID, threadID, ownID string) (string, error) {
+	var id string
+	err := db.db.QueryRow(`SELECT id FROM user_messages
+		WHERE local_chat_id = ? AND thread_id = ? AND source != ?
+		ORDER BY clock_value, id LIMIT 1`, chatID, threadID, ownID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, common.ErrRecordNotFound) {
+		return "", nil
+	}
+	return id, err
+}
+
 func (db sqlitePersistence) UpdateThreadMetadata(chatID, threadID, name string, clock uint64) (bool, error) {
 	result, err := db.db.Exec(
 		`UPDATE threads SET name = ?, metadata_clock = ?
