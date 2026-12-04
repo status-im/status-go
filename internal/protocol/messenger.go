@@ -3218,29 +3218,51 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 	}
 
 	if mayStartThreadOnOwnMessage {
-		// Someone else starting a thread on the user's message notifies them
-		// once, unless that first message already mentions or replies to them.
-		parentMessageID, claimed, err := m.persistence.ClaimThreadStartNotification(message, ownID)
-		if err != nil {
-			return err
-		}
-		if claimed && !isNotification {
-			parent, err := m.persistence.MessageByID(parentMessageID)
+		if !isNotification {
+			thread, err := m.persistence.ThreadByID(chat.ID, message.GetThreadId())
+			if errors.Is(err, common.ErrRecordNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if thread.Deleted || thread.CreatorPending || thread.CreatorID == "" || thread.CreatorID == ownID {
+				return nil
+			}
+			parent, err := m.persistence.MessageByID(thread.ParentMessageID)
+			if errors.Is(err, common.ErrRecordNotFound) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
 			if err := m.prepareMessage(parent, m.httpServer); err != nil {
 				return err
 			}
-			responseTo = parent
-			isNotification, notificationType = true, ActivityCenterNotificationTypeReply
+			notification, err := m.buildMessageActivityCenterNotification(
+				chat, message, parent, ActivityCenterNotificationTypeReply)
+			if err != nil {
+				return err
+			}
+			claimed, err := m.persistence.ClaimThreadStartNotificationAndSave(message, ownID, notification)
+			if err != nil || !claimed {
+				return err
+			}
+			return m.appendActivityCenterNotification(r.Response, notification)
 		}
 	}
 	if !isNotification {
 		return nil
 	}
 
-	return m.addMessageActivityCenterNotification(r.Response, chat, message, responseTo, notificationType)
+	if err := m.addMessageActivityCenterNotification(r.Response, chat, message, responseTo, notificationType); err != nil {
+		return err
+	}
+	if mayStartThreadOnOwnMessage {
+		_, _, err := m.persistence.ClaimThreadStartNotification(message, ownID)
+		return err
+	}
+	return nil
 }
 
 // notifyThreadStartAfterCreation notifies the parent author once a thread's
@@ -3259,22 +3281,38 @@ func (m *Messenger) notifyThreadStartAfterCreation(response *MessengerResponse, 
 	if err != nil {
 		return err
 	}
+	thread, err := m.persistence.ThreadByID(chat.ID, threadID)
+	if errors.Is(err, common.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if thread.Deleted || thread.CreatorPending || thread.CreatorID == "" || thread.CreatorID == ownID {
+		return nil
+	}
 	if chat.CommunityChat() {
 		ok, err := m.isCommunityJoinedBeforeClock(m.identity.PublicKey, chat.CommunityID, message.Clock)
 		if err != nil || !ok {
 			return nil
 		}
 	}
-	parentMessageID, claimed, err := m.persistence.ClaimThreadStartNotification(message, ownID)
-	if err != nil || !claimed || message.Deleted || message.DeletedForMe {
-		return err
+	if message.Deleted || message.DeletedForMe {
+		return nil
 	}
 	// The message may already have notified the user, e.g. as a mention.
 	existing, err := m.persistence.GetActivityCenterNotificationByID(activityCenterMessageNotificationID(message))
-	if err != nil || existing != nil {
+	if err != nil {
 		return err
 	}
-	parent, err := m.persistence.MessageByID(parentMessageID)
+	if existing != nil {
+		_, _, err := m.persistence.ClaimThreadStartNotification(message, ownID)
+		return err
+	}
+	parent, err := m.persistence.MessageByID(thread.ParentMessageID)
+	if errors.Is(err, common.ErrRecordNotFound) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -3284,7 +3322,15 @@ func (m *Messenger) notifyThreadStartAfterCreation(response *MessengerResponse, 
 	if err := m.prepareMessage(parent, m.httpServer); err != nil {
 		return err
 	}
-	return m.addMessageActivityCenterNotification(response, chat, message, parent, ActivityCenterNotificationTypeReply)
+	notification, err := m.buildMessageActivityCenterNotification(chat, message, parent, ActivityCenterNotificationTypeReply)
+	if err != nil {
+		return err
+	}
+	claimed, err := m.persistence.ClaimThreadStartNotificationAndSave(message, ownID, notification)
+	if err != nil || !claimed {
+		return err
+	}
+	return m.appendActivityCenterNotification(response, notification)
 }
 
 // activityCenterMessageNotificationID uses the album ID for images, so an album
@@ -3297,24 +3343,32 @@ func activityCenterMessageNotificationID(message *common.Message) cryptotypes.He
 }
 
 func (m *Messenger) addMessageActivityCenterNotification(response *MessengerResponse, chat *Chat, message *common.Message, responseTo *common.Message, notificationType ActivityCenterType) error {
+	notification, err := m.buildMessageActivityCenterNotification(chat, message, responseTo, notificationType)
+	if err != nil {
+		return err
+	}
+	return m.addActivityCenterNotification(response, notification, nil)
+}
+
+func (m *Messenger) buildMessageActivityCenterNotification(chat *Chat, message *common.Message, responseTo *common.Message, notificationType ActivityCenterType) (*ActivityCenterNotification, error) {
 	image := message.GetImage()
 	var albumMessages = []*common.Message{}
 	if image != nil && image.GetAlbumId() != "" {
 		album, err := m.persistence.albumMessages(message.LocalChatID, image.AlbumId)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if m.httpServer != nil {
 			err = m.prepareMessagesList(album)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
 
 		albumMessages = album
 	}
 
-	notification := &ActivityCenterNotification{
+	return &ActivityCenterNotification{
 		ID:            activityCenterMessageNotificationID(message),
 		Name:          chat.Name,
 		Message:       message,
@@ -3327,9 +3381,7 @@ func (m *Messenger) addMessageActivityCenterNotification(response *MessengerResp
 		UpdatedAt:     m.GetCurrentTimeInMillis(),
 		AlbumMessages: albumMessages,
 		Read:          message.Seen,
-	}
-
-	return m.addActivityCenterNotification(response, notification, nil)
+	}, nil
 }
 
 func (m *Messenger) buildMessageState() *ReceivedMessageState {

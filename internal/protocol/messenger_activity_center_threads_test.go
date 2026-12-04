@@ -478,6 +478,64 @@ func TestClaimThreadStartNotification(t *testing.T) {
 	require.NoError(t, p.UpsertThread(threadID, testPK, threadID, "Thread"))
 	require.NoError(t, p.SetThreadCreator(threadID, testPK, "other"))
 
+	t.Run("same clock uses the ID tie-breaker", func(t *testing.T) {
+		tieThreadID := "tie-parent"
+		tieParent := message(tieThreadID, "me", 10)
+		tieParent.ThreadId = nil
+		lowerID := message("0x01", "other", 11)
+		lowerID.ThreadId = &tieThreadID
+		higherID := message("0x02", "other", 11)
+		higherID.ThreadId = &tieThreadID
+		require.NoError(t, p.SaveMessages([]*common.Message{tieParent, higherID, lowerID}))
+		require.NoError(t, p.UpsertThread(tieThreadID, testPK, tieThreadID, "Tie"))
+		require.NoError(t, p.SetThreadCreator(tieThreadID, testPK, "other"))
+		firstID, err := p.EarliestThreadMessageIDFromOthers(testPK, tieThreadID, "me")
+		require.NoError(t, err)
+		require.Equal(t, lowerID.ID, firstID)
+		_, claimed, err := p.ClaimThreadStartNotification(higherID, "me")
+		require.NoError(t, err)
+		require.False(t, claimed, "the lexically earlier ID is the first message")
+		parentID, claimed, err := p.ClaimThreadStartNotification(lowerID, "me")
+		require.NoError(t, err)
+		require.True(t, claimed)
+		require.Equal(t, tieThreadID, parentID)
+	})
+
+	t.Run("notification failure rolls back the claim", func(t *testing.T) {
+		failureThreadID := "failure-parent"
+		failureParent := message(failureThreadID, "me", 20)
+		failureParent.ThreadId = nil
+		failureMessage := message("failure-reply", "other", 21)
+		failureMessage.ID = "0x0000000000000000000000000000000000000000000000000000000000000003"
+		failureMessage.ThreadId = &failureThreadID
+		require.NoError(t, p.SaveMessages([]*common.Message{failureParent, failureMessage}))
+		require.NoError(t, p.UpsertThread(failureThreadID, testPK, failureThreadID, "Failure"))
+		require.NoError(t, p.SetThreadCreator(failureThreadID, testPK, "other"))
+
+		invalid := &ActivityCenterNotification{
+			ID:        types.FromHex(failureMessage.ID),
+			Timestamp: 1,
+			Message:   failureMessage,
+			ChatID:    testPK,
+		}
+		claimed, err := p.ClaimThreadStartNotificationAndSave(failureMessage, "me", invalid)
+		require.ErrorIs(t, err, ErrInvalidActivityCenterNotification)
+		require.False(t, claimed)
+
+		valid := &ActivityCenterNotification{
+			ID:        types.FromHex(failureMessage.ID),
+			Type:      ActivityCenterNotificationTypeReply,
+			Timestamp: 1,
+			ChatID:    testPK,
+		}
+		claimed, err = p.ClaimThreadStartNotificationAndSave(failureMessage, "me", valid)
+		require.NoError(t, err)
+		require.True(t, claimed, "a failed save must leave the claim available")
+		stored, err := p.GetActivityCenterNotificationByID(valid.ID)
+		require.NoError(t, err)
+		require.NotNil(t, stored)
+	})
+
 	_, claimed, err := p.ClaimThreadStartNotification(later, "me")
 	require.NoError(t, err)
 	require.False(t, claimed, "an earlier message from others exists")

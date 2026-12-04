@@ -295,14 +295,9 @@ func (m *Messenger) addActivityCenterNotification(response *MessengerResponse, n
 		return err
 	}
 
-	state, err := m.persistence.GetActivityCenterState()
-	if err != nil {
-		m.logger.Error("failed to obtain activity center state", zap.Error(err))
+	if err := m.appendActivityCenterNotification(response, notification); err != nil {
 		return err
 	}
-	m.populateActivityCenterThreadNames([]*ActivityCenterNotification{notification})
-	response.AddActivityCenterNotification(notification)
-	response.SetActivityCenterState(state)
 
 	if syncAction != nil {
 		//TODO a way to pass context
@@ -312,6 +307,18 @@ func (m *Messenger) addActivityCenterNotification(response *MessengerResponse, n
 			return err
 		}
 	}
+	return nil
+}
+
+func (m *Messenger) appendActivityCenterNotification(response *MessengerResponse, notification *ActivityCenterNotification) error {
+	state, err := m.persistence.GetActivityCenterState()
+	if err != nil {
+		m.logger.Error("failed to obtain activity center state", zap.Error(err))
+		return err
+	}
+	m.populateActivityCenterThreadNames([]*ActivityCenterNotification{notification})
+	response.AddActivityCenterNotification(notification)
+	response.SetActivityCenterState(state)
 	return nil
 }
 
