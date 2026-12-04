@@ -1445,15 +1445,15 @@ func (b *StatusBackend) isCurrentAccountOpen(keyUID string) (bool, error) {
 // failed restart ends the session and tears down what the restart opened, and no login
 // begins until then. A session logged out before the restart is not restarted.
 func (b *StatusBackend) restartNodeAfterReEncryption(acc *multiaccounts.Account, password string, state LoginStateKind, seq uint64) {
-	if !b.loginState.restartStarted(state, seq) {
-		b.logger.Info("session logged out during re-encryption, not restarting the node")
-		return
-	}
 	tornDownNodeRan := false
 	defer func() {
 		b.loginState.restartEnded(seq)
 		b.sendTeardownNodeStopped(tornDownNodeRan)
 	}()
+	if !b.loginState.restartStarted(state, seq) {
+		b.logger.Info("session logged out during re-encryption, not restarting the node")
+		return
+	}
 
 	err := b.StopNode()
 	if err != nil {
@@ -1474,6 +1474,22 @@ func (b *StatusBackend) restartNodeAfterReEncryption(acc *multiaccounts.Account,
 		return
 	}
 	b.startTokenManager()
+}
+
+// reEncryptionRestart opens the node restart window of the open profile's session before
+// the re-encryption exports its databases, so a logout meanwhile orphans the session and
+// no login opens the databases until the window ends. It returns the restart step to run
+// after the re-encryption, nil for a profile that isn't open, and the window's end when
+// no restart runs.
+func (b *StatusBackend) reEncryptionRestart(acc *multiaccounts.Account, isCurrentAccount bool) (restartWith func(password string) func(), endWithoutRestart func()) {
+	if !isCurrentAccount {
+		return func(string) func() { return nil }, func() {}
+	}
+	state, seq := b.loginState.restartWindowStarted()
+	restartWith = func(password string) func() {
+		return func() { b.restartNodeAfterReEncryption(acc, password, state, seq) }
+	}
+	return restartWith, func() { b.loginState.restartEnded(seq) }
 }
 
 // endRestartedSession ends session seq after its node failed to restart, and tears down
@@ -1514,13 +1530,12 @@ func (b *StatusBackend) migrateProfileToDEK(keyUID, oldKEK, newKEK string) (rest
 	if err != nil {
 		return nil, err
 	}
-	state, seq := b.loginState.snapshot()
-	restartWith := func(password string) func() {
-		if !isCurrentAccount {
-			return nil
+	restartWith, endWithoutRestart := b.reEncryptionRestart(acc, isCurrentAccount)
+	defer func() {
+		if restart == nil {
+			endWithoutRestart()
 		}
-		return func() { b.restartNodeAfterReEncryption(acc, password, state, seq) }
-	}
+	}()
 
 	appDBPath, err := b.getAppDBPath(keyUID)
 	if err != nil {
@@ -1661,13 +1676,12 @@ func (b *StatusBackend) rekeyProfile(keyUID, oldKEK, newKEK string) (restart fun
 	if err != nil {
 		return nil, err
 	}
-	state, seq := b.loginState.snapshot()
-	restartWith := func(password string) func() {
-		if !isCurrentAccount {
-			return nil
+	restartWith, endWithoutRestart := b.reEncryptionRestart(acc, isCurrentAccount)
+	defer func() {
+		if restart == nil {
+			endWithoutRestart()
 		}
-		return func() { b.restartNodeAfterReEncryption(acc, password, state, seq) }
-	}
+	}()
 
 	newDEK, err := envelope.Generate()
 	if err != nil {

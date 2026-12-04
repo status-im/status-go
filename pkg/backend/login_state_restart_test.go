@@ -177,3 +177,68 @@ func (s *LoginStateSuite) TestAPairingLoginIsRefusedDuringTheReEncryptionRestart
 	s.Require().Equal(LoginStateLoggedIn, state.State)
 	s.Require().Equal(uint64(1), state.Seq)
 }
+
+func (s *LoginStateSuite) TestALogoutAndLoginDuringTheReEncryptionExportLeaveNoSessionWithoutANode() {
+	keyUID := s.createAccountAndLogin()
+	var acceptErr error
+	var during LoginState
+	loginDone := make(chan struct{})
+	reEncryptionCrashHook = func(stage string) error {
+		if stage != "rekey:keystore-reencrypted" {
+			return nil
+		}
+		s.Require().NoError(s.backend.Logout())
+		s.backend.UpdateRootDataDir(s.rootDir)
+		var seq uint64
+		seq, acceptErr = s.backend.AcceptLoginRequest()
+		during = s.backend.LoginState()
+		if acceptErr != nil {
+			close(loginDone)
+			return nil
+		}
+		// The login waits for the re-encryption at its profile repair.
+		go func() {
+			defer close(loginDone)
+			_ = s.backend.LoginAccount(seq, &requests.Login{KeyUID: keyUID, Password: testPassword})
+		}()
+		return nil
+	}
+	s.T().Cleanup(func() { reEncryptionCrashHook = nil })
+
+	s.Require().NoError(s.backend.ChangeDatabasePassword(keyUID, testPassword, rekeyedPassword, true))
+	<-loginDone
+
+	s.Require().ErrorIs(acceptErr, ErrLoginInProgress, "no login is accepted while the re-encryption may swap the databases")
+	s.Require().Equal(LoginStateNone, during.State)
+	s.Require().True(during.EndingLoggedOut, "the logged out session ends with the re-encryption")
+	state := s.backend.LoginState()
+	s.Require().Equal(LoginStateNone, state.State, "no session is left logged in without a node")
+	s.Require().False(state.EndingLoggedOut)
+	s.Require().False(s.backend.IsNodeRunning())
+	s.requireDBsClosed()
+
+	seq := s.acceptLogin()
+	s.Require().NoError(s.backend.LoginAccount(seq, &requests.Login{KeyUID: keyUID, Password: rekeyedPassword}))
+	s.Require().Equal(LoginStateLoggedIn, s.backend.LoginState().State)
+	s.Require().True(s.backend.IsNodeRunning())
+}
+
+func (s *LoginStateSuite) TestALoginAfterALogoutAtTheDatabaseSwapIsRefused() {
+	keyUID := s.createAccountAndLogin()
+	var acceptErr error
+	s.restartingAfterReEncryption(func() {
+		s.Require().NoError(s.backend.Logout())
+		s.backend.UpdateRootDataDir(s.rootDir)
+		_, acceptErr = s.backend.AcceptLoginRequest()
+	})
+
+	s.Require().NoError(s.backend.ChangeDatabasePassword(keyUID, testPassword, rekeyedPassword, true))
+
+	s.Require().ErrorIs(acceptErr, ErrLoginInProgress, "no login opens the databases the re-encryption swaps")
+	s.Require().Equal(LoginStateNone, s.backend.LoginState().State)
+	s.Require().False(s.backend.LoginState().EndingLoggedOut)
+	s.Require().False(s.backend.IsNodeRunning())
+	seq := s.acceptLogin()
+	s.Require().NoError(s.backend.LoginAccount(seq, &requests.Login{KeyUID: keyUID, Password: rekeyedPassword}))
+	s.Require().Equal(LoginStateLoggedIn, s.backend.LoginState().State)
+}
