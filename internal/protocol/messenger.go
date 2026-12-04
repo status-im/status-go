@@ -3240,6 +3240,57 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 		return nil
 	}
 
+	return m.addMessageActivityCenterNotification(r.Response, chat, message, responseTo, notificationType)
+}
+
+// notifyThreadStartAfterCreation notifies the parent author once a thread's
+// creator is known, when someone else's first message arrived before the
+// creation metadata and could not be attributed yet.
+func (m *Messenger) notifyThreadStartAfterCreation(response *MessengerResponse, chat *Chat, threadID string) error {
+	if !m.featureFlags.Threads || !chatShowsMentionAndReplyActivityCenterNotifications(chat) {
+		return nil
+	}
+	ownID := m.myHexIdentity()
+	messageID, err := m.persistence.EarliestThreadMessageIDFromOthers(chat.ID, threadID, ownID)
+	if err != nil || messageID == "" {
+		return err
+	}
+	message, err := m.persistence.MessageByID(messageID)
+	if err != nil {
+		return err
+	}
+	if chat.CommunityChat() {
+		ok, err := m.isCommunityJoinedBeforeClock(m.identity.PublicKey, chat.CommunityID, message.Clock)
+		if err != nil || !ok {
+			return nil
+		}
+	}
+	parentMessageID, claimed, err := m.persistence.ClaimThreadStartNotification(message, ownID)
+	if err != nil || !claimed || message.Deleted || message.DeletedForMe {
+		return err
+	}
+	responseTo, err := m.persistence.replyTarget(chat.ID, message.ResponseTo)
+	if err != nil {
+		return err
+	}
+	// That message already notified the user if it mentions or replies to them.
+	if notified, _ := showMentionOrReplyActivityCenterNotification(m.identity.PublicKey, message, chat, responseTo); notified {
+		return nil
+	}
+	parent, err := m.persistence.MessageByID(parentMessageID)
+	if err != nil {
+		return err
+	}
+	if err := m.prepareMessage(message, m.httpServer); err != nil {
+		return err
+	}
+	if err := m.prepareMessage(parent, m.httpServer); err != nil {
+		return err
+	}
+	return m.addMessageActivityCenterNotification(response, chat, message, parent, ActivityCenterNotificationTypeReply)
+}
+
+func (m *Messenger) addMessageActivityCenterNotification(response *MessengerResponse, chat *Chat, message *common.Message, responseTo *common.Message, notificationType ActivityCenterType) error {
 	// Use albumId as notificationId to prevent multiple notifications
 	// for same message with multiple images
 	var notificationID string
@@ -3279,7 +3330,7 @@ func (r *ReceivedMessageState) addNewActivityCenterNotification(publicKey ecdsa.
 		Read:          message.Seen,
 	}
 
-	return m.addActivityCenterNotification(r.Response, notification, nil)
+	return m.addActivityCenterNotification(response, notification, nil)
 }
 
 func (m *Messenger) buildMessageState() *ReceivedMessageState {
