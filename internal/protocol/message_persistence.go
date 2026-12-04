@@ -1190,7 +1190,7 @@ func (db sqlitePersistence) ClaimThreadStartNotificationAndSave(message *common.
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	_, claimed, err := claimThreadStartNotification(tx, message, ownID)
 	if err != nil || !claimed {
@@ -1233,6 +1233,27 @@ func claimThreadStartNotification(queryer threadStartNotificationQueryer, messag
 		return "", false, err
 	}
 	return parentMessageID, true, nil
+}
+
+func (db sqlitePersistence) unnotifiedThreadIDsByParent(chatID, parentMessageID, ownID string) ([]string, error) {
+	rows, err := db.db.Query(`SELECT thread_id FROM threads
+		WHERE chat_id = ? AND parent_message_id = ? AND NOT parent_author_notified
+			AND NOT deleted AND NOT creator_pending AND creator_id NOT IN ('', ?)`,
+		chatID, parentMessageID, ownID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var threadIDs []string
+	for rows.Next() {
+		var threadID string
+		if err := rows.Scan(&threadID); err != nil {
+			return nil, err
+		}
+		threadIDs = append(threadIDs, threadID)
+	}
+	return threadIDs, rows.Err()
 }
 
 // EarliestThreadMessageIDFromOthers returns the ID of the earliest message in
