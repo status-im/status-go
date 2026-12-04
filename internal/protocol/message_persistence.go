@@ -2730,47 +2730,75 @@ func (db sqlitePersistence) AllMessagesForBackup() ([]*protobuf.BackedUpMessage,
 	return result, nil
 }
 
-func (db sqlitePersistence) saveBackedUpMessages(messages []*protobuf.BackedUpMessage) error {
+func (db sqlitePersistence) SaveBackedUpMessages(messages []*protobuf.BackedUpMessage) error {
+	return db.saveBackedUpMessages(messages, false)
+}
+
+// SaveMissingBackedUpMessages merges backup messages without replacing local copies
+// or restoring messages covered by the receiving chat's history cutoff.
+func (db sqlitePersistence) SaveMissingBackedUpMessages(messages []*protobuf.BackedUpMessage) error {
+	return db.saveBackedUpMessages(messages, true)
+}
+
+func (db sqlitePersistence) saveBackedUpMessages(messages []*protobuf.BackedUpMessage, onlyMissing bool) error {
 	if len(messages) == 0 {
 		return nil
 	}
 
-	tx, err := db.db.BeginTx(context.Background(), &sql.TxOptions{})
+	tx, err := db.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err == nil {
-			err = tx.Commit()
-			return
-		}
-		// don't shadow original error
-		_ = tx.Rollback()
-	}()
+	defer tx.Rollback()
 
 	query := sqlutil.In("INSERT OR REPLACE INTO user_messages("+userMessagesAllFields+") VALUES (%s)", db.tableUserMessagesAllFieldsCount())
+	if onlyMissing {
+		query = sqlutil.In("INSERT INTO user_messages("+userMessagesAllFields+") SELECT %s", db.tableUserMessagesAllFieldsCount()) + `
+			WHERE NOT EXISTS (
+				SELECT 1 FROM chats
+				WHERE id = ? AND deleted_at_clock_value > 0 AND deleted_at_clock_value >= ?
+			)
+			ON CONFLICT(id) DO NOTHING`
+	}
 	stmt, err := tx.Prepare(query)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
+	inserted := make([]*protobuf.BackedUpMessage, 0, len(messages))
 	for _, msg := range messages {
-		allValues, err := db.backedUpMessageToUserMessageValues(msg)
+		values, err := db.backedUpMessageToUserMessageValues(msg)
 		if err != nil {
 			return err
 		}
+		if onlyMissing {
+			values = append(values, msg.GetChatId(), msg.GetClock())
+		}
 
-		_, err = stmt.Exec(allValues...)
+		result, err := stmt.Exec(values...)
 		if err != nil {
 			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count > 0 {
+			inserted = append(inserted, msg)
 		}
 	}
 
-	return nil
+	if err := db.saveBackedUpPinMessages(tx, inserted); err != nil {
+		return err
+	}
+	if err := db.saveBackedUpEmojiReactions(tx, inserted); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-func (db sqlitePersistence) saveBackedUpPinMessages(messages []*protobuf.BackedUpMessage) error {
+func (db sqlitePersistence) saveBackedUpPinMessages(tx *sql.Tx, messages []*protobuf.BackedUpMessage) error {
 	pinMessages := make([]*common.PinMessage, 0)
 
 	for _, msg := range messages {
@@ -2797,61 +2825,12 @@ func (db sqlitePersistence) saveBackedUpPinMessages(messages []*protobuf.BackedU
 		return nil
 	}
 
-	return db.SavePinMessages(pinMessages)
-}
-
-func (db sqlitePersistence) SaveBackedUpMessages(messages []*protobuf.BackedUpMessage) error {
-	if len(messages) == 0 {
-		return nil
-	}
-
-	err := db.saveBackedUpMessages(messages)
-	if err != nil {
-		return err
-	}
-
-	err = db.saveBackedUpPinMessages(messages)
-	if err != nil {
-		return err
-	}
-
-	// Save emoji reactions attached to backed up messages
-	err = db.saveBackedUpEmojiReactions(messages)
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-// SaveMissingBackedUpMessages saves only the backed up messages this device doesn't have yet, so the local copies
-// (and their local state like edits, deletions, pins and reactions) of messages that already exist are preserved.
-func (db sqlitePersistence) SaveMissingBackedUpMessages(messages []*protobuf.BackedUpMessage) error {
-	if len(messages) == 0 {
-		return nil
-	}
-
-	ids := make([]string, 0, len(messages))
-	for _, msg := range messages {
-		ids = append(ids, msg.GetId())
-	}
-	existing, err := db.MessagesExist(ids)
-	if err != nil {
-		return err
-	}
-
-	missing := make([]*protobuf.BackedUpMessage, 0, len(messages))
-	for _, msg := range messages {
-		if !existing[msg.GetId()] {
-			missing = append(missing, msg)
-		}
-	}
-	return db.SaveBackedUpMessages(missing)
+	return db.savePinMessages(tx, pinMessages)
 }
 
 // saveBackedUpEmojiReactions persists emoji reactions found on backed up messages.
 // Only non-retracted reactions are included in backups, so we store them directly.
-func (db sqlitePersistence) saveBackedUpEmojiReactions(messages []*protobuf.BackedUpMessage) error {
+func (db sqlitePersistence) saveBackedUpEmojiReactions(tx *sql.Tx, messages []*protobuf.BackedUpMessage) error {
 	reactions := make([]*EmojiReaction, 0)
 	for _, msg := range messages {
 		if len(msg.EmojiReactions) == 0 {
@@ -2875,23 +2854,23 @@ func (db sqlitePersistence) saveBackedUpEmojiReactions(messages []*protobuf.Back
 	if len(reactions) == 0 {
 		return nil
 	}
-	return db.SaveEmojiReactions(reactions)
+	return saveEmojiReactions(tx, reactions)
 }
 
 // SaveEmojiReactions persists multiple emoji reactions efficiently in a single transaction.
-func (db sqlitePersistence) SaveEmojiReactions(reactions []*EmojiReaction) (err error) {
+func (db sqlitePersistence) SaveEmojiReactions(reactions []*EmojiReaction) error {
 	tx, err := db.db.Begin()
 	if err != nil {
-		return
+		return err
 	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		} else {
-			err = tx.Commit()
-		}
-	}()
+	defer tx.Rollback()
+	if err := saveEmojiReactions(tx, reactions); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+func saveEmojiReactions(tx *sql.Tx, reactions []*EmojiReaction) (err error) {
 	query := "INSERT INTO emoji_reactions(id,clock_value,source,emoji_id,message_id,chat_id,local_chat_id,retracted,emoji) VALUES (?,?,?,?,?,?,?,?,?)"
 	stmt, err := tx.Prepare(query)
 	if err != nil {
@@ -3493,12 +3472,7 @@ type insertPinMessagesQueries struct {
 	transaction *sql.Tx
 }
 
-func (db sqlitePersistence) buildPinMessageQueries() (*insertPinMessagesQueries, error) {
-	tx, err := db.db.BeginTx(context.Background(), nil)
-	if err != nil {
-		return nil, err
-	}
-
+func buildPinMessageQueries(tx *sql.Tx) (*insertPinMessagesQueries, error) {
 	queries := &insertPinMessagesQueries{}
 	// select
 	queries.selectStmt = "SELECT clock_value FROM pin_messages WHERE id = ?"
@@ -3516,6 +3490,7 @@ func (db sqlitePersistence) buildPinMessageQueries() (*insertPinMessagesQueries,
 	updateQuery := "UPDATE pin_messages SET pinned = ?, clock_value = ?, pinned_by = ? WHERE id = ?"
 	updateStmt, err := tx.Prepare(updateQuery)
 	if err != nil {
+		insertStmt.Close()
 		return nil, err
 	}
 	queries.updateStmt = updateStmt
@@ -3523,29 +3498,31 @@ func (db sqlitePersistence) buildPinMessageQueries() (*insertPinMessagesQueries,
 	return queries, nil
 }
 
-func (db sqlitePersistence) SavePinMessages(messages []*common.PinMessage) (err error) {
-	queries, err := db.buildPinMessageQueries()
+func (db sqlitePersistence) SavePinMessages(messages []*common.PinMessage) error {
+	tx, err := db.db.BeginTx(context.Background(), nil)
 	if err != nil {
-		return
+		return err
 	}
-	defer func() {
-		if err == nil {
-			err = queries.transaction.Commit()
-		} else {
-			// don't shadow original error
-			_ = queries.transaction.Rollback()
-		}
-		queries.updateStmt.Close()
-		queries.insertStmt.Close()
-	}()
-	for _, message := range messages {
-		_, err = db.savePinMessage(message, queries)
-		if err != nil {
-			return
-		}
+	defer tx.Rollback()
+	if err := db.savePinMessages(tx, messages); err != nil {
+		return err
 	}
+	return tx.Commit()
+}
 
-	return
+func (db sqlitePersistence) savePinMessages(tx *sql.Tx, messages []*common.PinMessage) error {
+	queries, err := buildPinMessageQueries(tx)
+	if err != nil {
+		return err
+	}
+	defer queries.updateStmt.Close()
+	defer queries.insertStmt.Close()
+	for _, message := range messages {
+		if _, err := db.savePinMessage(message, queries); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (db sqlitePersistence) savePinMessage(message *common.PinMessage, queries *insertPinMessagesQueries) (inserted bool, err error) {
@@ -3593,7 +3570,12 @@ func (db sqlitePersistence) savePinMessage(message *common.PinMessage, queries *
 }
 
 func (db sqlitePersistence) SavePinMessage(message *common.PinMessage) (inserted bool, err error) {
-	queries, err := db.buildPinMessageQueries()
+	tx, err := db.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	queries, err := buildPinMessageQueries(tx)
 	if err != nil {
 		return
 	}
