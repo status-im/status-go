@@ -718,14 +718,15 @@ func (api *PublicAPI) StartMessenger() (*protocol.MessengerResponse, error) {
 }
 
 func (api *PublicAPI) ConnectionStatus() messagingtypes.ConnectionStatus {
-	if api.service == nil || api.service.messaging == nil {
-		return messagingtypes.ConnectionStatus{
-			IsOnline: false,
-			State:    messagingtypes.ConnectionStateDisconnected,
+	if api.service != nil {
+		if messaging := api.service.currentMessaging(); messaging != nil {
+			return messaging.ConnectionStatus()
 		}
 	}
-
-	return api.service.messaging.ConnectionStatus()
+	return messagingtypes.ConnectionStatus{
+		IsOnline: false,
+		State:    messagingtypes.ConnectionStateDisconnected,
+	}
 }
 
 func (api *PublicAPI) SetUserStatus(ctx context.Context, status int, customText string) error {
@@ -1230,15 +1231,15 @@ func (api *PublicAPI) Peers() messagingtypes.PeerStats {
 
 // GetTrafficReport tells what Waku moved over libp2p, by protocol and by peer.
 func (api *PublicAPI) GetTrafficReport() messagingtypes.TrafficReport {
-	return api.service.messaging.TrafficReport()
+	return api.service.currentMessaging().TrafficReport()
 }
 
 func (api *PublicAPI) ResetTrafficStats() {
-	api.service.messaging.ResetTrafficStats()
+	api.service.currentMessaging().ResetTrafficStats()
 }
 
 func (api *PublicAPI) PeerID() string {
-	return api.service.messaging.PeerID().String()
+	return api.service.currentMessaging().PeerID().String()
 }
 
 func (api *PublicAPI) ChangeIdentityImageShowTo(showTo settings.ProfilePicturesShowToType) error {

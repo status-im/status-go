@@ -1,0 +1,238 @@
+package ext
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/suite"
+	"go.uber.org/zap"
+
+	"github.com/status-im/status-go/internal/connection"
+	"github.com/status-im/status-go/internal/crypto"
+	"github.com/status-im/status-go/internal/db/appdatabase"
+	"github.com/status-im/status-go/internal/protocol"
+	"github.com/status-im/status-go/internal/testutils"
+	"github.com/status-im/status-go/internal/timesource"
+	messagingtypes "github.com/status-im/status-go/pkg/messaging/types"
+)
+
+type StartMessengerSuite struct {
+	suite.Suite
+
+	svc *Service
+}
+
+func TestStartMessengerSuite(t *testing.T) {
+	suite.Run(t, new(StartMessengerSuite))
+}
+
+func (s *StartMessengerSuite) SetupTest() {
+	s.svc = &Service{logger: zap.NewNop()}
+}
+
+type fakeMessaging struct {
+	starts   int
+	startErr error
+	onStop   func()
+	stopErr  error
+}
+
+func (m *fakeMessaging) Start() error {
+	m.starts++
+	return m.startErr
+}
+
+func (m *fakeMessaging) Stop() error {
+	if m.onStop != nil {
+		m.onStop()
+	}
+	return m.stopErr
+}
+
+func (m *fakeMessaging) Metrics() string { return "" }
+
+func (m *fakeMessaging) ConnectionStatus() messagingtypes.ConnectionStatus {
+	return messagingtypes.ConnectionStatus{}
+}
+
+func (m *fakeMessaging) TrafficReport() messagingtypes.TrafficReport {
+	return messagingtypes.TrafficReport{}
+}
+
+func (m *fakeMessaging) ResetTrafficStats() {}
+
+func (m *fakeMessaging) PeerID() peer.ID { return "" }
+
+type fakeMessenger struct {
+	starts    int
+	failStart bool
+}
+
+func (m *fakeMessenger) Start() (*protocol.MessengerResponse, error) {
+	m.starts++
+	if m.failStart {
+		return nil, errors.New("messenger start failed")
+	}
+	return &protocol.MessengerResponse{}, nil
+}
+
+func (m *fakeMessenger) ConnectionChanged(connection.State) {}
+
+func (m *fakeMessenger) StartRetrieveMessagesLoop(time.Duration, <-chan struct{}) {}
+
+func (s *StartMessengerSuite) TestARetriedStartDoesNotRestartMessaging() {
+	messaging := &fakeMessaging{}
+	s.svc.messaging = messaging
+	messenger := &fakeMessenger{failStart: true}
+	s.svc.messengerSeam = messenger
+
+	_, err := s.svc.StartMessenger()
+	s.Require().Error(err)
+
+	messenger.failStart = false
+	_, err = s.svc.StartMessenger()
+	s.Require().NoError(err)
+	s.Require().Equal(1, messaging.starts)
+	s.Require().Equal(2, messenger.starts)
+
+	response, err := s.svc.StartMessenger()
+	s.Require().NoError(err)
+	s.Require().True(response.IsEmpty(), "a start of a started messenger is a no-op")
+	s.Require().Equal(2, messenger.starts)
+
+	s.Require().NoError(s.svc.Stop())
+	s.svc.messaging = messaging
+	_, err = s.svc.StartMessenger()
+	s.Require().NoError(err)
+	s.Require().Equal(2, messaging.starts)
+}
+
+func (s *StartMessengerSuite) TestAStartAfterStopFailsWithoutPanicking() {
+	s.Require().NoError(s.svc.Stop())
+	s.Require().NotPanics(func() {
+		_, err := s.svc.StartMessenger()
+		s.Require().Error(err)
+	})
+}
+
+func (s *StartMessengerSuite) TestAStartDuringStopWaitsAndFindsNoMessaging() {
+	inStop := make(chan struct{})
+	release := make(chan struct{})
+	messaging := &fakeMessaging{onStop: func() {
+		close(inStop)
+		<-release
+	}}
+	s.svc.messaging = messaging
+	s.svc.messengerSeam = &fakeMessenger{}
+
+	stopDone := make(chan error)
+	go func() { stopDone <- s.svc.Stop() }()
+	<-inStop
+
+	locked := s.svc.startMu.TryLock()
+	if locked {
+		s.svc.startMu.Unlock()
+	}
+	s.Require().False(locked, "the teardown holds the lock a start takes, so a start waits for it")
+	close(release)
+	s.Require().NoError(<-stopDone)
+
+	_, err := s.svc.StartMessenger()
+	s.Require().Error(err, "the session is stopped: there is no messaging layer to start")
+	s.Require().Zero(messaging.starts)
+}
+
+func (s *StartMessengerSuite) TestAFailedMessagingStartStaysRetryable() {
+	messaging := &fakeMessaging{startErr: errors.New("messaging start failed")}
+	s.svc.messaging = messaging
+	messenger := &fakeMessenger{}
+	s.svc.messengerSeam = messenger
+
+	_, err := s.svc.StartMessenger()
+	s.Require().Error(err)
+	s.Require().Zero(messenger.starts)
+
+	messaging.startErr = nil
+	_, err = s.svc.StartMessenger()
+	s.Require().NoError(err)
+	s.Require().Equal(2, messaging.starts)
+	s.Require().Equal(1, messenger.starts)
+}
+
+func (s *StartMessengerSuite) TestAFailedStopKeepsMessagingStarted() {
+	messaging := &fakeMessaging{}
+	s.svc.messaging = messaging
+	s.svc.messengerSeam = &fakeMessenger{}
+	_, err := s.svc.StartMessenger()
+	s.Require().NoError(err)
+
+	messaging.stopErr = errors.New("stop failed")
+	s.Require().Error(s.svc.Stop())
+
+	_, err = s.svc.StartMessenger()
+	s.Require().NoError(err)
+	s.Require().Equal(1, messaging.starts, "the messaging layer that failed to stop is still running")
+}
+
+func (s *StartMessengerSuite) TestAFailedInitProtocolLeavesNothingToStart() {
+	notADir := filepath.Join(s.T().TempDir(), "file")
+	s.Require().NoError(os.WriteFile(notADir, nil, 0600))
+	s.svc.config.ShhextConfig.PFSEnabled = true
+	s.svc.config.RootDataDir = filepath.Join(notADir, "data")
+
+	messaging := &fakeMessaging{}
+	s.svc.messaging = messaging
+	s.svc.messengerSeam = &fakeMessenger{}
+
+	s.Require().Error(s.svc.InitProtocol(InitProtocolParams{}))
+
+	_, err := s.svc.StartMessenger()
+	s.Require().Error(err, "the stopped messaging layer is not started again")
+	s.Require().Zero(messaging.starts)
+}
+
+func (s *StartMessengerSuite) TestAFailedMessengerInitPublishesNothing() {
+	s.svc.config.ShhextConfig.PFSEnabled = true
+	s.svc.config.RootDataDir = s.T().TempDir()
+	appDB, err := testutils.SetupTestMemorySQLDB(appdatabase.DbInitializer{})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(appDB.Close()) })
+	// The messenger options can't read the settings, so the init fails after the
+	// messaging layer is built.
+	_, err = appDB.Exec(`ALTER TABLE settings RENAME TO settings_hidden`)
+	s.Require().NoError(err)
+	identity, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+
+	err = s.svc.InitProtocol(InitProtocolParams{Identity: identity, AppDB: appDB, TimeSource: timesource.DefaultService()})
+	s.Require().Error(err)
+
+	s.Require().Nil(s.svc.currentMessaging())
+	s.Require().Nil(s.svc.currentMessenger())
+	_, err = s.svc.StartMessenger()
+	s.Require().Error(err)
+}
+
+func (s *StartMessengerSuite) TestMessagingIsReadSafelyWhileStopping() {
+	s.svc.messaging = &fakeMessaging{}
+	api := NewPublicAPI(s.svc)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 1000; j++ {
+				_ = api.ConnectionStatus()
+			}
+		}()
+	}
+	s.Require().NoError(s.svc.Stop())
+	wg.Wait()
+	s.Require().Nil(s.svc.currentMessaging())
+}
