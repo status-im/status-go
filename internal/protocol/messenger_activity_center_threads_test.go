@@ -180,7 +180,7 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotificationWaitsFo
 	senderID := sender.myHexIdentity()
 	nextMessageID := 0
 
-	receiveBeforeCreation := func(rootText string) (string, *common.Message) {
+	receiveBeforeCreation := func(rootText string, mentioned bool) (string, *common.Message) {
 		root := buildTestMessage(*chat)
 		root.Text = rootText
 		response, err := receiver.SendChatMessage(context.Background(), root)
@@ -196,6 +196,7 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotificationWaitsFo
 		message.ThreadId = &rootID
 		message.New = true
 		message.ThreadMetadataCreationAuthorized = true
+		message.Mentioned = mentioned
 		s.Require().NoError(receiver.SaveMessages([]*common.Message{message}))
 		thread, err := receiver.persistence.ThreadByID(chat.ID, rootID)
 		s.Require().NoError(err)
@@ -203,7 +204,11 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotificationWaitsFo
 
 		state := &ReceivedMessageState{AllChats: receiver.allChats, Response: &MessengerResponse{}}
 		s.Require().NoError(state.addNewActivityCenterNotification(receiver.identity.PublicKey, receiver, message, nil))
-		s.Require().Empty(state.Response.ActivityCenterNotifications())
+		if mentioned {
+			s.Require().Len(state.Response.ActivityCenterNotifications(), 1)
+		} else {
+			s.Require().Empty(state.Response.ActivityCenterNotifications())
+		}
 		return rootID, message
 	}
 	handleCreation := func(rootID string, signer *ecdsa.PrivateKey) *MessengerResponse {
@@ -229,7 +234,7 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotificationWaitsFo
 	}
 
 	s.Run("created by someone else", func() {
-		rootID, message := receiveBeforeCreation("Release planning")
+		rootID, message := receiveBeforeCreation("Release planning", false)
 		notifications := handleCreation(rootID, sender.identity).ActivityCenterNotifications()
 		s.Require().Len(notifications, 1)
 		s.Require().Equal(ActivityCenterNotificationTypeReply, notifications[0].Type)
@@ -244,8 +249,35 @@ func (s *MessengerActivityCenterMessageSuite) TestThreadStartNotificationWaitsFo
 		s.Require().Empty(handleCreation(rootID, sender.identity).ActivityCenterNotifications())
 	})
 
+	// Whether the message already notified the user comes from the stored
+	// notification, not from the message's current content.
+	s.Run("mention removed by an edit", func() {
+		rootID, message := receiveBeforeCreation("Budget", true)
+		ids := []types.HexBytes{types.FromHex(message.ID)}
+		_, err := receiver.MarkActivityCenterNotificationsRead(context.Background(), ids, 0, false)
+		s.Require().NoError(err)
+		message.Mentioned = false
+		s.Require().NoError(receiver.SaveMessages([]*common.Message{message}))
+		s.Require().Empty(handleCreation(rootID, sender.identity).ActivityCenterNotifications())
+		stored, err := receiver.persistence.GetActivityCenterNotificationByID(ids[0])
+		s.Require().NoError(err)
+		s.Require().NotNil(stored)
+		s.Require().Equal(ActivityCenterNotificationTypeMention, stored.Type)
+		s.Require().True(stored.Read)
+	})
+
+	s.Run("mention added by an edit", func() {
+		rootID, message := receiveBeforeCreation("Offsite", false)
+		message.Mentioned = true
+		s.Require().NoError(receiver.SaveMessages([]*common.Message{message}))
+		notifications := handleCreation(rootID, sender.identity).ActivityCenterNotifications()
+		s.Require().Len(notifications, 1)
+		s.Require().Equal(ActivityCenterNotificationTypeReply, notifications[0].Type)
+		s.Require().Equal(rootID, notifications[0].ReplyMessage.ID)
+	})
+
 	s.Run("created by the parent author on another device", func() {
-		rootID, message := receiveBeforeCreation("Roadmap")
+		rootID, message := receiveBeforeCreation("Roadmap", false)
 		s.Require().Empty(handleCreation(rootID, receiver.identity).ActivityCenterNotifications())
 		thread, err := receiver.persistence.ThreadByID(chat.ID, rootID)
 		s.Require().NoError(err)
