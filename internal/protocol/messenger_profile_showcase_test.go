@@ -8,6 +8,7 @@ import (
 	"time"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/golang/protobuf/proto"
 
 	accsmanagementtypes "github.com/status-im/status-go/internal/accounts-management/types"
 	"github.com/status-im/status-go/internal/crypto"
@@ -141,6 +142,36 @@ func (s *TestMessengerProfileShowcase) waitForShowcaseCommunities(m *Messenger, 
 		"profile showcase with the expected communities not received",
 	)
 	s.Require().NoError(err)
+}
+
+func (s *TestMessengerProfileShowcase) TestResyncSkipsStaleProfileShowcasePreferences() {
+	preferences := &identity.ProfileShowcasePreferences{
+		Clock: 2,
+		SocialLinks: []*identity.ProfileShowcaseSocialLinkPreference{{
+			Text: "Status", URL: "https://status.app",
+			ShowcaseVisibility: identity.ProfileShowcaseVisibilityEveryone,
+		}},
+	}
+	s.Require().NoError(s.m.persistence.SaveProfileShowcasePreferences(preferences))
+
+	for _, clock := range []uint64{1, 2, 3} {
+		payload, err := proto.Marshal(&protobuf.SyncProfileShowcasePreferences{Clock: clock})
+		s.Require().NoError(err)
+		s.Require().NoError(s.m.HandleResyncRawMessages([]*protobuf.RawMessage{{
+			MessageType: protobuf.ApplicationMetadataMessage_SYNC_PROFILE_SHOWCASE_PREFERENCES,
+			Payload:     payload,
+		}}))
+
+		stored, err := s.m.GetProfileShowcasePreferences()
+		s.Require().NoError(err)
+		if clock <= preferences.Clock {
+			s.Require().Equal(preferences.Clock, stored.Clock)
+			s.Require().Equal(preferences.SocialLinks, stored.SocialLinks)
+		} else {
+			s.Require().Equal(clock, stored.Clock)
+			s.Require().Empty(stored.SocialLinks)
+		}
+	}
 }
 
 func (s *TestMessengerProfileShowcase) TestSaveAndGetProfileShowcasePreferences() {
