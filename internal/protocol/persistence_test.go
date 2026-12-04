@@ -67,12 +67,38 @@ func TestSaveMissingBackedUpMessagesPreservesExistingMessages(t *testing.T) {
 	defer db.Close()
 	p := newSQLitePersistence(db)
 
+	chat := CreatePublicChat(testPublicChatID, &testTimeSource{})
+	require.NoError(t, p.ClearHistory(chat, 2))
 	require.NoError(t, insertMinimalDeletedMessage(p, "existing"))
 
-	require.NoError(t, p.SaveMissingBackedUpMessages([]*protobuf.BackedUpMessage{
-		{Id: "existing", ChatId: testPublicChatID, Text: "backed-up-text", ContentType: int64(protobuf.ChatMessage_TEXT_PLAIN), MessageType: protobuf.MessageType_COMMUNITY_CHAT, Clock: 1, Timestamp: 1},
-		{Id: "missing", ChatId: testPublicChatID, Text: "backed-up-text", ContentType: int64(protobuf.ChatMessage_TEXT_PLAIN), MessageType: protobuf.MessageType_COMMUNITY_CHAT, Clock: 2, Timestamp: 2},
-	}))
+	backupMessage := func(id string, clock uint64) *protobuf.BackedUpMessage {
+		return &protobuf.BackedUpMessage{
+			Id: id, ChatId: testPublicChatID, Text: "backed-up-text", Clock: clock, Timestamp: clock,
+			ContentType: int64(protobuf.ChatMessage_TEXT_PLAIN), MessageType: protobuf.MessageType_COMMUNITY_CHAT,
+			PinnedBy:       "sender",
+			EmojiReactions: []*protobuf.BackedUpEmojiReaction{{Clock: clock, From: "sender", Emoji: "👍"}},
+		}
+	}
+	batch := []*protobuf.BackedUpMessage{
+		backupMessage("cleared", 1),
+		backupMessage("at-cutoff", 2),
+		backupMessage("existing", 3),
+		backupMessage("missing", 4),
+	}
+	require.NoError(t, p.SaveMissingBackedUpMessages(batch))
+	require.NoError(t, p.SaveMissingBackedUpMessages(batch))
+
+	restored, err := p.MessagesExist([]string{"cleared", "at-cutoff"})
+	require.NoError(t, err)
+	require.False(t, restored["cleared"])
+	require.False(t, restored["at-cutoff"])
+	for _, table := range []string{"pin_messages", "emoji_reactions"} {
+		var count int
+		require.NoError(t, db.QueryRow("SELECT count(*) FROM "+table+" WHERE message_id <> 'missing'").Scan(&count))
+		require.Zero(t, count)
+		require.NoError(t, db.QueryRow("SELECT count(*) FROM "+table+" WHERE message_id = 'missing'").Scan(&count))
+		require.Equal(t, 1, count)
+	}
 
 	existing, err := p.MessageByID("existing")
 	require.NoError(t, err)
