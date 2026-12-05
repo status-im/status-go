@@ -242,3 +242,17 @@ func (s *LoginStateSuite) TestALoginAfterALogoutAtTheDatabaseSwapIsRefused() {
 	s.Require().NoError(s.backend.LoginAccount(seq, &requests.Login{KeyUID: keyUID, Password: rekeyedPassword}))
 	s.Require().Equal(LoginStateLoggedIn, s.backend.LoginState().State)
 }
+
+func (s *LoginStateSuite) TestTheReEncryptionRestartWindowOpensOnlyForALoggedInSession() {
+	tracker := loginStateTracker{}
+	seq, err := tracker.begin(0, false)
+	s.Require().NoError(err)
+	s.Require().True(tracker.finish(seq, LoginStateLoggedIn, nil))
+	tracker.logOut()
+	state, windowSeq := tracker.restartWindowStarted()
+	s.Require().Equal(LoginStateNone, state)
+
+	_, err = tracker.begin(0, false)
+	s.Require().NoError(err, "with no session, the window gates no login")
+	tracker.restartEnded(windowSeq)
+}

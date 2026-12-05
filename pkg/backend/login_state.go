@@ -211,13 +211,17 @@ func (t *loginStateTracker) orphanNodeWasStopped(seq uint64) bool {
 	return t.orphanSeq == seq && t.orphanNodeRan
 }
 
-// restartWindowStarted marks the session's node restart before the re-encryption
-// exports the databases, and returns the state and seq it read. From then on no login
-// begins, and a logout orphans the session until restartEnded.
+// restartWindowStarted marks the logged-in session's node restart before the
+// re-encryption exports the databases, and returns the state and seq it read. From then
+// on no login begins, and a logout orphans the session until restartEnded. Two
+// re-encryptions of one session share its seq, so the first restart's end also ends the
+// second's window; the client never runs them concurrently.
 func (t *loginStateTracker) restartWindowStarted() (LoginStateKind, uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.restartSeq = t.seq
+	if t.state == LoginStateLoggedIn {
+		t.restartSeq = t.seq
+	}
 	return t.stateLocked(), t.seq
 }
 
