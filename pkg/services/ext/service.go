@@ -185,9 +185,8 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 	}
 
 	envelopeEventsConfig := &messagingtypes.EnvelopeEventsConfig{
-		MaxMessageDeliveryAttempts: s.config.ShhextConfig.MaxMessageDeliveryAttempts,
-		MailServerConfirmations:    s.config.ShhextConfig.MailServerConfirmations,
-		EnvelopeEventsHandler:      EnvelopeSignalHandler{session: signal.CurrentSession()},
+		MailServerConfirmations: s.config.ShhextConfig.MailServerConfirmations,
+		EnvelopeEventsHandler:   EnvelopeSignalHandler{session: signal.CurrentSession()},
 	}
 
 	tracer := trace.NewNoopTracer()

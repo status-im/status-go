@@ -12,7 +12,6 @@ type EnvelopeEventsHandler interface {
 }
 
 type EnvelopeEventsConfig struct {
-	EnvelopeEventsHandler      EnvelopeEventsHandler
-	MaxMessageDeliveryAttempts int
-	MailServerConfirmations    bool
+	EnvelopeEventsHandler   EnvelopeEventsHandler
+	MailServerConfirmations bool
 }
