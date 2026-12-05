@@ -97,6 +97,13 @@ def pytest_addoption(parser):
         help="Filter peers (full clients or boot nodes) a light client needs in test_discovery. Default: all full clients",
         default=os.environ.get("FUNCTIONAL_TESTS_LIGHT_CLIENT_FULL_PEERS") or None,
     )
+    parser.addoption(
+        "--messaging-backend",
+        action="store",
+        choices=["", "go-waku", "logos-delivery"],
+        help="Messaging backend passed to InitializeApplication. Default: the backend of the build",
+        default=os.environ.get("FUNCTIONAL_TESTS_MESSAGING_BACKEND", ""),
+    )
 
 
 def _status_backend_url_generator(urls) -> Iterator[str]:
@@ -121,6 +128,7 @@ def pytest_configure(config):
     Config.push_fleets_config = config.getoption("--push-fleets-config")
     Config.disable_override_networks = config.getoption("--disable-override-networks")
     Config.light_client_full_peers = config.getoption("--light-client-full-peers")
+    Config.messaging_backend = config.getoption("--messaging-backend")
     Config.base_dir = os.path.dirname(os.path.abspath(__file__))  # schemas directory
 
 

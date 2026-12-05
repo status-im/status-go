@@ -55,18 +55,32 @@ echo -e "${GRN}Installing dependencies${RST}"
 pip install --upgrade pip
 pip install -r "${root_path}/requirements.txt"
 
-# Run functional tests
-echo -e "${GRN}Running benchmark${RST}, HEAD: $(git rev-parse HEAD)"
-pytest \
-  -m benchmark \
-  -c "${root_path}/pytest.ini" \
-  --log-cli-level="INFO" \
-  --docker_project_name="${project_name}" \
-  --docker-image="${image_name}" \
-  --benchmark-results-dir="${benchmark_results_path}" \
-  --junitxml="${test_results_path}/report.xml" \
-  "${root_path}"
-exit_code=$?
+exit_code=0
+for backend in go-waku logos-delivery; do
+  results_dir="${benchmark_results_path}"
+  [[ "${backend}" == "go-waku" ]] || results_dir="${benchmark_results_path}/${backend}"
+  mkdir -p "${results_dir}"
+
+  echo -e "${GRN}Running benchmark${RST} (${backend}), HEAD: $(git rev-parse HEAD)"
+  pytest \
+    -m benchmark \
+    -c "${root_path}/pytest.ini" \
+    --log-cli-level="INFO" \
+    --docker_project_name="${project_name}" \
+    --docker-image="${image_name}" \
+    --messaging-backend="${backend}" \
+    --benchmark-results-dir="${results_dir}" \
+    --junit-prefix="${backend}" \
+    --junitxml="${test_results_path}/report-${backend}.xml" \
+    "${root_path}"
+  backend_exit_code=$?
+
+  if [[ "${backend}" == "go-waku" ]]; then
+    exit_code=${backend_exit_code}
+  elif [[ ${backend_exit_code} -ne 0 ]]; then
+    echo -e "${YLW}Benchmark failed on ${backend} (exit code ${backend_exit_code})${RST}"
+  fi
+done
 
 # Stop containers
 echo -e "${GRN}Stopping docker containers${RST}"

@@ -19,3 +19,4 @@ class Config:
     push_fleets_config: str = ""
     disable_override_networks: bool = False
     light_client_full_peers: int | None = None
+    messaging_backend: str = ""

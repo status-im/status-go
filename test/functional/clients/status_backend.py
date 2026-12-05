@@ -204,6 +204,8 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
             "mediaServerAdvertizeHost": "localhost",
             "mediaServerAdvertizePort": self.media_server_port,
         }
+        if Config.messaging_backend:
+            data["messagingBackend"] = Config.messaging_backend
 
         return self.api_request_json(method, data)
 
