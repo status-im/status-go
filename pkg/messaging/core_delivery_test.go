@@ -7,6 +7,7 @@ import (
 
 	bindings "github.com/logos-messaging/logos-delivery-go-bindings/pkg/messaging"
 
+	"github.com/status-im/status-go/params"
 	"github.com/status-im/status-go/pkg/messaging/waku"
 	"github.com/status-im/status-go/pkg/messaging/waku/fleets"
 )
@@ -18,7 +19,7 @@ func TestDeliveryConfigUsesTheFleetPreset(t *testing.T) {
 
 		require.Equal(t, fleet, cfg.Preset)
 		require.Equal(t, bindings.ModeEdge, cfg.Mode)
-		require.Equal(t, bindings.Overrides{"reliability": false, "backfill-enabled": false, "configured-store-nodes-only": true, "local-storage-path": "/data", "quic-support": false}, cfg.MessagingOverrides)
+		require.Equal(t, bindings.Overrides{"reliability": false, "backfill-enabled": false, "configured-store-nodes-only": true, "local-storage-path": "/data"}, cfg.MessagingOverrides)
 	}
 }
 
@@ -27,10 +28,14 @@ func TestDeliveryConfigRejectsNoFleet(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestDeliveryConfigTurnsQUICOff(t *testing.T) {
+func TestDeliveryConfigSetsTheQUICPortOnlyWhenGiven(t *testing.T) {
 	cfg, err := deliveryConfig(CoreParams{Fleet: fleets.StatusProd})
 	require.NoError(t, err)
-	require.Equal(t, false, cfg.MessagingOverrides["quic-support"])
+	require.NotContains(t, cfg.MessagingOverrides, "quic-port")
+
+	cfg, err = deliveryConfig(CoreParams{Fleet: fleets.StatusProd, WakuConfig: params.WakuV2Config{Port: 30303, UDPPort: 30303, QUICPort: 30304}})
+	require.NoError(t, err)
+	require.Equal(t, 30304, cfg.MessagingOverrides["quic-port"])
 }
 
 func TestDeliveryConfigAdvertisesTheInterfaceIPOnlyWhenAsked(t *testing.T) {

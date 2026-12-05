@@ -48,6 +48,10 @@ type WakuV2Config struct {
 	// UDPPort number to start discovery v5
 	UDPPort int
 
+	// QUICPort is the UDP port of the QUIC transport on the logos-delivery
+	// backend. 0 uses the number of Port.
+	QUICPort int
+
 	// AutoUpdate instructs the node to update their own ip address and port with the values seen by other nodes
 	AutoUpdate bool
 

@@ -43,6 +43,7 @@ var (
 	wakuFleetConfig = flag.String("waku-fleet-config", "", "path to Waku fleet config file")
 	Port            = flag.Int("tcp-port", 30303, "Libp2p TCP port")
 	UDPPort         = flag.Int("udp-port", 30303, "Libp2p UDP port")
+	QUICPort        = flag.Int("quic-port", 30304, "Libp2p QUIC (UDP) port")
 	// TODO: add pprof and metrics
 
 	logger *zap.Logger
@@ -130,6 +131,7 @@ func main() {
 				Host:           "0.0.0.0",
 				Port:           *Port,
 				UDPPort:        *UDPPort,
+				QUICPort:       *QUICPort,
 				LightClient:    false,
 				DiscoveryLimit: 20,
 				AutoUpdate:     true,
