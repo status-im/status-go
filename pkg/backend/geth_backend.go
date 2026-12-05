@@ -3043,6 +3043,8 @@ func (b *StatusBackend) reinitializeKeepingClientSetup(mediaOptions node.MediaSe
 			b.logger.Error("failed to restart the kept media server", zap.Error(err))
 			return err
 		}
+		// The old session's readers hold its communities manager.
+		mediaServer.SetCommunityReaders(media.CommunityReaders{})
 		n.AttachMediaServer(mediaServer)
 		return nil
 	})

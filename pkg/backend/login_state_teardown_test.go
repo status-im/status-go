@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/internal/protocol/requests"
 	"github.com/status-im/status-go/internal/signal"
 	"github.com/status-im/status-go/pkg/services/media"
@@ -321,6 +322,33 @@ func (s *LoginStateSuite) TestATeardownHandsOverTheMediaServerSetUpDuringIt() {
 	s.Require().Same(fresh, s.backend.StatusNode().MediaServer(), "the newest image URLs stay valid")
 	s.Require().True(fresh.IsRunning())
 	s.Require().False(kept.IsRunning(), "no server is left running unowned")
+}
+
+// The media server kept across a logged out login's teardown drops the old session's
+// community readers, which hold its communities manager.
+func (s *LoginStateSuite) TestTheMediaServerKeptByATeardownHasNoCommunityReaders() {
+	keyUID := s.loggedOutProfile()
+	seq := s.acceptLogin()
+	s.logOutAtDBsOpening(nil, true, nil)
+	var kept *media.Server
+	loggedOutTeardownHook = func() error {
+		kept = s.backend.StatusNode().MediaServer()
+		kept.SetCommunityReaders(media.CommunityReaders{
+			ImageVersion: func(string) uint32 { return 1 },
+			Images:       func(string) (map[string]*protobuf.IdentityImage, error) { return nil, nil },
+			Tokens:       func(string) ([]*protobuf.CommunityTokenMetadata, error) { return nil, nil },
+		})
+		return nil
+	}
+	s.T().Cleanup(func() { loggedOutTeardownHook = nil })
+
+	s.Require().ErrorIs(s.backend.LoginAccount(seq, &requests.Login{KeyUID: keyUID, Password: testPassword}), ErrLoginCancelled)
+	s.Require().NotNil(kept)
+	s.Require().Same(kept, s.backend.StatusNode().MediaServer())
+	readers := kept.CommunityReaders()
+	s.Require().Nil(readers.ImageVersion)
+	s.Require().Nil(readers.Images)
+	s.Require().Nil(readers.Tokens)
 }
 
 func (s *LoginStateSuite) TestAFailedLoggedOutLoginTeardownLeavesANodeForTheNextLogin() {
