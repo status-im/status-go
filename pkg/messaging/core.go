@@ -3,6 +3,7 @@ package messaging
 import (
 	"context"
 	"crypto/ecdsa"
+	stderrors "errors"
 	"sync"
 
 	"github.com/golang/protobuf/proto"
@@ -378,6 +379,8 @@ func (c *Core) start() error {
 	return nil
 }
 
+var unregisterMetrics = wakumetrics.UnregisterMetrics
+
 func (c *Core) stop() error {
 	select {
 	case <-c.quit:
@@ -388,24 +391,13 @@ func (c *Core) stop() error {
 	c.cancel()
 	defer c.wg.Wait()
 
-	err := c.controller.Stop()
-	if err != nil {
-		return err
-	}
-
+	// Every step runs even when an earlier one fails, so waku's node and ports are released.
+	errs := []error{c.controller.Stop()}
 	if c.metricsEnabled {
-		err := wakumetrics.UnregisterMetrics()
-		if err != nil {
-			return err
-		}
+		errs = append(errs, unregisterMetrics())
 	}
-
-	err = c.waku.Stop()
-	if err != nil {
-		return err
-	}
-
-	return nil
+	errs = append(errs, c.waku.Stop())
+	return stderrors.Join(errs...)
 }
 
 func (c *Core) fetchMissingDependenciesAsync(messageID string, missingDeps []reliability.MissingDependency, channelID string) error {
