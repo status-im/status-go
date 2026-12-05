@@ -3,6 +3,7 @@ package ext
 import (
 	"crypto/ecdsa"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/node"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
+	"github.com/libp2p/go-libp2p/core/peer"
 
 	accsmanagement "github.com/status-im/status-go/internal/accounts-management"
 	"github.com/status-im/status-go/internal/connection"
@@ -77,14 +79,14 @@ type EnvelopeEventsHandler interface {
 // Service is a service that provides some additional API to whisper-based protocols like Whisper or Waku.
 type Service struct {
 	pausable.PauseBroadcaster
-	messaging *messaging.API
 	// messagingBackend is the backend of messaging.
 	messagingBackend messaging.Backend
-	// Written under messengerMu (Init, Stop). The service's own methods, the
-	// pause/resume hooks and work on other goroutines (the wallet's community and
-	// collectible info) read it through currentMessenger(), since Stop clears it while
-	// they may still run, e.g. on logout. The PublicAPI methods still read the field
-	// directly: they run as RPC calls of the logged-in session.
+	// messaging and messenger are written under startMu and messengerMu (InitProtocol,
+	// Stop). Holders of startMu read them directly. Everything else reads them through
+	// currentMessaging() and currentMessenger(), since Stop clears them while that work
+	// may still run, e.g. on logout. The PublicAPI methods that call the messenger still
+	// read the field directly: they run as RPC calls of the logged-in session.
+	messaging       messagingLayer
 	messenger       *protocol.Messenger
 	messengerMu     sync.RWMutex
 	cancelMessenger chan struct{}
@@ -94,11 +96,33 @@ type Service struct {
 	multiAccountsDB *multiaccounts.Database
 	account         *multiaccounts.Account
 
+	// startMu serializes StartMessenger, Stop and InitProtocol, and guards the flags and
+	// cancelMessenger. messagingStarted keeps a retried start from starting the messaging
+	// layer twice.
+	startMu          sync.Mutex
+	messengerStarted bool
+	messagingStarted bool
+	// messengerSeam replaces the messenger startMessenger starts, in tests.
+	messengerSeam startableMessenger
+	// messengerShutdownSeam replaces the messenger's Shutdown in teardownLocked, in tests.
+	messengerShutdownSeam func(*protocol.Messenger) error
+
 	connectionStateMu      sync.Mutex
 	lastConnectionState    connection.State
 	hasLastConnectionState bool
 
 	logger *zap.Logger
+}
+
+// messagingLayer is the part of the messaging API the service drives.
+type messagingLayer interface {
+	Start() error
+	Stop() error
+	Metrics() string
+	ConnectionStatus() messagingtypes.ConnectionStatus
+	TrafficReport() messagingtypes.TrafficReport
+	ResetTrafficStats()
+	PeerID() peer.ID
 }
 
 // Make sure that Service implements node.Service interface.
@@ -146,18 +170,16 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 		return nil
 	}
 
+	// Held until both replacements are published, so a start can't run the stopped
+	// messenger and messaging layer, or the new messaging layer with the old messenger.
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+
 	// If Messenger has been already set up, we need to shut it down
 	// before we init it again. Otherwise, it will lead to goroutines leakage
 	// due to not stopped filters.
-	if m := s.currentMessenger(); m != nil {
-		if err := m.Shutdown(); err != nil {
-			return err
-		}
-	}
-	if s.messaging != nil {
-		if err := s.messaging.Stop(); err != nil {
-			return err
-		}
+	if err := s.teardownLocked(); err != nil {
+		return err
 	}
 
 	// This directory should have already been created in loadNodeConfig, keeping this to ensure.
@@ -204,7 +226,7 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 		return err
 	}
 
-	messaging, err := messaging.NewCore(
+	core, err := messaging.NewCore(
 		messaging.CoreParams{
 			Identity:       params.Identity,
 			NodeKey:        nodeKey,
@@ -225,8 +247,37 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 	if err != nil {
 		return err
 	}
-	s.messaging = messaging.API()
+	messagingAPI := core.API()
+
+	messenger, err := s.newMessenger(params, messagingAPI, envelopeEventsConfig, tracer)
+	if err != nil {
+		if stopErr := messagingAPI.Stop(); stopErr != nil {
+			s.logger.Warn("failed to stop the messaging layer of a failed init", zap.Error(stopErr))
+		}
+		return err
+	}
+
+	s.messengerMu.Lock()
+	s.messaging = messagingAPI
 	s.messagingBackend = backend.Resolve()
+	s.messenger = messenger
+	s.messengerMu.Unlock()
+	return nil
+}
+
+// newMessenger builds the messenger on the messaging layer and initializes its
+// installations. On a failure the messenger never started, so there is nothing of it to
+// shut down: the caller stops the messaging layer. The community readers its
+// communities manager set on the shared media server are put back as they were.
+func (s *Service) newMessenger(params InitProtocolParams, messagingAPI *messaging.API, envelopeEventsConfig *messagingtypes.EnvelopeEventsConfig, tracer trace.Tracer) (_ *protocol.Messenger, err error) {
+	if params.HTTPServer != nil {
+		readers := params.HTTPServer.CommunityReaders()
+		defer func() {
+			if err != nil {
+				params.HTTPServer.SetCommunityReaders(readers)
+			}
+		}()
+	}
 
 	ensVerifier := ens.New(
 		s.logger,
@@ -241,36 +292,72 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 		params.CommunityTokensService, s.logger, &MessengerSignalsHandler{session: signal.CurrentSession()}, params.AccountsManager, params.AccountsPublisher,
 		ensVerifier, params.TokenManager, params.TokenBalanceManager, params.NetworkManager)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	options = append(options, protocol.WithTracer(tracer))
 
 	messenger, err := protocol.NewMessenger(
 		params.Identity,
-		messaging.API(),
+		messagingAPI,
 		s.config.ShhextConfig.InstallationID,
 		options...,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	s.setMessenger(messenger)
 
 	// Be mindful of adding more initialization code, as it can easily
 	// impact login times for mobile users. For example, we avoid calling
 	// messenger.InitFilters here.
-	return messenger.InitInstallations()
+	if err := messenger.InitInstallations(); err != nil {
+		return nil, err
+	}
+	return messenger, nil
 }
 
+// StartMessenger starts the messenger of the logged-in session. Once it is started,
+// later calls return an empty response: every client attach to a logged-in session
+// calls it, and so does the boot login. A failed start can be retried: the messenger
+// starts nothing until its fallible steps pass, and the messaging layer starts once.
 func (s *Service) StartMessenger() (*protocol.MessengerResponse, error) {
-	err := s.messaging.Start()
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if s.messengerStarted {
+		return &protocol.MessengerResponse{}, nil
+	}
+	response, err := s.startMessenger()
 	if err != nil {
 		return nil, err
 	}
+	s.messengerStarted = true
+	return response, nil
+}
 
-	messenger, err := s.messengerOrErr()
-	if err != nil {
-		return nil, err
+// startableMessenger is the part of the messenger that startMessenger drives.
+type startableMessenger interface {
+	Start() (*protocol.MessengerResponse, error)
+	ConnectionChanged(connection.State)
+	StartRetrieveMessagesLoop(time.Duration, <-chan struct{})
+}
+
+func (s *Service) startMessenger() (*protocol.MessengerResponse, error) {
+	if s.messaging == nil {
+		return nil, errors.New("messaging is not initialized")
+	}
+	if !s.messagingStarted {
+		if err := s.messaging.Start(); err != nil {
+			return nil, err
+		}
+		s.messagingStarted = true
+	}
+
+	messenger := s.messengerSeam
+	if messenger == nil {
+		m, err := s.messengerOrErr()
+		if err != nil {
+			return nil, err
+		}
+		messenger = m
 	}
 
 	// Start a loop that retrieves all messages and propagates them to status-mobile.
@@ -327,6 +414,22 @@ func (s *Service) Start() error {
 // Stop is run when a service is stopped.
 func (s *Service) Stop() error {
 	s.logger.Info("Stopping shhext service")
+	// Held for the whole teardown, so a client attach during logout can't start the
+	// messaging layer being stopped.
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+
+	// The teardown drops the messenger and the messaging layer even when it fails.
+	err := s.teardownLocked()
+	s.MarkStopped()
+	return err
+}
+
+// teardownLocked shuts the messenger and the messaging layer down and drops them, so a
+// start finds nothing to start until InitProtocol publishes replacements. A messenger
+// whose Shutdown fails is dropped too: Shutdown stopped it before its shutdown tasks ran.
+// A messaging layer that fails to stop is dropped too: its stop can't be retried. The caller holds startMu.
+func (s *Service) teardownLocked() error {
 	if s.cancelMessenger != nil {
 		select {
 		case <-s.cancelMessenger:
@@ -337,25 +440,30 @@ func (s *Service) Stop() error {
 		}
 	}
 
+	var shutdownErr error
 	if messenger := s.currentMessenger(); messenger != nil {
-		if err := messenger.Shutdown(); err != nil {
-			s.logger.Error("failed to stop messenger", zap.Error(err))
-			return err
+		shutdown := messenger.Shutdown
+		if s.messengerShutdownSeam != nil {
+			shutdown = func() error { return s.messengerShutdownSeam(messenger) }
+		}
+		if shutdownErr = shutdown(); shutdownErr != nil {
+			s.logger.Error("failed to stop messenger", zap.Error(shutdownErr))
 		}
 		s.setMessenger(nil)
 	}
+	s.messengerStarted = false
 
+	var stopErr error
 	if s.messaging != nil {
-		err := s.messaging.Stop()
-		if err != nil {
-			s.logger.Error("failed to stop messaging", zap.Error(err))
-			return err
+		if stopErr = s.messaging.Stop(); stopErr != nil {
+			s.logger.Error("failed to stop messaging", zap.Error(stopErr))
 		}
+		s.messengerMu.Lock()
 		s.messaging = nil
+		s.messengerMu.Unlock()
 	}
-
-	s.MarkStopped()
-	return nil
+	s.messagingStarted = false
+	return errors.Join(shutdownErr, stopErr)
 }
 
 func buildMessengerOptions(
@@ -446,7 +554,11 @@ func (s *Service) Messenger() *protocol.Messenger {
 }
 
 func (s *Service) Metrics() string {
-	return s.messaging.Metrics()
+	messaging := s.currentMessaging()
+	if messaging == nil {
+		return ""
+	}
+	return messaging.Metrics()
 }
 
 func tokenURIToCommunityID(tokenURI string) string {
@@ -477,6 +589,12 @@ func (s *Service) currentMessenger() *protocol.Messenger {
 	s.messengerMu.RLock()
 	defer s.messengerMu.RUnlock()
 	return s.messenger
+}
+
+func (s *Service) currentMessaging() messagingLayer {
+	s.messengerMu.RLock()
+	defer s.messengerMu.RUnlock()
+	return s.messaging
 }
 
 func (s *Service) setMessenger(messenger *protocol.Messenger) {
