@@ -1441,19 +1441,62 @@ func (b *StatusBackend) isCurrentAccountOpen(keyUID string) (bool, error) {
 }
 
 // restartNodeAfterReEncryption preserves the historical restart-after-password-change behavior.
-func (b *StatusBackend) restartNodeAfterReEncryption(acc *multiaccounts.Account, password string) {
+// The session continues across it: same state and seq, no node.login. A logout or a
+// failed restart ends the session and tears down what the restart opened, and no login
+// begins until then. A session logged out before the restart is not restarted.
+func (b *StatusBackend) restartNodeAfterReEncryption(acc *multiaccounts.Account, password string, state LoginStateKind, seq uint64) {
+	tornDownNodeRan := false
+	defer func() {
+		b.loginState.restartEnded(seq)
+		b.sendTeardownNodeStopped(tornDownNodeRan)
+	}()
+	if !b.loginState.restartStarted(state, seq) {
+		b.logger.Info("session logged out during re-encryption, not restarting the node")
+		return
+	}
+
 	err := b.StopNode()
 	if err != nil {
 		b.logger.Error("failed to stop node", zap.Error(err))
+		tornDownNodeRan = b.endRestartedSession(seq)
 		return
 	}
 
 	err = b.startNodeWithAccount(*acc, password, b.config, nil)
 	if err != nil {
 		b.logger.Error("failed to start node", zap.Error(err))
+		tornDownNodeRan = b.endRestartedSession(seq)
+		return
+	}
+	if b.loginState.orphaned(seq) {
+		b.logger.Info("session logged out during the node restart, tearing it down")
+		tornDownNodeRan = b.tearDownLoggedOutSession()
 		return
 	}
 	b.startTokenManager()
+}
+
+// reEncryptionRestart opens the node restart window of the open profile's session before
+// the re-encryption exports its databases, so a logout meanwhile orphans the session and
+// no login opens the databases until the window ends. It returns the restart step to run
+// after the re-encryption, nil for a profile that isn't open, and the window's end when
+// no restart runs.
+func (b *StatusBackend) reEncryptionRestart(acc *multiaccounts.Account, isCurrentAccount bool) (restartWith func(password string) func(), endWithoutRestart func()) {
+	if !isCurrentAccount {
+		return func(string) func() { return nil }, func() {}
+	}
+	state, seq := b.loginState.restartWindowStarted()
+	restartWith = func(password string) func() {
+		return func() { b.restartNodeAfterReEncryption(acc, password, state, seq) }
+	}
+	return restartWith, func() { b.loginState.restartEnded(seq) }
+}
+
+// endRestartedSession ends session seq after its node failed to restart, and tears down
+// what the restart opened. It reports whether a node ran.
+func (b *StatusBackend) endRestartedSession(seq uint64) bool {
+	b.loginState.endSession(seq)
+	return b.tearDownLoggedOutSession()
 }
 
 // reEncryptionCrashHook, when set (tests only), simulates a process crash at named boundaries of the migration/rekey flows.
@@ -1487,12 +1530,12 @@ func (b *StatusBackend) migrateProfileToDEK(keyUID, oldKEK, newKEK string) (rest
 	if err != nil {
 		return nil, err
 	}
-	restartWith := func(password string) func() {
-		if !isCurrentAccount {
-			return nil
+	restartWith, endWithoutRestart := b.reEncryptionRestart(acc, isCurrentAccount)
+	defer func() {
+		if restart == nil {
+			endWithoutRestart()
 		}
-		return func() { b.restartNodeAfterReEncryption(acc, password) }
-	}
+	}()
 
 	appDBPath, err := b.getAppDBPath(keyUID)
 	if err != nil {
@@ -1570,7 +1613,7 @@ func (b *StatusBackend) migrateProfileToDEK(keyUID, oldKEK, newKEK string) (rest
 
 	// Replacing the database files requires closing all connections to them first
 	if isCurrentAccount {
-		_ = b.Logout()
+		_ = b.logoutKeepingLoginState()
 	}
 
 	// Swap both databases
@@ -1633,12 +1676,12 @@ func (b *StatusBackend) rekeyProfile(keyUID, oldKEK, newKEK string) (restart fun
 	if err != nil {
 		return nil, err
 	}
-	restartWith := func(password string) func() {
-		if !isCurrentAccount {
-			return nil
+	restartWith, endWithoutRestart := b.reEncryptionRestart(acc, isCurrentAccount)
+	defer func() {
+		if restart == nil {
+			endWithoutRestart()
 		}
-		return func() { b.restartNodeAfterReEncryption(acc, password) }
-	}
+	}()
 
 	newDEK, err := envelope.Generate()
 	if err != nil {
@@ -1709,7 +1752,7 @@ func (b *StatusBackend) rekeyProfile(keyUID, oldKEK, newKEK string) (restart fun
 
 	// Replacing the database files requires closing all connections to them first
 	if isCurrentAccount {
-		_ = b.Logout()
+		_ = b.logoutKeepingLoginState()
 	}
 
 	// Swap both databases
@@ -2901,7 +2944,14 @@ func (b *StatusBackend) StartLocalNotifications() error {
 
 // Logout clears whisper identities.
 func (b *StatusBackend) Logout() error {
-	_, err := b.logout(false)
+	_, err := b.logout(false, false)
+	return err
+}
+
+// logoutKeepingLoginState is the re-encryption's internal logout: the session continues
+// across the node restart, so no other login is accepted meanwhile.
+func (b *StatusBackend) logoutKeepingLoginState() error {
+	_, err := b.logout(false, true)
 	return err
 }
 
@@ -2913,24 +2963,26 @@ func (b *StatusBackend) Logout() error {
 // It returns the epoch this logout started, also when it fails: the teardown has begun
 // by then, so the old session's late signals must not pass as the next one's.
 func (b *StatusBackend) LogoutAndAdvanceSignalEpoch() (uint64, error) {
-	return b.logout(true)
+	return b.logout(true, false)
 }
 
 // logout returns the signal epoch the backend continues in.
-func (b *StatusBackend) logout(advanceSignalEpoch bool) (uint64, error) {
+func (b *StatusBackend) logout(advanceSignalEpoch, keepLoginState bool) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.logoutLocked(advanceSignalEpoch)
+	return b.logoutLocked(advanceSignalEpoch, keepLoginState)
 }
 
 // logoutLocked is logout with b.mu held.
-func (b *StatusBackend) logoutLocked(advanceSignalEpoch bool) (uint64, error) {
+func (b *StatusBackend) logoutLocked(advanceSignalEpoch, keepLoginState bool) (uint64, error) {
 	b.logger.Debug("logging out")
 
 	// node.stopped is the old session's last signal; everything the re-initialized
 	// backend emits below belongs to the new epoch.
 	_, err := b.stopSession(false)
-	b.loginState.logOut()
+	if !keepLoginState {
+		b.loginState.logOut()
+	}
 	epoch := signal.Epoch()
 	if advanceSignalEpoch {
 		epoch = signal.AdvanceEpoch()
@@ -2942,10 +2994,10 @@ func (b *StatusBackend) logoutLocked(advanceSignalEpoch bool) (uint64, error) {
 }
 
 // tearDownLoggedOutSession closes the databases, node, account and profile secret a
-// login opened for a session logged out meanwhile, and reports whether a node ran. It
-// keeps the setup the client made after its logout: the keystore root, the media server
-// (its port is in the image URLs the client has) and the pairing state. It sends no
-// node.stopped: the caller does once the next login can begin.
+// login or node restart opened for a session logged out meanwhile, and reports whether a
+// node ran. It keeps the setup the client made after its logout: the keystore root, the
+// media server (its port is in the image URLs the client has) and the pairing state. It
+// sends no node.stopped: the caller does once the next login can begin.
 func (b *StatusBackend) tearDownLoggedOutSession() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
