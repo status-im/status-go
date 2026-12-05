@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"go.uber.org/zap"
@@ -44,6 +45,9 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 	if params.DataDir != "" {
 		overrides["local-storage-path"] = params.DataDir
 	}
+	if params.LogFile != "" && logOutputSupported {
+		overrides["log-output"] = params.LogFile
+	}
 	if os.Getenv(advertiseInterfaceIPEnv) == "1" {
 		ip, err := interfaceIPv4()
 		if err != nil {
@@ -53,6 +57,10 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 	}
 	return bindings.Config{Mode: mode, Preset: preset, MessagingOverrides: overrides}, nil
 }
+
+// logOutputSupported is false on mobile, whose liblogosdelivery has no
+// configurable log output.
+var logOutputSupported = runtime.GOOS != "android" && runtime.GOOS != "ios"
 
 // advertiseInterfaceIPEnv, set to 1, makes the node advertise its interface
 // address, as go-waku does. logos-delivery advertises only an address that is
