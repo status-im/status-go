@@ -171,19 +171,40 @@ func (s *StartMessengerSuite) TestAFailedMessagingStartStaysRetryable() {
 	s.Require().Equal(1, messenger.starts)
 }
 
-func (s *StartMessengerSuite) TestAFailedStopKeepsMessagingStarted() {
+func (s *StartMessengerSuite) TestAFailedStopDropsTheMessagingLayer() {
 	messaging := &fakeMessaging{}
 	s.svc.messaging = messaging
 	s.svc.messengerSeam = &fakeMessenger{}
 	_, err := s.svc.StartMessenger()
 	s.Require().NoError(err)
 
+	stops := 0
+	messaging.onStop = func() {
+		stops++
+		if stops > 1 {
+			panic("close of closed channel")
+		}
+	}
 	messaging.stopErr = errors.New("stop failed")
 	s.Require().Error(s.svc.Stop())
+	s.Require().Nil(s.svc.currentMessaging(), "a messaging layer that failed to stop can't be started again")
+
+	notADir := filepath.Join(s.T().TempDir(), "file")
+	s.Require().NoError(os.WriteFile(notADir, nil, 0600))
+	s.svc.config.ShhextConfig.PFSEnabled = true
+	s.svc.config.RootDataDir = filepath.Join(notADir, "data")
+	s.Require().NotPanics(func() { s.Require().Error(s.svc.InitProtocol(InitProtocolParams{})) })
+	s.Require().NotPanics(func() { s.Require().NoError(s.svc.Stop()) })
+	s.Require().Equal(1, stops)
 
 	_, err = s.svc.StartMessenger()
+	s.Require().Error(err, "there is no messaging layer to start")
+	fresh := &fakeMessaging{}
+	s.svc.messaging = fresh
+	_, err = s.svc.StartMessenger()
 	s.Require().NoError(err)
-	s.Require().Equal(1, messaging.starts, "the messaging layer that failed to stop is still running")
+	s.Require().Equal(1, fresh.starts)
+	s.Require().Equal(1, messaging.starts)
 }
 
 func (s *StartMessengerSuite) TestAFailedInitProtocolLeavesNothingToStart() {

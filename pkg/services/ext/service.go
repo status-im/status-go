@@ -419,7 +419,7 @@ func (s *Service) Stop() error {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
 
-	// The teardown drops the messenger even when it fails.
+	// The teardown drops the messenger and the messaging layer even when it fails.
 	err := s.teardownLocked()
 	s.MarkStopped()
 	return err
@@ -428,7 +428,7 @@ func (s *Service) Stop() error {
 // teardownLocked shuts the messenger and the messaging layer down and drops them, so a
 // start finds nothing to start until InitProtocol publishes replacements. A messenger
 // whose Shutdown fails is dropped too: Shutdown stopped it before its shutdown tasks ran.
-// A messaging layer that fails to stop is kept, still started. The caller holds startMu.
+// A messaging layer that fails to stop is dropped too: its stop can't be retried. The caller holds startMu.
 func (s *Service) teardownLocked() error {
 	if s.cancelMessenger != nil {
 		select {
@@ -453,18 +453,17 @@ func (s *Service) teardownLocked() error {
 	}
 	s.messengerStarted = false
 
+	var stopErr error
 	if s.messaging != nil {
-		err := s.messaging.Stop()
-		if err != nil {
-			s.logger.Error("failed to stop messaging", zap.Error(err))
-			return errors.Join(shutdownErr, err)
+		if stopErr = s.messaging.Stop(); stopErr != nil {
+			s.logger.Error("failed to stop messaging", zap.Error(stopErr))
 		}
 		s.messengerMu.Lock()
 		s.messaging = nil
 		s.messengerMu.Unlock()
 	}
 	s.messagingStarted = false
-	return shutdownErr
+	return errors.Join(shutdownErr, stopErr)
 }
 
 func buildMessengerOptions(

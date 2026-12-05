@@ -379,6 +379,11 @@ func (c *Core) start() error {
 }
 
 func (c *Core) stop() error {
+	select {
+	case <-c.quit:
+		return nil
+	default:
+	}
 	close(c.quit)
 	c.cancel()
 	defer c.wg.Wait()

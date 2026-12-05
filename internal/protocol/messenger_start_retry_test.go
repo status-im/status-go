@@ -76,3 +76,12 @@ func (s *MessengerStartRetrySuite) TestAFailedMessagingStartStopsTheEncryptionPu
 	}
 	s.Require().NoError(m.messaging.Stop())
 }
+
+func (s *MessengerStartRetrySuite) TestAStoppedMessagingLayerCanBeStoppedAgain() {
+	m, err := newTestMessenger(s.T(), s.messagingEnv, testMessengerConfig{})
+	s.Require().NoError(err)
+	s.Require().NoError(m.messaging.Start())
+	s.Require().NoError(m.messaging.Stop())
+
+	s.Require().NotPanics(func() { s.Require().NoError(m.messaging.Stop()) })
+}
