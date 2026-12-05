@@ -236,7 +236,12 @@ type Waku struct {
 	defaultShardInfo protocol.RelayShards
 }
 
-var _ types.Waku = (*Waku)(nil)
+var (
+	_ types.Waku                    = (*Waku)(nil)
+	_ types.TrafficReporter         = (*Waku)(nil)
+	_ types.ConnectionChangeHandler = (*Waku)(nil)
+	_ types.DeliveryConfirmer       = (*Waku)(nil)
+)
 
 func (w *Waku) SetMetricsHandler(client IMetricsHandler) {
 	w.metricsHandler = client

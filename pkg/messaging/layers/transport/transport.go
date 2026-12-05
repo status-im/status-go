@@ -869,12 +869,19 @@ func (t *Transport) Peers() wakutypes.PeerStats {
 	return t.waku.Peers()
 }
 
+// TrafficReport returns the backend's traffic counters, or an empty report
+// when it does not count traffic.
 func (t *Transport) TrafficReport() wakutypes.TrafficReport {
-	return t.waku.TrafficReport()
+	if r, ok := t.waku.(wakutypes.TrafficReporter); ok {
+		return r.TrafficReport()
+	}
+	return wakutypes.TrafficReport{}
 }
 
 func (t *Transport) ResetTrafficStats() {
-	t.waku.ResetTrafficStats()
+	if r, ok := t.waku.(wakutypes.TrafficReporter); ok {
+		r.ResetTrafficStats()
+	}
 }
 
 // ConfirmMessagesProcessed marks the messages as processed in the cache so
@@ -920,11 +927,14 @@ func PubkeyToHex(key *ecdsa.PublicKey) string {
 }
 
 func (t *Transport) ConnectionChanged(state connection.State) {
-	t.waku.ConnectionChanged(state)
+	if h, ok := t.waku.(wakutypes.ConnectionChangeHandler); ok {
+		h.ConnectionChanged(state)
+	}
 }
 
 func (t *Transport) ConfirmMessageDelivered(messageID string) {
-	if t.envelopesMonitor == nil {
+	confirmer, ok := t.waku.(wakutypes.DeliveryConfirmer)
+	if !ok || t.envelopesMonitor == nil {
 		return
 	}
 	hashes, ok := t.envelopesMonitor.messageEnvelopeHashes[messageID]
@@ -935,7 +945,7 @@ func (t *Transport) ConfirmMessageDelivered(messageID string) {
 	for i, h := range hashes {
 		commHashes[i] = common.BytesToHash(h[:])
 	}
-	t.waku.ConfirmMessageDelivered(commHashes)
+	confirmer.ConfirmMessageDelivered(commHashes)
 }
 
 // SubscribeFilterMatched returns a channel notified (non-blocking, coalescing) whenever
