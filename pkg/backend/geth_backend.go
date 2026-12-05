@@ -226,13 +226,13 @@ func (b *StatusBackend) initializeNode(setUp func(*node.StatusNode, *accsmanagem
 	statusNode.SetMultiaccountsDB(b.multiaccountsDB)
 	if o := b.pendingMediaServerOptions; o != nil {
 		statusNode.SetMediaServerOptions(o.Address, o.EnableTLS, o.AdvertizeHost, o.AdvertizePort)
-		b.pendingMediaServerOptions = nil
 	}
 	if setUp != nil {
 		if err := setUp(statusNode, accountsManager); err != nil {
 			return err
 		}
 	}
+	b.pendingMediaServerOptions = nil
 
 	b.setStatusNode(statusNode)
 	b.accountsManager = accountsManager

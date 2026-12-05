@@ -10,9 +10,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	accsmanagement "github.com/status-im/status-go/internal/accounts-management"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/internal/protocol/requests"
 	"github.com/status-im/status-go/internal/signal"
+	"github.com/status-im/status-go/pkg/backend/node"
 	"github.com/status-im/status-go/pkg/services/media"
 )
 
@@ -635,4 +637,25 @@ func (s *LoginStateSuite) TestMediaServerOptionsSetWithNoNodeApplyToTheNextNode(
 	s.Require().NotNil(s.backend.StatusNode())
 	s.Require().Equal(host, s.backend.StatusNode().MediaServerOptions().AdvertizeHost, "the client's options apply to the next node")
 	s.Require().True(s.backend.StatusNode().MediaServer().IsRunning())
+}
+
+// Media server options set with no node outlive a node set-up that fails.
+func (s *LoginStateSuite) TestMediaServerOptionsSetWithNoNodeOutliveAFailedNodeSetUp() {
+	const host = "no-node-host"
+	s.Require().NoError(s.backend.Logout())
+	s.backend.mu.Lock()
+	s.Require().NoError(s.backend.statusNode.StopMediaServer())
+	s.backend.setStatusNode(nil)
+	s.backend.mu.Unlock()
+	s.setClientMediaServerOptions(host)
+
+	s.backend.mu.Lock()
+	err := s.backend.initializeNode(func(*node.StatusNode, *accsmanagement.AccountsManager) error {
+		return errors.New("set-up failed")
+	})
+	s.backend.mu.Unlock()
+	s.Require().Error(err)
+	s.Require().NoError(s.backend.Logout())
+
+	s.Require().Equal(host, s.backend.StatusNode().MediaServerOptions().AdvertizeHost, "the client's options apply to the next node")
 }
