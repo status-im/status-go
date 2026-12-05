@@ -21,6 +21,7 @@ import (
 	"github.com/status-im/status-go/internal/protocol/sqlite"
 	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/internal/timesource"
+	"github.com/status-im/status-go/pkg/messaging"
 	messagingtypes "github.com/status-im/status-go/pkg/messaging/types"
 	"github.com/status-im/status-go/pkg/services/media"
 )
@@ -37,6 +38,8 @@ func TestStartMessengerSuite(t *testing.T) {
 
 func (s *StartMessengerSuite) SetupTest() {
 	s.svc = &Service{logger: zap.NewNop()}
+	// The logos-delivery backend can't be built without a fleet, so the init paths run on go-waku.
+	s.svc.config.WakuV2Config.Backend = messaging.BackendNameGoWaku
 }
 
 type fakeMessaging struct {
@@ -219,7 +222,7 @@ func (s *StartMessengerSuite) TestAFailedMessengerInitPublishesNothing() {
 		AppDB:      appDB,
 		TimeSource: timesource.DefaultService(),
 	})
-	s.Require().Error(err)
+	s.Require().ErrorContains(err, "settings")
 
 	s.Require().Nil(s.svc.currentMessaging())
 	s.Require().Nil(s.svc.currentMessenger())
