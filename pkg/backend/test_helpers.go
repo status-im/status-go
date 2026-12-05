@@ -177,3 +177,12 @@ func setupTestContext(t *testing.T, password string, storeProfile bool, storeMul
 
 	return
 }
+
+// startLoggedInNode starts the node of the test profile and marks its session logged
+// in, as a login does.
+func (c *setupContext) startLoggedInNode(t *testing.T) {
+	require.NoError(t, c.backend.StartNode(c.config))
+	seq, err := c.backend.loginState.begin(0, false)
+	require.NoError(t, err)
+	require.True(t, c.backend.loginState.finish(seq, LoginStateLoggedIn, c.multiAcc))
+}
