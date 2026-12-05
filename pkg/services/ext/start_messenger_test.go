@@ -15,6 +15,7 @@ import (
 	"github.com/status-im/status-go/internal/connection"
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/db/appdatabase"
+	"github.com/status-im/status-go/internal/db/multiaccounts"
 	"github.com/status-im/status-go/internal/pausable"
 	"github.com/status-im/status-go/internal/protocol"
 	"github.com/status-im/status-go/internal/protocol/sqlite"
@@ -212,7 +213,12 @@ func (s *StartMessengerSuite) TestAFailedMessengerInitPublishesNothing() {
 	identity, err := crypto.GenerateKey()
 	s.Require().NoError(err)
 
-	err = s.svc.InitProtocol(InitProtocolParams{Identity: identity, AppDB: appDB, TimeSource: timesource.DefaultService()})
+	err = s.svc.InitProtocol(InitProtocolParams{
+		Identity:   identity,
+		Account:    &multiaccounts.Account{KeyUID: "0x1"},
+		AppDB:      appDB,
+		TimeSource: timesource.DefaultService(),
+	})
 	s.Require().Error(err)
 
 	s.Require().Nil(s.svc.currentMessaging())
@@ -287,7 +293,13 @@ func (s *StartMessengerSuite) TestAFailedMessengerInitKeepsTheMediaServersCommun
 	identity, err := crypto.GenerateKey()
 	s.Require().NoError(err)
 
-	err = s.svc.InitProtocol(InitProtocolParams{Identity: identity, AppDB: appDB, HTTPServer: mediaServer, TimeSource: timesource.DefaultService()})
+	err = s.svc.InitProtocol(InitProtocolParams{
+		Identity:   identity,
+		Account:    &multiaccounts.Account{KeyUID: "0x1"},
+		AppDB:      appDB,
+		HTTPServer: mediaServer,
+		TimeSource: timesource.DefaultService(),
+	})
 	s.Require().ErrorContains(err, "installations")
 
 	readers := mediaServer.CommunityReaders()
