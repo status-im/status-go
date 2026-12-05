@@ -256,3 +256,19 @@ func (s *LoginStateSuite) TestTheReEncryptionRestartWindowOpensOnlyForALoggedInS
 	s.Require().NoError(err, "with no session, the window gates no login")
 	tracker.restartEnded(windowSeq)
 }
+
+func (s *LoginStateSuite) TestAMigrationWithAWrongOldPasswordClosesTheRestartWindow() {
+	keyUID := s.loggedOutProfile()
+	demigrateProfileForTest(s.T(), s.backend, keyUID, testPassword)
+	s.Require().NoError(s.backend.LoginAccount(0, &requests.Login{KeyUID: keyUID, Password: testPassword}))
+	s.Require().Equal(LoginStateLoggedIn, s.backend.LoginState().State)
+
+	s.Require().Error(s.backend.ChangeDatabasePassword(keyUID, "wrong-password", rekeyedPassword, false))
+	s.Require().NoError(s.backend.Logout())
+	s.backend.UpdateRootDataDir(s.rootDir)
+
+	s.Require().False(s.backend.LoginState().EndingLoggedOut)
+	seq := s.acceptLogin()
+	s.Require().NoError(s.backend.LoginAccount(seq, &requests.Login{KeyUID: keyUID, Password: testPassword}))
+	s.Require().Equal(LoginStateLoggedIn, s.backend.LoginState().State)
+}
