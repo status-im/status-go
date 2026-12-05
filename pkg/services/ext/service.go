@@ -215,6 +215,7 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 			InstallationID: s.config.ShhextConfig.InstallationID,
 			TimeSource:     params.TimeSource,
 			DataDir:        filepath.Join(dataDir, "logos-delivery", params.Account.KeyUID),
+			LogFile:        deliveryLogFile(s.config),
 		},
 		messaging.WithSQLitePersistence(params.AppDB),
 		messaging.WithLogger(s.logger),
@@ -889,6 +890,15 @@ func obtainNodeKey(nodeConfig *params.NodeConfig) (*ecdsa.PrivateKey, error) {
 	}
 
 	return nil, nil
+}
+
+// deliveryLogFile is the file beside status-go's own log that a logos-delivery
+// backend logs to, or empty when status-go logs to no file.
+func deliveryLogFile(nodeConfig params.NodeConfig) string {
+	if !nodeConfig.LogEnabled || nodeConfig.LogDir == "" {
+		return ""
+	}
+	return filepath.Join(nodeConfig.LogDir, "logos-delivery.log")
 }
 
 func (s *Service) ConnectionChanged(state connection.State) {

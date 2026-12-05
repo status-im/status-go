@@ -47,3 +47,17 @@ func TestDeliveryConfigAdvertisesTheInterfaceIPOnlyWhenAsked(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "extip:"+ip.String(), cfg.MessagingOverrides["nat"])
 }
+
+func TestDeliveryConfigLogsToTheLogFile(t *testing.T) {
+	cfg, err := deliveryConfig(CoreParams{Fleet: fleets.StatusProd})
+	require.NoError(t, err)
+	require.NotContains(t, cfg.MessagingOverrides, "log-output")
+
+	cfg, err = deliveryConfig(CoreParams{Fleet: fleets.StatusProd, LogFile: "/logs/logos-delivery.log"})
+	require.NoError(t, err)
+	if logOutputSupported {
+		require.Equal(t, "/logs/logos-delivery.log", cfg.MessagingOverrides["log-output"])
+	} else {
+		require.NotContains(t, cfg.MessagingOverrides, "log-output")
+	}
+}
