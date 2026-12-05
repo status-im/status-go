@@ -265,7 +265,7 @@ func TestCreateAccountUsesDEKFromDayOne(t *testing.T) {
 	envelope.SetKDFDerivationHookForTests(func() { kdfDerivations.Add(1) })
 	t.Cleanup(func() { envelope.SetKDFDerivationHookForTests(nil) })
 
-	account, err := testContext.backend.CreateAccountAndLogin(createAccountRequest)
+	account, err := testContext.backend.CreateAccountAndLogin(0, createAccountRequest)
 	require.NoError(t, err)
 	<-c
 
@@ -556,7 +556,7 @@ func TestConvertAccountLegacyProfile(t *testing.T) {
 	require.False(t, b.ProfileEncryptionInfo(keyUID))
 
 	chatPrivKey := strings.TrimPrefix(testContext.chatPrivateKey, "0x")
-	require.NoError(t, b.StartNodeWithKey(multiAcc, testPassword, chatPrivKey, testContext.config))
+	require.NoError(t, b.StartNodeWithKey(0, multiAcc, testPassword, chatPrivKey, testContext.config))
 	defer func() {
 		_ = b.Logout()
 		_ = b.StopNode()

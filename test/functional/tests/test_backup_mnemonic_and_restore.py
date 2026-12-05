@@ -135,6 +135,15 @@ class TestBackupMnemonicAndRestore:
     def test_restored_on_existing_restored_account_fails(self, backend_recovered_profile):
         user = copy.deepcopy(user_mnemonic_12)
         restored_account = backend_recovered_profile("restored", user=user)
+
+        with pytest.raises(ApiResponseError, match="already logged in"):
+            restored_account.restore_account_and_login(user=user)
+
+    def test_restore_of_an_existing_account_while_logged_out_fails(self, backend_recovered_profile):
+        user = copy.deepcopy(user_mnemonic_12)
+        restored_account = backend_recovered_profile("restored", user=user)
+        restored_account.logout()
+
         with restored_account.expect_signal(SignalType.NODE_LOGIN) as exp:
             restored_account.restore_account_and_login(user=user)
         signal = exp.result

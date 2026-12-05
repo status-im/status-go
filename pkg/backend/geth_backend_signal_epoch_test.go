@@ -35,7 +35,7 @@ func TestLogoutSignalEpoch(t *testing.T) {
 	initializeApplicationWithMediaServerPortHelper(t, b, reserveLocalhostPort(t))
 
 	login := func() {
-		_, err := b.CreateAccountAndLogin(&requests.CreateAccount{
+		_, err := b.CreateAccountAndLogin(0, &requests.CreateAccount{
 			DisplayName:        "signal-epoch-test",
 			CustomizationColor: "#ffffff",
 			Password:           testPassword,

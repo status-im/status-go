@@ -164,7 +164,7 @@ func (s *SyncRawMessageHandler) login(accountPayload *AccountPayload, createAcco
 	}
 
 	if accountPayload.exist {
-		return s.backend.StartNodeWithAccount(*account, accountPayload.password, nodeConfig, chatKey)
+		return s.backend.StartNodeWithAccount(0, *account, accountPayload.password, nodeConfig, chatKey)
 	}
 
 	// Override some of received settings
