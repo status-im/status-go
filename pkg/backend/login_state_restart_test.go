@@ -127,6 +127,20 @@ func (s *LoginStateSuite) TestTheReEncryptionRestartWindowGatesLoginsOnlyOnceLog
 	s.Require().NoError(err)
 }
 
+func (s *LoginStateSuite) TestTheReEncryptionRestartStartsOnlyALoggedInSession() {
+	tracker := loginStateTracker{}
+	seq, err := tracker.begin(0, false)
+	s.Require().NoError(err)
+	s.Require().False(tracker.restartStarted(LoginStateInProgress, seq), "a login in progress has no node to restart")
+	s.Require().Zero(tracker.restartSeq)
+
+	s.Require().True(tracker.finish(seq, LoginStateNone, nil))
+	s.Require().False(tracker.restartStarted(LoginStateNone, seq), "a failed login has no node to restart")
+	s.Require().Zero(tracker.restartSeq)
+	_, err = tracker.begin(0, false)
+	s.Require().NoError(err, "no restart window gates the next login")
+}
+
 func (s *LoginStateSuite) TestTheDEKMigrationRestartKeepsTheSession() {
 	keyUID := s.loggedOutProfile()
 	demigrateProfileForTest(s.T(), s.backend, keyUID, testPassword)

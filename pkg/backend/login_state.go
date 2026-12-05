@@ -226,11 +226,12 @@ func (t *loginStateTracker) restartWindowStarted() (LoginStateKind, uint64) {
 }
 
 // restartStarted marks the re-encryption restart of session seq, read as state before
-// the re-encryption. It returns false, marking nothing, when the session changed since.
+// the re-encryption. It returns false, marking nothing, when that session wasn't logged
+// in or changed since.
 func (t *loginStateTracker) restartStarted(state LoginStateKind, seq uint64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.stateLocked() != state || t.seq != seq {
+	if state != LoginStateLoggedIn || t.stateLocked() != state || t.seq != seq {
 		return false
 	}
 	t.restartSeq = seq
