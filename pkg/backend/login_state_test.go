@@ -166,7 +166,7 @@ func (s *LoginStateSuite) TestPostStartFailureSendsNodeLoginWithTheError() {
 	s.Require().NoError(err)
 	s.Require().Equal(uint64(1), seq)
 
-	s.Require().Error(s.backend.loggedIn(seq, "0xnot-opened", nil))
+	s.Require().Error(s.backend.loggedIn(seq, "0xnot-opened", nil, nil))
 
 	s.Require().Equal(LoginStateNone, s.backend.LoginState().State)
 	seen := s.seenNodeLogins()
@@ -237,7 +237,7 @@ func (s *LoginStateSuite) TestAStaleFailureReportDoesNotTouchALaterLogin() {
 	s.Require().NoError(err)
 	s.Require().Equal(seq1+1, seq2)
 
-	s.backend.loginFinished(seq1, errX)
+	s.backend.loginFinished(seq1, errX, nil)
 	_ = s.backend.LoginFailed(seq1, errX)
 
 	state := s.backend.LoginState()
@@ -253,13 +253,13 @@ func (s *LoginStateSuite) TestALoginFinishingAfterALogoutDoesNotClaimTheNextLogi
 	s.Require().NoError(err)
 	s.Require().NoError(s.backend.Logout())
 
-	s.backend.loginFinished(seq1, nil)
+	s.backend.loginFinished(seq1, nil, nil)
 	s.Require().Equal(LoginStateNone, s.backend.LoginState().State, "a login logged out mid-flight does not finish as logged in")
 
 	seq2, err := s.backend.AcceptLoginRequest()
 	s.Require().NoError(err)
 
-	s.backend.loginFinished(seq1, nil)
+	s.backend.loginFinished(seq1, nil, nil)
 	_ = s.backend.LoginFailed(seq1, errors.New("late failure"))
 
 	state := s.backend.LoginState()

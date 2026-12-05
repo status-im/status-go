@@ -32,6 +32,10 @@ type LoginState struct {
 	State   LoginStateKind         `json:"state"`
 	Seq     uint64                 `json:"seq"`
 	Account *multiaccounts.Account `json:"account,omitempty"`
+	// EndingLoggedOut is set, with state none, while a login logged out as it ran still
+	// tears down. Login requests are refused with ErrLoginInProgress until then.
+	// node.stopped follows the teardown only if its node ran.
+	EndingLoggedOut bool `json:"endingLoggedOut,omitempty"`
 }
 
 type loginStateTracker struct {
@@ -42,7 +46,12 @@ type loginStateTracker struct {
 	// backend's account nor its lock.
 	account *multiaccounts.Account
 	// orphanSeq is the seq of a login logged out while it ran, until its teardown ends.
+	// No other login begins meanwhile: the orphan still opens and closes the backend's
+	// databases, node and profile secret.
 	orphanSeq uint64
+	// orphanNodeRan is set when the orphan's node was stopped on a failure path, which
+	// sends no node.stopped: its teardown sends it.
+	orphanNodeRan bool
 	// pairingSeq is the seq of the last login a local pairing receiver started.
 	pairingSeq uint64
 }
@@ -66,6 +75,9 @@ func (t *loginStateTracker) stateLocked() LoginStateKind {
 func (t *loginStateTracker) accept() (uint64, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.orphanSeq != 0 {
+		return 0, ErrLoginInProgress
+	}
 	switch t.stateLocked() {
 	case LoginStateInProgress:
 		return 0, ErrLoginInProgress
@@ -91,6 +103,9 @@ func (t *loginStateTracker) begin(acceptedSeq uint64, pairing bool) (uint64, err
 	}
 	if t.state == LoginStateInProgress {
 		return t.seq, nil
+	}
+	if t.orphanSeq != 0 {
+		return 0, ErrLoginInProgress
 	}
 	t.seq++
 	t.state = LoginStateInProgress
@@ -157,15 +172,35 @@ func (t *loginStateTracker) orphanEnded(seq uint64) {
 	defer t.mu.Unlock()
 	if t.orphanSeq == seq {
 		t.orphanSeq = 0
+		t.orphanNodeRan = false
 	}
+}
+
+// orphanNodeStopped records that the node of orphan seq ran and was stopped.
+func (t *loginStateTracker) orphanNodeStopped(seq uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.orphanSeq == seq {
+		t.orphanNodeRan = true
+	}
+}
+
+// orphanNodeWasStopped reports whether the node of orphan seq ran and was stopped.
+func (t *loginStateTracker) orphanNodeWasStopped(seq uint64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.orphanSeq == seq && t.orphanNodeRan
 }
 
 func (t *loginStateTracker) view() LoginState {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	state := LoginState{State: t.stateLocked(), Seq: t.seq}
-	if state.State == LoginStateLoggedIn {
+	switch state.State {
+	case LoginStateLoggedIn:
 		state.Account = copyAccount(t.account)
+	case LoginStateNone:
+		state.EndingLoggedOut = t.orphanSeq != 0
 	}
 	return state
 }
@@ -190,19 +225,22 @@ func (b *StatusBackend) CheckLoginRequest(seq uint64) error {
 
 // loginStarted begins the login of the request accepted as acceptedSeq, or, with 0, a
 // login never accepted. A request logged out since may have opened its databases ahead
-// of the login: they are torn down.
-func (b *StatusBackend) loginStarted(acceptedSeq uint64) (uint64, error) {
+// of the login: they are torn down, after failing, when set, ran.
+func (b *StatusBackend) loginStarted(acceptedSeq uint64, failing func(error) error) (uint64, error) {
 	seq, err := b.loginState.begin(acceptedSeq, b.LocalPairingStateManager.IsPairing())
+	if err != nil && failing != nil {
+		err = failing(err)
+	}
 	if errors.Is(err, ErrLoginCancelled) {
-		b.endLoggedOutLogin(acceptedSeq)
+		b.endLoggedOutLogin(acceptedSeq, nil)
 	}
 	return seq, err
 }
 
 // loginFinished sets the outcome of login seq. It returns false, changing nothing, when
-// seq is no longer the login in progress. A login logged out while it ran tears down
-// what it opened.
-func (b *StatusBackend) loginFinished(seq uint64, err error) bool {
+// seq is no longer the login in progress. A login logged out while it ran runs discard,
+// when set, then tears down what it opened.
+func (b *StatusBackend) loginFinished(seq uint64, err error, discard func(error) error) bool {
 	var finished bool
 	if err != nil {
 		finished = b.loginState.finish(seq, LoginStateNone, nil)
@@ -210,26 +248,78 @@ func (b *StatusBackend) loginFinished(seq uint64, err error) bool {
 		finished = b.loginState.finish(seq, LoginStateLoggedIn, b.sessionAccount())
 	}
 	if !finished {
-		b.endLoggedOutLogin(seq)
+		b.endLoggedOutLogin(seq, discard)
 	}
 	return finished
 }
 
-// endLoggedOutLogin tears down login seq if it is the login logged out while it ran.
-func (b *StatusBackend) endLoggedOutLogin(seq uint64) {
+// pairingLoginFinished sets the outcome of a login run during local pairing, which
+// sends no node.login.
+func (b *StatusBackend) pairingLoginFinished(seq uint64, err error, discard func(error) error) {
+	if b.loginFinished(seq, err, discard) && err == nil {
+		b.startTokenManager()
+	}
+}
+
+// endLoggedOutLogin tears down login seq if it is the login logged out while it ran,
+// then lets the next login begin.
+func (b *StatusBackend) endLoggedOutLogin(seq uint64, discard func(error) error) {
 	if !b.loginState.orphaned(seq) {
 		return
 	}
-	defer b.loginState.orphanEnded(seq)
+	nodeRan := b.loginState.orphanNodeWasStopped(seq)
+	defer func() {
+		b.loginState.orphanEnded(seq)
+		b.sendTeardownNodeStopped(nodeRan)
+	}()
 	b.logger.Warn("login ended after it was logged out, tearing down its session", zap.Uint64("seq", seq))
-	b.tearDownLoggedOutSession()
+	if discard != nil {
+		// Stopped here, so the discard sends no node.stopped while the gate is up.
+		if b.stopLoggedOutNode() {
+			nodeRan = true
+		}
+		_ = discard(ErrLoginCancelled)
+	}
+	if b.tearDownLoggedOutSession() {
+		nodeRan = true
+	}
 }
 
-// pairingLoginFinished sets the outcome of a login run during local pairing, which
-// sends no node.login.
-func (b *StatusBackend) pairingLoginFinished(seq uint64, err error) {
-	if b.loginFinished(seq, err) && err == nil {
-		b.startTokenManager()
+// stopLoggedOutNode stops the node of a login logged out while it ran, sending no
+// node.stopped, and reports whether it ran.
+func (b *StatusBackend) stopLoggedOutNode() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	nodeRan, err := b.stopRunningNode()
+	if err != nil {
+		b.logger.Error("failed to stop a logged out login's node", zap.Error(err))
+	}
+	return nodeRan
+}
+
+// stopFailedLoginNode stops the node of failed login seq. A login logged out while it
+// ran sends no node.stopped here: its teardown does, once the next login can begin.
+func (b *StatusBackend) stopFailedLoginNode(seq uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.loginState.orphaned(seq) {
+		_ = b.stopNode()
+		return
+	}
+	nodeRan, err := b.stopRunningNode()
+	if err != nil {
+		b.logger.Error("failed to stop a logged out login's node", zap.Error(err))
+	}
+	if nodeRan {
+		b.loginState.orphanNodeStopped(seq)
+	}
+}
+
+// sendTeardownNodeStopped sends the node.stopped of a teardown whose node ran, unless
+// pairing.
+func (b *StatusBackend) sendTeardownNodeStopped(nodeRan bool) {
+	if nodeRan && !b.LocalPairingStateManager.IsPairing() {
+		signal.SendNodeStopped()
 	}
 }
 
@@ -242,7 +332,13 @@ func (b *StatusBackend) sessionAccount() *multiaccounts.Account {
 // LoginFailed sets login seq back to none and sends its node.login with err. A login
 // that already finished, or was logged out, sends nothing. It returns err.
 func (b *StatusBackend) LoginFailed(seq uint64, err error) error {
-	if b.loginFinished(seq, err) {
+	return b.loginFailed(seq, err, nil)
+}
+
+// loginFailed is LoginFailed running discard, when set, in the teardown of a login
+// logged out while it ran.
+func (b *StatusBackend) loginFailed(seq uint64, err error, discard func(error) error) error {
+	if b.loginFinished(seq, err, discard) {
 		signal.SendLoggedIn(seq, nil, nil, nil, err)
 	}
 	return err
