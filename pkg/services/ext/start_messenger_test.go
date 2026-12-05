@@ -23,6 +23,7 @@ import (
 	"github.com/status-im/status-go/internal/timesource"
 	"github.com/status-im/status-go/pkg/messaging"
 	messagingtypes "github.com/status-im/status-go/pkg/messaging/types"
+	"github.com/status-im/status-go/pkg/messaging/waku/fleets"
 	"github.com/status-im/status-go/pkg/services/media"
 )
 
@@ -205,6 +206,38 @@ func (s *StartMessengerSuite) TestAFailedStopDropsTheMessagingLayer() {
 	s.Require().NoError(err)
 	s.Require().Equal(1, fresh.starts)
 	s.Require().Equal(1, messaging.starts)
+}
+
+func (s *StartMessengerSuite) TestAStoppedMessagingLayerCanBeStoppedAgain() {
+	// The build's default backend; logos-delivery picks its preset by the fleet. The
+	// layers aren't started, so no node dials the fleet.
+	s.svc.config.WakuV2Config.Backend = ""
+	s.svc.config.ClusterConfig.Fleet = fleets.StatusStaging
+	s.svc.config.ShhextConfig.PFSEnabled = true
+	s.svc.config.RootDataDir = s.T().TempDir()
+	appDB, err := testutils.SetupTestMemorySQLDB(appdatabase.DbInitializer{})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(appDB.Close()) })
+	identity, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+	params := InitProtocolParams{
+		Identity:   identity,
+		Account:    &multiaccounts.Account{KeyUID: "0x1"},
+		AppDB:      appDB,
+		TimeSource: timesource.DefaultService(),
+	}
+
+	s.Require().NoError(s.svc.InitProtocol(params))
+	stopped := s.svc.currentMessaging()
+	s.Require().NotNil(stopped)
+	s.Require().NoError(s.svc.Stop())
+	s.Require().NotPanics(func() { s.Require().NoError(stopped.Stop()) })
+
+	s.Require().NoError(s.svc.InitProtocol(params))
+	fresh := s.svc.currentMessaging()
+	s.Require().NotNil(fresh)
+	s.Require().NotSame(stopped, fresh)
+	s.Require().NoError(s.svc.Stop())
 }
 
 func (s *StartMessengerSuite) TestAFailedInitProtocolLeavesNothingToStart() {
