@@ -30,7 +30,6 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 		"reliability":                 false,
 		"backfill-enabled":            false,
 		"configured-store-nodes-only": true,
-		"quic-support":                false,
 	}
 	if params.NodeKey != nil {
 		overrides["nodekey"] = hex.EncodeToString(crypto.FromECDSA(params.NodeKey))
@@ -40,6 +39,9 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 	}
 	if params.WakuConfig.UDPPort != 0 {
 		overrides["discv5-udp-port"] = params.WakuConfig.UDPPort
+	}
+	if params.WakuConfig.QUICPort != 0 {
+		overrides["quic-port"] = params.WakuConfig.QUICPort
 	}
 	if params.DataDir != "" {
 		overrides["local-storage-path"] = params.DataDir
