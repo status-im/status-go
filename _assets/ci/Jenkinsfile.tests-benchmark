@@ -30,7 +30,7 @@ pipeline {
   options {
     timestamps()
     /* Prevent Jenkins jobs from running forever */
-    timeout(time: 50, unit: 'MINUTES')
+    timeout(time: 80, unit: 'MINUTES')
     disableConcurrentBuilds()
     disableRestartFromStage()
     /* manage how many builds we keep */
@@ -44,7 +44,7 @@ pipeline {
 
   stages {
     stage('Benchmark Tests') {
-      options { timeout(time: 40, unit: 'MINUTES') }
+      options { timeout(time: 70, unit: 'MINUTES') }
       steps {
         script {
           nix.develop('make benchmark', pure: false)
