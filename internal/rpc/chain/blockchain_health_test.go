@@ -80,11 +80,11 @@ func (s *BlockchainHealthSuite) simulateChainStatus(chainID uint64, up bool) {
 
 	if up {
 		block := &sdkethclient.BlockWithTxHashes{}
-		mockEthClient.EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(block, nil).Times(1)
+		mockEthClient.EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(block, nil).Times(1)
 		_, err := client.EthGetBlockByHashWithTxHashes(ctx, hash)
 		require.NoError(s.T(), err)
 	} else {
-		mockEthClient.EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("no such host")).Times(1)
+		mockEthClient.EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("no such host")).Times(1)
 		_, err := client.EthGetBlockByHashWithTxHashes(ctx, hash)
 		require.Error(s.T(), err)
 	}

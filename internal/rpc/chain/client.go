@@ -149,7 +149,9 @@ func (c *ClientWithFallback) makeCall(ctx context.Context, f MakeCallFunctor) (i
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			res, err := ethProviderClient.ExecuteWithRPSLimit(f.Func)
+			res, err := ethProviderClient.ExecuteWithRPSLimit(func(client ethclient.EthClientInterface) (interface{}, error) {
+				return f.Func(ctx, client)
+			})
 			if err != nil && (isVMError(err) || errors.Is(err, context.Canceled)) {
 				cmd.Cancel()
 			}
@@ -171,14 +173,14 @@ func (c *ClientWithFallback) makeCall(ctx context.Context, f MakeCallFunctor) (i
 
 type MakeCallFunctor struct {
 	MethodName string
-	Func       func(client ethclient.EthClientInterface) (interface{}, error)
+	Func       func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error)
 }
 
 func (c *ClientWithFallback) EthGetBlockByHashWithFullTxs(ctx context.Context, hash common.Hash) (*sdkethclient.BlockWithFullTxs, error) {
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_GetBlockByHashWithFullTxs",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.EthGetBlockByHashWithFullTxs(ctx, hash)
 			},
 		},
@@ -194,7 +196,7 @@ func (c *ClientWithFallback) EthGetBlockByNumberWithFullTxs(ctx context.Context,
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_EthGetBlockByNumberWithFullTxs",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.EthGetBlockByNumberWithFullTxs(ctx, number)
 			},
 		},
@@ -210,7 +212,7 @@ func (c *ClientWithFallback) BlockNumber(ctx context.Context) (uint64, error) {
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_BlockNumber",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.BlockNumber(ctx)
 			},
 		},
@@ -226,7 +228,7 @@ func (c *ClientWithFallback) HeaderByNumber(ctx context.Context, number *big.Int
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_HeaderByNumber",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.HeaderByNumber(ctx, number)
 			},
 		},
@@ -242,7 +244,7 @@ func (c *ClientWithFallback) EthGetBlockByHashWithTxHashes(ctx context.Context, 
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_HeaderByHash",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.EthGetBlockByHashWithTxHashes(ctx, hash)
 			},
 		},
@@ -258,7 +260,7 @@ func (c *ClientWithFallback) EthGetBlockByNumberWithTxHashes(ctx context.Context
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_HeaderByNumber",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.EthGetBlockByNumberWithTxHashes(ctx, number)
 			},
 		},
@@ -274,7 +276,7 @@ func (c *ClientWithFallback) EthGetTransactionByHash(ctx context.Context, hash c
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_TransactionByHash",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				tx, err := client.EthGetTransactionByHash(ctx, hash)
 				return []any{tx}, err
 			},
@@ -292,7 +294,7 @@ func (c *ClientWithFallback) EthGetTransactionReceipt(ctx context.Context, txHas
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_GetTransactionReceipt",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.EthGetTransactionReceipt(ctx, txHash)
 			},
 		},
@@ -308,7 +310,7 @@ func (c *ClientWithFallback) SyncProgress(ctx context.Context) (*ethereum.SyncPr
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_SyncProgress",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.SyncProgress(ctx)
 			},
 		},
@@ -328,7 +330,7 @@ func (c *ClientWithFallback) BalanceAt(ctx context.Context, account common.Addre
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_BalanceAt",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.BalanceAt(ctx, account, blockNumber)
 			},
 		},
@@ -344,7 +346,7 @@ func (c *ClientWithFallback) StorageAt(ctx context.Context, account common.Addre
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_StorageAt",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.StorageAt(ctx, account, key, blockNumber)
 			},
 		},
@@ -360,7 +362,7 @@ func (c *ClientWithFallback) CodeAt(ctx context.Context, account common.Address,
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_CodeAt",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.CodeAt(ctx, account, blockNumber)
 			},
 		},
@@ -376,7 +378,7 @@ func (c *ClientWithFallback) NonceAt(ctx context.Context, account common.Address
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_NonceAt",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.NonceAt(ctx, account, blockNumber)
 			},
 		},
@@ -398,7 +400,7 @@ func (c *ClientWithFallback) FilterLogs(ctx context.Context, q ethereum.FilterQu
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_FilterLogs",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.FilterLogs(ctx, q)
 			},
 		},
@@ -418,7 +420,7 @@ func (c *ClientWithFallback) SubscribeFilterLogs(ctx context.Context, q ethereum
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_SubscribeFilterLogs",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.SubscribeFilterLogs(ctx, q, ch)
 			},
 		},
@@ -434,7 +436,7 @@ func (c *ClientWithFallback) PendingBalanceAt(ctx context.Context, account commo
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_PendingBalanceAt",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.PendingBalanceAt(ctx, account)
 			},
 		},
@@ -450,7 +452,7 @@ func (c *ClientWithFallback) PendingStorageAt(ctx context.Context, account commo
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_PendingStorageAt",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.PendingStorageAt(ctx, account, key)
 			},
 		},
@@ -466,7 +468,7 @@ func (c *ClientWithFallback) PendingCodeAt(ctx context.Context, account common.A
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_PendingCodeAt",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.PendingCodeAt(ctx, account)
 			},
 		},
@@ -482,7 +484,7 @@ func (c *ClientWithFallback) PendingNonceAt(ctx context.Context, account common.
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_PendingNonceAt",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.PendingNonceAt(ctx, account)
 			},
 		},
@@ -498,7 +500,7 @@ func (c *ClientWithFallback) PendingTransactionCount(ctx context.Context) (uint,
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_PendingTransactionCount",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.PendingTransactionCount(ctx)
 			},
 		},
@@ -514,7 +516,7 @@ func (c *ClientWithFallback) CallContract(ctx context.Context, msg ethereum.Call
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_CallContract",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.CallContract(ctx, msg, blockNumber)
 			},
 		},
@@ -530,7 +532,7 @@ func (c *ClientWithFallback) CallContractRaw(ctx context.Context, callArg json.R
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_CallContract",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.CallContractRaw(ctx, callArg, blockNumber)
 			},
 		},
@@ -546,7 +548,7 @@ func (c *ClientWithFallback) PendingCallContract(ctx context.Context, msg ethere
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_PendingCallContract",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.PendingCallContract(ctx, msg)
 			},
 		},
@@ -562,7 +564,7 @@ func (c *ClientWithFallback) SuggestGasPrice(ctx context.Context) (*big.Int, err
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_SuggestGasPrice",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.SuggestGasPrice(ctx)
 			},
 		},
@@ -578,7 +580,7 @@ func (c *ClientWithFallback) SuggestGasTipCap(ctx context.Context) (*big.Int, er
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_SuggestGasTipCap",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.SuggestGasTipCap(ctx)
 			},
 		},
@@ -594,7 +596,7 @@ func (c *ClientWithFallback) FeeHistory(ctx context.Context, blockCount uint64, 
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_FeeHistory",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.FeeHistory(ctx, blockCount, lastBlock, rewardPercentiles)
 			},
 		},
@@ -610,7 +612,7 @@ func (c *ClientWithFallback) EstimateGas(ctx context.Context, msg ethereum.CallM
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_EstimateGas",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.EstimateGas(ctx, msg)
 			},
 		},
@@ -626,7 +628,7 @@ func (c *ClientWithFallback) LineaEstimateGas(ctx context.Context, msg ethereum.
 	res, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "linea_estimateGas",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return client.LineaEstimateGas(ctx, msg)
 			},
 		},
@@ -642,7 +644,7 @@ func (c *ClientWithFallback) SendTransaction(ctx context.Context, tx *types.Tran
 	_, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_SendTransaction",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return nil, client.SendTransaction(ctx, tx)
 			},
 		},
@@ -654,7 +656,7 @@ func (c *ClientWithFallback) CallContext(ctx context.Context, result interface{}
 	_, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_CallContext",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return nil, client.CallContext(ctx, result, method, args...)
 			},
 		},
@@ -666,7 +668,7 @@ func (c *ClientWithFallback) BatchCallContext(ctx context.Context, b []rpc.Batch
 	_, err := c.makeCall(
 		ctx, MakeCallFunctor{
 			MethodName: "eth_BatchCallContext",
-			Func: func(client ethclient.EthClientInterface) (interface{}, error) {
+			Func: func(ctx context.Context, client ethclient.EthClientInterface) (interface{}, error) {
 				return nil, client.BatchCallContext(ctx, b)
 			},
 		},

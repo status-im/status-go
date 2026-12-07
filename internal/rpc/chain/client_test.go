@@ -57,30 +57,30 @@ func TestClient_Fallbacks(t *testing.T) {
 	block := &sdkethclient.BlockWithTxHashes{}
 
 	// Expect the first client to be called, others should not be called, should succeed
-	ethClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(block, nil).Times(1)
-	ethClients[1].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, nil).Times(0)
-	ethClients[2].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, nil).Times(0)
+	ethClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(block, nil).Times(1)
+	ethClients[1].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, nil).Times(0)
+	ethClients[2].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, nil).Times(0)
 	_, err := client.EthGetBlockByHashWithTxHashes(ctx, hash)
 	require.NoError(t, err)
 
 	// Expect the first and second client to be called, others should not be called, should succeed
-	ethClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("some error")).Times(1)
-	ethClients[1].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(block, nil).Times(1)
-	ethClients[2].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, nil).Times(0)
+	ethClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("some error")).Times(1)
+	ethClients[1].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(block, nil).Times(1)
+	ethClients[2].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, nil).Times(0)
 	_, err = client.EthGetBlockByHashWithTxHashes(ctx, hash)
 	require.NoError(t, err)
 
 	// Expect the all client to be called, should succeed
-	ethClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("some error")).Times(1)
-	ethClients[1].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("some other error")).Times(1)
-	ethClients[2].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(block, nil).Times(1)
+	ethClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("some error")).Times(1)
+	ethClients[1].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("some other error")).Times(1)
+	ethClients[2].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(block, nil).Times(1)
 	_, err = client.EthGetBlockByHashWithTxHashes(ctx, hash)
 	require.NoError(t, err)
 
 	// Expect the all client to be called, should fail
-	ethClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("some error")).Times(1)
-	ethClients[1].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("some other error")).Times(1)
-	ethClients[2].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).Return(nil, errors.New("some other other error")).Times(1)
+	ethClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("some error")).Times(1)
+	ethClients[1].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("some other error")).Times(1)
+	ethClients[2].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).Return(nil, errors.New("some other other error")).Times(1)
 	_, err = client.EthGetBlockByHashWithTxHashes(ctx, hash)
 	require.Error(t, err)
 }
@@ -99,7 +99,7 @@ func TestClientWithFallback_CloseStopsOperations(t *testing.T) {
 	operationStarted := make(chan struct{})
 
 	// Set up the first client to block for a short time
-	ethClients[0].EXPECT().CodeAt(ctx, addr, nil).DoAndReturn(
+	ethClients[0].EXPECT().CodeAt(gomock.Any(), addr, nil).DoAndReturn(
 		func(ctx context.Context, addr common.Address, blockNumber *big.Int) ([]byte, error) {
 			close(operationStarted) // Signal that operation has started
 
@@ -110,8 +110,8 @@ func TestClientWithFallback_CloseStopsOperations(t *testing.T) {
 
 	// Set up expectations for other clients - they should not be called
 	// because the operation should be cancelled after the first client
-	ethClients[1].EXPECT().CodeAt(ctx, addr, nil).Times(0)
-	ethClients[2].EXPECT().CodeAt(ctx, addr, nil).Times(0)
+	ethClients[1].EXPECT().CodeAt(gomock.Any(), addr, nil).Times(0)
+	ethClients[2].EXPECT().CodeAt(gomock.Any(), addr, nil).Times(0)
 
 	// Set up expectations for Close on all clients
 	for _, ethClient := range ethClients {
@@ -184,21 +184,21 @@ func TestClientWithFallback_CloseStopsMultipleOperations(t *testing.T) {
 	}
 
 	// Set up the mock responses for operation 1
-	ethClients[0].EXPECT().CodeAt(ctx, addr1, nil).DoAndReturn(
+	ethClients[0].EXPECT().CodeAt(gomock.Any(), addr1, nil).DoAndReturn(
 		func(ctx context.Context, addr common.Address, blockNumber *big.Int) ([]byte, error) {
 			err := createOperationHandler(operation1Started)(ctx)
 			return nil, err
 		}).Times(1)
 
 	// Set up the mock responses for operation 2
-	ethClients[0].EXPECT().BalanceAt(ctx, addr2, blockNumber).DoAndReturn(
+	ethClients[0].EXPECT().BalanceAt(gomock.Any(), addr2, blockNumber).DoAndReturn(
 		func(ctx context.Context, addr common.Address, blockNumber *big.Int) (*big.Int, error) {
 			err := createOperationHandler(operation2Started)(ctx)
 			return nil, err
 		}).Times(1)
 
 	// Set up the mock responses for operation 3
-	ethClients[0].EXPECT().EthGetBlockByHashWithTxHashes(ctx, hash).DoAndReturn(
+	ethClients[0].EXPECT().EthGetBlockByHashWithTxHashes(gomock.Any(), hash).DoAndReturn(
 		func(ctx context.Context, hash common.Hash) (*sdkethclient.BlockWithTxHashes, error) {
 			err := createOperationHandler(operation3Started)(ctx)
 			return nil, err
