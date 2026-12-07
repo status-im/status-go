@@ -1692,6 +1692,9 @@ func getConnectionStringForBeingBootstrapped(configJSON string) string {
 	if configJSON == "" {
 		return makeJSONResponse(fmt.Errorf("no config given, PayloadSourceConfig is expected"))
 	}
+	if err := statusBackend.CheckPairingReceive(); err != nil {
+		return makeJSONResponse(err)
+	}
 
 	statusBackend.LocalPairingStateManager.SetPairing(true)
 	defer func() {
@@ -1763,6 +1766,9 @@ func inputConnectionStringForBootstrapping(cs, configJSON string) string {
 	if configJSON == "" {
 		return makeJSONResponse(fmt.Errorf("no config given, ReceiverClientConfig is expected"))
 	}
+	if err = statusBackend.CheckPairingReceive(); err != nil {
+		return makeJSONResponse(err)
+	}
 
 	params := &pairing.ConnectionParams{}
 	err = params.FromString(cs)
@@ -1813,6 +1819,9 @@ func inputConnectionStringForBootstrappingV2(requestJSON string) string {
 		return makeJSONResponse(err)
 	}
 	if err := request.Validate(); err != nil {
+		return makeJSONResponse(err)
+	}
+	if err = statusBackend.CheckPairingReceive(); err != nil {
 		return makeJSONResponse(err)
 	}
 

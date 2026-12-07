@@ -46,3 +46,16 @@ func (s *LoginStateSuite) TestAFailedPairingReceiveKeepsALoginItDidNotStart() {
 	s.backend.LocalPairingStateManager.StopPairing("pairing-session", errors.New("receive failed"))
 	s.Require().Equal(LoginStateLoggedIn, s.backend.LoginState().State, "the client's login during the pairing is kept")
 }
+
+func (s *LoginStateSuite) TestAPairingReceiveIsRefusedWhileALoggedOutLoginTearsDown() {
+	keyUID := s.loggedOutProfile()
+	seq := s.acceptLogin()
+	s.Require().ErrorIs(s.backend.CheckPairingReceive(), ErrLoginInProgress, "refused while a login is in progress")
+	var receiveErr error
+	loggedOut := s.logOutAtDBsOpening(nil, true, func() { receiveErr = s.backend.CheckPairingReceive() })
+
+	s.Require().ErrorIs(s.backend.LoginAccount(seq, &requests.Login{KeyUID: keyUID, Password: testPassword}), ErrLoginCancelled)
+	s.Require().True(*loggedOut)
+	s.Require().ErrorIs(receiveErr, ErrLoginInProgress, "refused while the logged out login tears down")
+	s.Require().NoError(s.backend.CheckPairingReceive(), "allowed once the teardown ends")
+}
