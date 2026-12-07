@@ -69,6 +69,6 @@ func initializeApplicationWithMediaServerPortHelper(t *testing.T, b *StatusBacke
 
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	enableTLS := false
-	b.StatusNode().SetMediaServerOptions(&addr, &enableTLS, "localhost", port)
+	b.SetMediaServerOptions(&addr, &enableTLS, "localhost", port)
 	require.NoError(t, b.OpenAccounts())
 }
