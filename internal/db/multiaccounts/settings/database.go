@@ -394,7 +394,7 @@ func (db *Database) GetSettings() (Settings, error) {
 		last_updated, latest_derived_path, link_preview_request_enabled, link_previews_enabled_sites, log_level,
 		mnemonic, mnemonic_removed, name, networks,
 		push_notifications_from_contacts_only, remote_push_notifications_enabled, messenger_notifications_enabled,
-		send_push_notifications, push_notifications_block_mentions, photo_path, pinned_mailservers, preferred_name, preview_privacy, public_key,
+		send_push_notifications, push_notifications_block_mentions, photo_path, preferred_name, preview_privacy, public_key,
 		remember_syncing_choice, stickers_packs_installed, stickers_packs_pending, stickers_recent_stickers,
 		syncing_on_mobile_network, default_sync_period, use_mailservers, messages_from_contacts_only, usernames, appearance,
 		profile_pictures_show_to, profile_pictures_visibility, wallet_root_address, wallet_set_up_passed, wallet_visible_tokens,
@@ -438,7 +438,6 @@ func (db *Database) GetSettings() (Settings, error) {
 		&s.SendPushNotifications,
 		&s.PushNotificationsBlockMentions,
 		&s.PhotoPath,
-		&s.PinnedMailserver,
 		&s.PreferredName,
 		&s.PreviewPrivacy,
 		&s.PublicKey,
@@ -515,21 +514,6 @@ func (db *Database) GetDappsAddress() (rst types.Address, err error) {
 	err = db.makeSelectRow(DappsAddress).Scan(&rst)
 	if err == sql.ErrNoRows {
 		return rst, nil
-	}
-	return
-}
-
-func (db *Database) GetPinnedMailservers() (rst map[string]string, err error) {
-	rst = make(map[string]string)
-	var pinnedMailservers string
-	err = db.db.QueryRow("SELECT COALESCE(pinned_mailservers, '') FROM settings WHERE synthetic_id = 'id'").Scan(&pinnedMailservers)
-	if err == sql.ErrNoRows || pinnedMailservers == "" {
-		return rst, nil
-	}
-
-	err = json.Unmarshal([]byte(pinnedMailservers), &rst)
-	if err != nil {
-		return nil, err
 	}
 	return
 }

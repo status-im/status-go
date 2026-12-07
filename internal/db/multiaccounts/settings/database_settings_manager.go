@@ -22,7 +22,6 @@ type DatabaseSettingsManager interface {
 	GetPublicKey() (string, error)
 	GetFleet() (string, error)
 	GetDappsAddress() (rst types.Address, err error)
-	GetPinnedMailservers() (rst map[string]string, err error)
 	GetDefaultSyncPeriod() (result uint32, err error)
 	GetMessagesFromContactsOnly() (result bool, err error)
 	GetProfilePicturesShowTo() (result int64, err error)

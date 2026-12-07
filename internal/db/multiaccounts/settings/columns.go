@@ -214,11 +214,6 @@ var (
 		reactFieldName: "photo-path",
 		dBColumnName:   "photo_path",
 	}
-	PinnedMailservers = SettingField{
-		reactFieldName: "pinned-mailservers",
-		dBColumnName:   "pinned_mailservers",
-		valueHandler:   JSONBlobHandler,
-	}
 	PreferredName = SettingField{
 		reactFieldName: "preferred-name",
 		dBColumnName:   "preferred_name",
@@ -530,7 +525,6 @@ var (
 		NodeConfig,
 		OpenseaEnabled,
 		PhotoPath,
-		PinnedMailservers,
 		PreferredName,
 		PreviewPrivacy,
 		ProfileMigrationNeeded,

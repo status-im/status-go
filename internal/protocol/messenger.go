@@ -1709,26 +1709,6 @@ func (m *Messenger) Shutdown() (err error) {
 	return
 }
 
-// NOT IMPLEMENTED
-func (m *Messenger) SelectMailserver(id string) error {
-	return ErrNotImplemented
-}
-
-// NOT IMPLEMENTED
-func (m *Messenger) AddMailserver(enode string) error {
-	return ErrNotImplemented
-}
-
-// NOT IMPLEMENTED
-func (m *Messenger) RemoveMailserver(id string) error {
-	return ErrNotImplemented
-}
-
-// NOT IMPLEMENTED
-func (m *Messenger) Mailservers() ([]string, error) {
-	return nil, ErrNotImplemented
-}
-
 func (m *Messenger) initChatsFirstMessageTimestamp(communityCache map[string]*communities.Community, chats []*Chat) {
 	communityChats, communityChatIDs := m.filterCommunityChats(chats)
 	if len(communityChatIDs) == 0 {

@@ -124,8 +124,6 @@ Connect to `ws://<host>:<port>/signals` as the **first step** before any other A
 | `node.ready` | Node fully initialized | — |
 | `messages.new` | New messages received | `messages[]` — array of message objects |
 | `mediaserver.started` | Media server ready | — |
-| `mailserver.changed` | Connected to mailserver | — |
-| `mailserver.available` | Mailserver available | — |
 | `history.request.started` | Fetching message history | — |
 | `history.request.completed` | History fetch done | — |
 | `envelope.sent` | Message envelope sent via Waku | — |
