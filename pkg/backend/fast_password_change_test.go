@@ -46,7 +46,7 @@ func TestChangeDatabasePasswordMigratesToDEK(t *testing.T) {
 	keyUID := testContext.profileKeypair.KeyUID
 	masterAddress := types.HexToAddress(testContext.profileKeypair.DerivedFrom)
 
-	require.NoError(t, b.StartNode(testContext.config))
+	testContext.startLoggedInNode(t)
 	defer func() {
 		require.NoError(t, b.StopNode())
 	}()
@@ -161,7 +161,7 @@ func TestAddKeypairWithEmptyPasswordOnDEKProfile(t *testing.T) {
 	b := testContext.backend
 	keyUID := testContext.profileKeypair.KeyUID
 
-	require.NoError(t, b.StartNode(testContext.config))
+	testContext.startLoggedInNode(t)
 	defer func() {
 		require.NoError(t, b.StopNode())
 	}()
@@ -204,7 +204,7 @@ func TestChangeDatabasePasswordRekey(t *testing.T) {
 	keyUID := testContext.profileKeypair.KeyUID
 	masterAddress := types.HexToAddress(testContext.profileKeypair.DerivedFrom)
 
-	require.NoError(t, b.StartNode(testContext.config))
+	testContext.startLoggedInNode(t)
 	defer func() {
 		require.NoError(t, b.StopNode())
 	}()
@@ -619,7 +619,7 @@ func TestChangeDatabasePasswordCrashInjection(t *testing.T) {
 			keyUID := testContext.profileKeypair.KeyUID
 			appDBPath, walletDBPath, keystoreDir := profilePaths(t, b, keyUID)
 
-			require.NoError(t, b.StartNode(testContext.config))
+			testContext.startLoggedInNode(t)
 			defer func() {
 				_ = b.StopNode()
 			}()

@@ -1062,8 +1062,7 @@ func TestLoginAndMigrationsStillWorkWithExistingDesktopUser(t *testing.T) {
 func TestChangeDatabasePassword(t *testing.T) {
 	testContext := setupTestContext(t, testPassword, true, true, false)
 
-	err := testContext.backend.StartNode(testContext.config)
-	require.NoError(t, err)
+	testContext.startLoggedInNode(t)
 
 	defer func() {
 		require.NoError(t, testContext.backend.StopNode())
