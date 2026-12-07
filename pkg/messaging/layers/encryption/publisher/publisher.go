@@ -50,17 +50,21 @@ func (p *Publisher) Start() <-chan struct{} {
 
 	logger.Info("starting publisher")
 
-	p.notifyCh = make(chan struct{}, 100)
-	p.quit = make(chan struct{})
+	notifyCh := make(chan struct{}, 100)
+	quit := make(chan struct{})
+	p.notifyCh = notifyCh
+	p.quit = quit
 
+	// The loop gets its own channels and Stop waits for it to return, so a Start after a
+	// Stop never shares channels with an earlier loop.
 	p.quitWg.Add(1)
 	go func() {
 		defer panics.LogOnPanic()
-		p.quitWg.Done()
-		p.tickerLoop()
+		defer p.quitWg.Done()
+		p.tickerLoop(notifyCh, quit)
 	}()
 
-	return p.notifyCh
+	return notifyCh
 }
 
 func (p *Publisher) Stop() {
@@ -80,14 +84,14 @@ func (p *Publisher) Stop() {
 	p.quitWg.Wait()
 }
 
-func (p *Publisher) tickerLoop() {
+func (p *Publisher) tickerLoop(notifyCh chan<- struct{}, quit <-chan struct{}) {
 	ticker := time.NewTicker(tickerInterval * time.Second)
 	logger := p.logger.With(zap.String("site", "tickerLoop"))
 
 	for {
 		select {
 		case <-ticker.C:
-			err := p.notify()
+			err := p.notify(notifyCh)
 			switch err {
 			case errNotEnoughTimePassed:
 				logger.Debug("not enough time passed")
@@ -96,14 +100,14 @@ func (p *Publisher) tickerLoop() {
 			default:
 				logger.Error("error while sending a contact code", zap.Error(err))
 			}
-		case <-p.quit:
+		case <-quit:
 			ticker.Stop()
 			return
 		}
 	}
 }
 
-func (p *Publisher) notify() error {
+func (p *Publisher) notify(notifyCh chan<- struct{}) error {
 	lastPublished := p.persistence.getLastPublished()
 
 	now := time.Now().Unix()
@@ -113,7 +117,7 @@ func (p *Publisher) notify() error {
 	}
 
 	select {
-	case p.notifyCh <- struct{}{}:
+	case notifyCh <- struct{}{}:
 	default:
 		p.logger.Warn("publisher channel full, dropping message")
 	}

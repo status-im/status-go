@@ -645,37 +645,31 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 	if m.started {
 		return nil, errors.New("messenger already started")
 	}
-	m.started = true
 
-	m.sender.Start()
-	m.watchReliabilityDeliveryEvents()
-
-	err := m.InitFilters()
+	// Every step that can fail runs before the messenger's loops are spawned. A
+	// failed start may leave the chat filters installed and the media server
+	// running; a later Start installs the filters again and finds the media server
+	// running, so it can retry.
+	prepared, err := m.prepareStart()
 	if err != nil {
-		return nil, err
-	}
-
-	now := time.Now().UnixMilli()
-	if err := m.settings.CheckAndDeleteExpiredKeypairsAndAccounts(uint64(now)); err != nil {
 		return nil, err
 	}
 
 	m.logger.Info("starting messenger", zap.String("identity", cryptotypes.EncodeHex(crypto.FromECDSAPub(&m.identity.PublicKey))))
 
-	// Start push notification client
+	m.started = true
+
+	m.sender.Start()
+	m.watchReliabilityDeliveryEvents()
+
 	if m.pushNotificationClient != nil {
 		m.handlePushNotificationClientRegistrations(m.pushNotificationClient.SubscribeToRegistrations())
-
-		if err := m.pushNotificationClient.Start(); err != nil {
-			return nil, err
-		}
+		m.pushNotificationClient.Start()
 	}
 
 	var ensSubscription chan []*ens.VerificationRecord
 	if m.ensVerifier != nil {
 		ensSubscription = m.ensVerifier.Subscribe()
-
-		// Subscribe
 		if err := m.ensVerifier.Start(); err != nil {
 			return nil, err
 		}
@@ -708,11 +702,6 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 	m.startCommunityRekeyLoop()
 	m.startRequestMissingCommunityChannelsHRKeysLoop()
 
-	if err := m.cleanTopics(); err != nil {
-		return nil, err
-	}
-	response := &MessengerResponse{}
-
 	if m.config.enablePinnedBootstrap {
 		go func() {
 			defer panics.LogOnPanic()
@@ -729,21 +718,16 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 	// signal (OnStorenodeAvailable) that previously triggered the sync.
 	m.asyncRequestAllHistoricMessages()
 
-	controlledCommunities, err := m.communitiesManager.Controlled()
-	if err != nil {
-		return nil, err
-	}
-
 	if m.archiveManager.IsStarted() {
 		m.shutdownWaitGroup.Add(1)
 		go func() {
 			defer panics.LogOnPanic()
 			defer m.shutdownWaitGroup.Done()
-			m.InitHistoryArchiveTasks(controlledCommunities)
+			m.InitHistoryArchiveTasks(prepared.controlledCommunities)
 		}()
 	}
 
-	for _, c := range controlledCommunities {
+	for _, c := range prepared.controlledCommunities {
 		if c.Joined() && c.HasTokenPermissions() {
 			m.communitiesManager.StartMembersReevaluationLoop(c.ID(), false)
 		}
@@ -751,22 +735,67 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 
 	go m.startHistoryArchivesImportLoop()
 
-	if m.httpServer != nil {
-		err = m.httpServer.Start()
-		if err != nil {
+	if prepared.replacementDisplayName != "" {
+		if err := m.SetDisplayName(prepared.replacementDisplayName); err != nil {
+			// We do not return the error as we do not want to block the login for it
+			m.logger.Warn("error setting display name", zap.Error(err))
+		}
+	}
+
+	if featureflags.EnableSDSPeriodicSync {
+		m.startSDSPeriodicSync()
+	}
+
+	return &MessengerResponse{}, nil
+}
+
+type preparedStart struct {
+	controlledCommunities  []*communities.Community
+	replacementDisplayName string
+}
+
+// prepareStart runs the start steps that can fail. Each one can run again on a
+// retried start: what they start (the filters, the media server) is not started twice.
+func (m *Messenger) prepareStart() (*preparedStart, error) {
+	if err := m.InitFilters(); err != nil {
+		return nil, err
+	}
+
+	if m.pushNotificationClient != nil {
+		if err := m.pushNotificationClient.Prepare(); err != nil {
 			return nil, err
 		}
 	}
 
-	err = m.GarbageCollectRemovedBookmarks()
+	now := time.Now().UnixMilli()
+	if err := m.settings.CheckAndDeleteExpiredKeypairsAndAccounts(uint64(now)); err != nil {
+		return nil, err
+	}
+
+	if err := m.cleanTopics(); err != nil {
+		return nil, err
+	}
+
+	controlledCommunities, err := m.communitiesManager.Controlled()
 	if err != nil {
 		return nil, err
 	}
 
-	err = m.garbageCollectRemovedSavedAddresses()
-	if err != nil {
+	if m.httpServer != nil {
+		if err := m.httpServer.Start(); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := m.GarbageCollectRemovedBookmarks(); err != nil {
 		return nil, err
 	}
+
+	if err := m.garbageCollectRemovedSavedAddresses(); err != nil {
+		return nil, err
+	}
+
+	prepared := &preparedStart{controlledCommunities: controlledCommunities}
 
 	displayName, err := m.settings.DisplayName()
 	if err != nil {
@@ -778,19 +807,11 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 		if err != nil {
 			return nil, err
 		}
-		replacementDisplayName := pubKey[:12]
-		m.logger.Warn("unaccepted display name was saved to the setting, reverting to pubkey substring", zap.String("displayName", displayName), zap.String("replacement", replacementDisplayName))
-
-		if err := m.SetDisplayName(replacementDisplayName); err != nil {
-			// We do not return the error as we do not want to block the login for it
-			m.logger.Warn("error setting display name", zap.Error(err))
-		}
+		prepared.replacementDisplayName = pubKey[:12]
+		m.logger.Warn("unaccepted display name was saved to the setting, reverting to pubkey substring", zap.String("displayName", displayName), zap.String("replacement", prepared.replacementDisplayName))
 	}
 
-	if featureflags.EnableSDSPeriodicSync {
-		m.startSDSPeriodicSync()
-	}
-	return response, nil
+	return prepared, nil
 }
 
 func (m *Messenger) startHistoryArchivesImportLoop() {

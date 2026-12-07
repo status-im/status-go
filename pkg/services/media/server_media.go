@@ -246,6 +246,34 @@ func (s *Server) Start() error {
 	return nil
 }
 
+// CommunityReaders are the community readers a communities manager set on the server.
+type CommunityReaders struct {
+	ImageVersion func(communityID string) uint32
+	Images       func(communityID string) (map[string]*protobuf.IdentityImage, error)
+	Tokens       func(communityID string) ([]*protobuf.CommunityTokenMetadata, error)
+}
+
+// CommunityReaders returns the community readers set on the server.
+func (s *Server) CommunityReaders() CommunityReaders {
+	s.providersMu.RLock()
+	defer s.providersMu.RUnlock()
+	return CommunityReaders{
+		ImageVersion: s.communityImageVersionReader,
+		Images:       s.communityImagesReader,
+		Tokens:       s.communityTokenReader,
+	}
+}
+
+// SetCommunityReaders replaces the community readers, e.g. to restore the ones a
+// discarded communities manager replaced.
+func (s *Server) SetCommunityReaders(readers CommunityReaders) {
+	s.providersMu.Lock()
+	defer s.providersMu.Unlock()
+	s.communityImageVersionReader = readers.ImageVersion
+	s.communityImagesReader = readers.Images
+	s.communityTokenReader = readers.Tokens
+}
+
 func (s *Server) SetCommunityImageVersionReader(getFunc func(communityID string) uint32) {
 	s.providersMu.Lock()
 	defer s.providersMu.Unlock()

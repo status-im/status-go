@@ -153,10 +153,15 @@ func (p *Protocol) Start(myIdentity *ecdsa.PrivateKey) (*Subscriptions, error) {
 	return p.subscriptions, nil
 }
 
+// Stop stops the publisher and closes the subscriptions. Stopping again does nothing.
 func (p *Protocol) Stop() error {
 	p.publisher.Stop()
 	if p.subscriptions != nil {
-		close(p.subscriptions.Quit)
+		select {
+		case <-p.subscriptions.Quit:
+		default:
+			close(p.subscriptions.Quit)
+		}
 	}
 	return nil
 }

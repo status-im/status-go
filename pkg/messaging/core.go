@@ -3,6 +3,7 @@ package messaging
 import (
 	"context"
 	"crypto/ecdsa"
+	stderrors "errors"
 	"sync"
 
 	"github.com/golang/protobuf/proto"
@@ -43,6 +44,9 @@ type Core struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	quit   chan struct{}
+	// wakuStarted and metricsStarted are the steps of start already done.
+	wakuStarted    bool
+	metricsStarted bool
 
 	connectionState connection.State
 
@@ -343,20 +347,24 @@ func (c *Core) API() *API {
 	return NewAPI(c)
 }
 
+// start resumes after the steps an earlier failed start completed, so a retry starts
+// waku and its metrics once.
 func (c *Core) start() error {
-	err := c.waku.Start()
-	if err != nil {
-		return err
-	}
-
-	if c.metricsEnabled {
-		err := c.startWakuMetrics()
-		if err != nil {
+	if !c.wakuStarted {
+		if err := c.waku.Start(); err != nil {
 			return err
 		}
+		c.wakuStarted = true
 	}
 
-	err = c.controller.Start()
+	if c.metricsEnabled && !c.metricsStarted {
+		if err := c.startWakuMetrics(); err != nil {
+			return err
+		}
+		c.metricsStarted = true
+	}
+
+	err := c.controller.Start()
 	if err != nil {
 		return err
 	}
@@ -371,29 +379,25 @@ func (c *Core) start() error {
 	return nil
 }
 
+var unregisterMetrics = wakumetrics.UnregisterMetrics
+
 func (c *Core) stop() error {
+	select {
+	case <-c.quit:
+		return nil
+	default:
+	}
 	close(c.quit)
 	c.cancel()
 	defer c.wg.Wait()
 
-	err := c.controller.Stop()
-	if err != nil {
-		return err
-	}
-
+	// Every step runs even when an earlier one fails, so waku's node and ports are released.
+	errs := []error{c.controller.Stop()}
 	if c.metricsEnabled {
-		err := wakumetrics.UnregisterMetrics()
-		if err != nil {
-			return err
-		}
+		errs = append(errs, unregisterMetrics())
 	}
-
-	err = c.waku.Stop()
-	if err != nil {
-		return err
-	}
-
-	return nil
+	errs = append(errs, c.waku.Stop())
+	return stderrors.Join(errs...)
 }
 
 func (c *Core) fetchMissingDependenciesAsync(messageID string, missingDeps []reliability.MissingDependency, channelID string) error {
