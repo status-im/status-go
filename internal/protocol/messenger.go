@@ -98,8 +98,6 @@ const processedSDSMessageRetention = 30 * 24 * time.Hour
 // layers.
 // It needs to expose an interface to manage installations
 // because installations are managed by the user.
-// Similarly, it needs to expose an interface to manage
-// mailservers because they can also be managed by the user.
 type Messenger struct {
 	// The backend session the messenger runs in; its signals are sent in it.
 	signalSession             signal.Session
