@@ -53,7 +53,7 @@ func (s *BlockchainHealthSuite) setupClients(chainIDs []uint64) {
 		mockEthClient.EXPECT().GetProviderName().AnyTimes().Return(fmt.Sprintf("test_client_chain_%d_provider", chainID))
 		mockEthClient.EXPECT().GetCircuitName().AnyTimes().Return(fmt.Sprintf("test_client_chain_%d_circuit", chainID))
 		mockEthClient.EXPECT().GetLimiter().AnyTimes().Return(nil)
-		mockEthClient.EXPECT().ExecuteWithRPSLimit(gomock.Any()).DoAndReturn(func(f func(client ethclient.EthClientInterface) (interface{}, error)) (interface{}, error) {
+		mockEthClient.EXPECT().ExecuteWithRPSLimit(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f func(client ethclient.EthClientInterface) (interface{}, error)) (interface{}, error) {
 			return f(mockEthClient)
 		}).AnyTimes()
 

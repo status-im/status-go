@@ -109,12 +109,13 @@ type Manager struct {
 	signer                   MessageSigner
 	messaging                *messaging.API
 	timesource               common.TimeSource
-	quit                     chan struct{}
+	ctx                      context.Context
+	cancel                   context.CancelFunc
+	lifecycleMu              sync.Mutex // guards worker registration and subscriptions during shutdown
 	quitWg                   sync.WaitGroup
 	communityTokensService   CommunityTokensServiceInterface
 	membersReevaluationTasks sync.Map // stores `membersReevaluationTask`
 	forceMembersReevaluation map[string]chan struct{}
-	stopped                  bool
 	PermissionChecker        PermissionChecker
 	keyDistributor           KeyDistributor
 	communityLock            *CommunityLock
@@ -177,10 +178,6 @@ func (c *CommunityLock) Unlock(communityID cryptotypes.HexBytes) {
 	}
 }
 
-func (c *CommunityLock) Init() {
-	c.locks = make(map[string]*sync.Mutex)
-}
-
 type membersReevaluationTask struct {
 	lastStartTime       time.Time
 	lastSuccessTime     time.Time
@@ -189,6 +186,7 @@ type membersReevaluationTask struct {
 }
 
 type managerOptions struct {
+	parentContext          context.Context
 	accountsManager        *accsmanagement.AccountsManager
 	networkManager         NetworkManager
 	tokenManager           TokenManager
@@ -228,8 +226,8 @@ type AssetContractData struct {
 }
 
 type CommunityTokensServiceInterface interface {
-	GetCollectibleContractData(chainID uint64, contractAddress string) (*CollectibleContractData, error)
-	GetAssetContractData(chainID uint64, contractAddress string) (*AssetContractData, error)
+	GetCollectibleContractData(ctx context.Context, chainID uint64, contractAddress string) (*CollectibleContractData, error)
+	GetAssetContractData(ctx context.Context, chainID uint64, contractAddress string) (*AssetContractData, error)
 	SafeGetSignerPubKey(ctx context.Context, chainID uint64, communityID string) (string, error)
 	DeploymentSignatureDigest(chainID uint64, addressFrom string, communityID string) ([]byte, error)
 	ProcessCommunityTokenAction(message *protobuf.CommunityTokenAction) error
@@ -246,6 +244,12 @@ type CollectiblesManager interface {
 }
 
 type ManagerOption func(*managerOptions)
+
+func WithParentContext(ctx context.Context) ManagerOption {
+	return func(opts *managerOptions) {
+		opts.parentContext = ctx
+	}
+}
 
 func WithMessageSigner(signer MessageSigner) ManagerOption {
 	return func(opts *managerOptions) {
@@ -321,18 +325,20 @@ func NewManager(
 		}
 	}
 
-	managerConfig := managerOptions{}
+	managerConfig := managerOptions{parentContext: context.Background()}
 	for _, opt := range opts {
 		opt(&managerConfig)
 	}
 
+	ctx, cancel := context.WithCancel(managerConfig.parentContext)
 	manager := &Manager{
 		signalSession:          signal.CurrentSession(),
 		logger:                 logger,
 		identity:               identity,
 		installationID:         installationID,
 		ownerVerifier:          ownerVerifier,
-		quit:                   make(chan struct{}),
+		ctx:                    ctx,
+		cancel:                 cancel,
 		messaging:              messaging,
 		timesource:             timesource,
 		keyDistributor:         keyDistributor,
@@ -490,13 +496,20 @@ func (m *Manager) SetMediaServer(mediaServer media.MediaServerInterface) {
 
 func (m *Manager) Subscribe() chan *Subscription {
 	subscription := make(chan *Subscription, 100)
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if m.ctx.Err() != nil {
+		close(subscription)
+		return subscription
+	}
 	m.subscriptions = append(m.subscriptions, subscription)
 	return subscription
 }
 
 func (m *Manager) Start() error {
-	m.stopped = false
-	m.communityLock.Init()
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
 	if m.ensVerifier != nil {
 		m.runENSVerificationLoop()
 	}
@@ -505,24 +518,32 @@ func (m *Manager) Start() error {
 		m.runOwnerVerificationLoop()
 	}
 
-	m.quitWg.Add(1)
-	go func() {
-		defer panics.LogOnPanic()
-		defer m.quitWg.Done()
+	m.startWorker(func() {
 		_ = m.fillMissingCommunityTokens()
-	}()
+	})
 
 	return nil
 }
 
-func (m *Manager) runENSVerificationLoop() {
+func (m *Manager) startWorker(run func()) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if m.ctx.Err() != nil {
+		return
+	}
 	m.quitWg.Add(1)
 	go func() {
 		defer panics.LogOnPanic()
 		defer m.quitWg.Done()
+		run()
+	}()
+}
+
+func (m *Manager) runENSVerificationLoop() {
+	m.startWorker(func() {
 		for {
 			select {
-			case <-m.quit:
+			case <-m.ctx.Done():
 				m.logger.Debug("quitting ens verification loop")
 				return
 			case records, more := <-m.ensSubscription:
@@ -533,7 +554,7 @@ func (m *Manager) runENSVerificationLoop() {
 				m.logger.Info("received records", zap.Any("records", records))
 			}
 		}
-	}()
+	})
 }
 
 // This function is mostly a way to fix any community that is missing tokens in its description
@@ -544,48 +565,67 @@ func (m *Manager) fillMissingCommunityTokens() error {
 		return err
 	}
 
-	unlock := func() {
-		for _, c := range controlledCommunities {
-			m.communityLock.Unlock(c.ID())
-		}
-	}
-	for _, c := range controlledCommunities {
-		m.communityLock.Lock(c.ID())
-	}
-	defer unlock()
-
 	for _, community := range controlledCommunities {
-		tokens, err := m.GetCommunityTokens(community.IDString())
-		if err != nil {
-			m.logger.Error("failed to retrieve community tokens", zap.Error(err))
+		if err := m.ctx.Err(); err != nil {
 			return err
 		}
+		if err := m.fillMissingTokensForCommunity(community.ID()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-		for _, token := range tokens {
-			if token.DeployState != community_token.Deployed {
-				continue
-			}
-			tokenMetadata := &protobuf.CommunityTokenMetadata{
-				ContractAddresses: map[uint64]string{uint64(token.ChainID): token.Address},
-				Description:       token.Description,
-				Image:             token.Base64Image,
-				Symbol:            token.Symbol,
-				TokenType:         token.TokenType,
-				Name:              token.Name,
-				Decimals:          uint32(token.Decimals),
-				Version:           token.Version,
-			}
-			modified, err := community.UpsertCommunityTokensMetadata(tokenMetadata)
+func (m *Manager) fillMissingTokensForCommunity(communityID cryptotypes.HexBytes) error {
+	m.communityLock.Lock(communityID)
+	defer m.communityLock.Unlock(communityID)
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
+	community, err := m.GetByID(communityID)
+	if errors.Is(err, ErrOrgNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !community.IsControlNode() {
+		return nil
+	}
+
+	tokens, err := m.GetCommunityTokens(community.IDString())
+	if err != nil {
+		m.logger.Error("failed to retrieve community tokens", zap.Error(err))
+		return err
+	}
+
+	for _, token := range tokens {
+		if err := m.ctx.Err(); err != nil {
+			return err
+		}
+		if token.DeployState != community_token.Deployed {
+			continue
+		}
+		tokenMetadata := &protobuf.CommunityTokenMetadata{
+			ContractAddresses: map[uint64]string{uint64(token.ChainID): token.Address},
+			Description:       token.Description,
+			Image:             token.Base64Image,
+			Symbol:            token.Symbol,
+			TokenType:         token.TokenType,
+			Name:              token.Name,
+			Decimals:          uint32(token.Decimals),
+			Version:           token.Version,
+		}
+		modified, err := community.UpsertCommunityTokensMetadata(tokenMetadata)
+		if err != nil {
+			m.logger.Error("failed to add token metadata to the description", zap.Error(err))
+			return err
+		}
+		if modified {
+			err = m.saveAndPublish(community)
 			if err != nil {
-				m.logger.Error("failed to add token metadata to the description", zap.Error(err))
+				m.logger.Error("failed to save the new community", zap.Error(err))
 				return err
-			}
-			if modified {
-				err = m.saveAndPublish(community)
-				if err != nil {
-					m.logger.Error("failed to save the new community", zap.Error(err))
-					return err
-				}
 			}
 		}
 	}
@@ -599,13 +639,10 @@ func (m *Manager) CommunitiesToValidate() (map[string][]communityToValidate, err
 
 func (m *Manager) runOwnerVerificationLoop() {
 	m.logger.Info("starting owner verification loop")
-	m.quitWg.Add(1)
-	go func() {
-		defer panics.LogOnPanic()
-		defer m.quitWg.Done()
+	m.startWorker(func() {
 		for {
 			select {
-			case <-m.quit:
+			case <-m.ctx.Done():
 				m.logger.Debug("quitting owner verification loop")
 				return
 			case <-time.After(validateInterval):
@@ -621,13 +658,16 @@ func (m *Manager) runOwnerVerificationLoop() {
 					continue
 				}
 				for id, communities := range communitiesToValidate {
+					if m.ctx.Err() != nil {
+						return
+					}
 					m.logger.Info("validating communities", zap.String("id", id), zap.Int("count", len(communities)))
 
 					_, _ = m.validateCommunity(communities)
 				}
 			}
 		}
-	}()
+	})
 }
 
 func (m *Manager) ValidateCommunityByID(communityID cryptotypes.HexBytes) (*CommunityResponse, error) {
@@ -642,6 +682,9 @@ func (m *Manager) ValidateCommunityByID(communityID cryptotypes.HexBytes) (*Comm
 
 func (m *Manager) validateCommunity(communityToValidateData []communityToValidate) (*CommunityResponse, error) {
 	for _, community := range communityToValidateData {
+		if err := m.ctx.Err(); err != nil {
+			return nil, err
+		}
 		signer, description, err := UnwrapCommunityDescriptionMessage(community.payload)
 		if err != nil {
 			m.logger.Error("failed to unwrap community", zap.Error(err))
@@ -657,10 +700,12 @@ func (m *Manager) validateCommunity(communityToValidateData []communityToValidat
 
 		m.logger.Info("validating community", zap.String("id", cryptotypes.EncodeHex(community.id)), zap.String("signer", crypto.PubkeyToHex(signer)))
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
-		defer cancel()
-
+		ctx, cancel := context.WithTimeout(m.ctx, 3*time.Second)
 		owner, err := m.ownerVerifier.SafeGetSignerPubKey(ctx, chainID, cryptotypes.EncodeHex(community.id))
+		cancel()
+		if shutdownErr := m.ctx.Err(); shutdownErr != nil {
+			return nil, shutdownErr
+		}
 		if err != nil {
 			m.logger.Error("failed to get owner", zap.Error(err))
 			continue
@@ -674,6 +719,9 @@ func (m *Manager) validateCommunity(communityToValidateData []communityToValidat
 
 		response, err := m.HandleCommunityDescriptionMessage(signer, description, community.payload, ownerPK)
 		if err != nil {
+			if shutdownErr := m.ctx.Err(); shutdownErr != nil {
+				return nil, shutdownErr
+			}
 			m.logger.Error("failed to handle community", zap.Error(err))
 			err = m.persistence.DeleteCommunityToValidate(community.id, community.clock)
 			if err != nil {
@@ -698,17 +746,24 @@ func (m *Manager) validateCommunity(communityToValidateData []communityToValidat
 }
 
 func (m *Manager) Stop() error {
-	m.stopped = true
-	close(m.quit)
+	m.lifecycleMu.Lock()
+	m.cancel()
+	m.lifecycleMu.Unlock()
+	m.quitWg.Wait()
+
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	for _, c := range m.subscriptions {
 		close(c)
 	}
-	m.quitWg.Wait()
+	m.subscriptions = nil
 	return nil
 }
 
 func (m *Manager) publish(subscription *Subscription) {
-	if m.stopped {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if m.ctx.Err() != nil {
 		return
 	}
 	for _, s := range m.subscriptions {
@@ -1031,14 +1086,23 @@ func (m *Manager) fetchCollectiblesOwners(collectibles map[walletcommon.ChainID]
 		collectiblesOwners[chainID] = make(map[gethcommon.Address]*thirdparty.CollectibleContractOwnership)
 
 		for contractAddress := range contractAddresses {
-			ownership, err := m.collectiblesManager.FetchCollectibleOwnersByContractAddress(context.Background(), chainID, contractAddress)
+			if err := m.ctx.Err(); err != nil {
+				return nil, err
+			}
+			ownership, err := m.collectiblesManager.FetchCollectibleOwnersByContractAddress(m.ctx, chainID, contractAddress)
+			if shutdownErr := m.ctx.Err(); shutdownErr != nil {
+				return nil, shutdownErr
+			}
 			if err != nil {
 				if m.communityTokensService == nil || uint64(chainID) != walletcommon.AnvilMainnet {
 					return nil, err
 				}
 				// Fall back to direct RPC contract queries for local Anvil chain (31337)
 				// where third-party providers are not available.
-				directOwnership, directErr := m.communityTokensService.FetchCollectibleOwnersByContractAddressDirectly(context.Background(), uint64(chainID), contractAddress.Hex())
+				directOwnership, directErr := m.communityTokensService.FetchCollectibleOwnersByContractAddressDirectly(m.ctx, uint64(chainID), contractAddress.Hex())
+				if shutdownErr := m.ctx.Err(); shutdownErr != nil {
+					return nil, shutdownErr
+				}
 				if directErr != nil {
 					return nil, err
 				}
@@ -1094,6 +1158,9 @@ func (m *Manager) reevaluateMembers(communityID cryptotypes.HexBytes) (*Communit
 	}
 
 	for memberKey := range community.Members() {
+		if err := m.ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		memberPubKey, err := crypto.HexToPubkey(memberKey)
 		if err != nil {
 			return nil, nil, err
@@ -1118,7 +1185,7 @@ func (m *Manager) reevaluateMembers(communityID cryptotypes.HexBytes) (*Communit
 
 		becomeTokenMasterPermissions := communityPermissionsPreParsedData[protobuf.CommunityTokenPermission_BECOME_TOKEN_MASTER]
 		if becomeTokenMasterPermissions != nil {
-			permissionResponse, err := m.PermissionChecker.CheckPermissionsWithPreFetchedData(becomeTokenMasterPermissions, accountsAndChainIDs, true, collectiblesOwners)
+			permissionResponse, err := m.PermissionChecker.CheckPermissionsWithPreFetchedData(m.ctx, becomeTokenMasterPermissions, accountsAndChainIDs, true, collectiblesOwners)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1132,7 +1199,7 @@ func (m *Manager) reevaluateMembers(communityID cryptotypes.HexBytes) (*Communit
 
 		becomeAdminPermissions := communityPermissionsPreParsedData[protobuf.CommunityTokenPermission_BECOME_ADMIN]
 		if becomeAdminPermissions != nil {
-			permissionResponse, err := m.PermissionChecker.CheckPermissionsWithPreFetchedData(becomeAdminPermissions, accountsAndChainIDs, true, collectiblesOwners)
+			permissionResponse, err := m.PermissionChecker.CheckPermissionsWithPreFetchedData(m.ctx, becomeAdminPermissions, accountsAndChainIDs, true, collectiblesOwners)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1146,7 +1213,7 @@ func (m *Manager) reevaluateMembers(communityID cryptotypes.HexBytes) (*Communit
 
 		becomeMemberPermissions := communityPermissionsPreParsedData[protobuf.CommunityTokenPermission_BECOME_MEMBER]
 		if becomeMemberPermissions != nil {
-			permissionResponse, err := m.PermissionChecker.CheckPermissionsWithPreFetchedData(becomeMemberPermissions, accountsAndChainIDs, true, collectiblesOwners)
+			permissionResponse, err := m.PermissionChecker.CheckPermissionsWithPreFetchedData(m.ctx, becomeMemberPermissions, accountsAndChainIDs, true, collectiblesOwners)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1194,6 +1261,9 @@ func (m *Manager) reevaluateMembers(communityID cryptotypes.HexBytes) (*Communit
 func (m *Manager) applyReevaluateMembersResult(communityID cryptotypes.HexBytes, result *reevaluateMembersResult) (*Community, *CommunityChanges, error) {
 	m.communityLock.Lock(communityID)
 	defer m.communityLock.Unlock(communityID)
+	if err := m.ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 
 	community, err := m.GetByID(communityID)
 	if err != nil {
@@ -1326,7 +1396,7 @@ func (m *Manager) reevaluateMemberChannelsPermissions(community *Community, memb
 func (m *Manager) checkChannelsPermissionsImpl(channelsPermissionsPreParsedData map[string]*PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool, collectiblesOwners CollectiblesOwners) (map[string]map[protobuf.CommunityTokenPermission_Type]bool, error) {
 	checkPermissions := func(channelsPermissionPreParsedData *PreParsedCommunityPermissionsData) (*CheckPermissionsResponse, error) {
 		if collectiblesOwners != nil {
-			return m.PermissionChecker.CheckPermissionsWithPreFetchedData(channelsPermissionPreParsedData, accountsAndChainIDs, true, collectiblesOwners)
+			return m.PermissionChecker.CheckPermissionsWithPreFetchedData(m.ctx, channelsPermissionPreParsedData, accountsAndChainIDs, true, collectiblesOwners)
 		} else {
 			return m.PermissionChecker.CheckPermissions(channelsPermissionPreParsedData, accountsAndChainIDs, true)
 		}
@@ -1363,12 +1433,9 @@ func (m *Manager) checkChannelsPermissions(channelsPermissionsPreParsedData map[
 }
 
 func (m *Manager) StartMembersReevaluationLoop(communityID cryptotypes.HexBytes, reevaluateOnStart bool) {
-	m.quitWg.Add(1)
-	go func() {
-		defer panics.LogOnPanic()
-		defer m.quitWg.Done()
+	m.startWorker(func() {
 		m.reevaluateMembersLoop(communityID, reevaluateOnStart)
-	}()
+	})
 }
 
 func (m *Manager) reevaluateMembersLoop(communityID cryptotypes.HexBytes, reevaluateOnStart bool) {
@@ -1452,7 +1519,7 @@ func (m *Manager) reevaluateMembersLoop(communityID cryptotypes.HexBytes, reeval
 	reevaluate := reevaluateOnStart
 	force := false
 
-	for {
+	for m.ctx.Err() == nil {
 		if reevaluate {
 			err := reevaluateMembers(force)
 			if err != nil {
@@ -1476,7 +1543,7 @@ func (m *Manager) reevaluateMembersLoop(communityID cryptotypes.HexBytes, reeval
 			force = true
 			continue
 
-		case <-m.quit:
+		case <-m.ctx.Done():
 			return
 		}
 	}
@@ -1547,6 +1614,9 @@ func (m *Manager) reevaluateCommunityMembersPermissions(communityID cryptotypes.
 	m.signalSession.SendCommunityMemberReevaluationStarted(cryptotypes.EncodeHex(communityID))
 
 	community, newPrivilegedMembers, err := m.reevaluateMembers(communityID)
+	if shutdownErr := m.ctx.Err(); shutdownErr != nil {
+		return shutdownErr
+	}
 
 	// Publish the reevaluation ending, even if it errored
 	// A possible improvement would be to pass the error here
@@ -2329,9 +2399,16 @@ func (m *Manager) handleCommunityDescriptionMessageCommon(community *Community, 
 			}
 
 			for chainID, address := range tokenMetadata.ContractAddresses {
-				_, _ = m.tokenManager.FindOrCreateTokenByAddress(context.Background(), chainID, gethcommon.HexToAddress(address))
+				if err := m.ctx.Err(); err != nil {
+					return nil, err
+				}
+				_, _ = m.tokenManager.FindOrCreateTokenByAddress(m.ctx, chainID, gethcommon.HexToAddress(address))
 			}
 		}
+	}
+
+	if err := m.ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	// If the community require membership, we set whether we should leave/join the community after a state change
@@ -4664,6 +4741,9 @@ func (m *Manager) handleCommunityTokensMetadata(community *Community) error {
 	}
 	for _, tokenMetadata := range communityTokens {
 		for chainID, address := range tokenMetadata.ContractAddresses {
+			if err := m.ctx.Err(); err != nil {
+				return err
+			}
 			exists, err := m.persistence.HasCommunityToken(communityID, address, int(chainID))
 			if err != nil {
 				return err
@@ -4675,6 +4755,9 @@ func (m *Manager) handleCommunityTokensMetadata(community *Community) error {
 					return err
 				}
 
+				if err := m.ctx.Err(); err != nil {
+					return err
+				}
 				err = m.persistence.AddCommunityToken(communityToken)
 				if err != nil {
 					return err
@@ -4686,15 +4769,9 @@ func (m *Manager) handleCommunityTokensMetadata(community *Community) error {
 }
 
 func (m *Manager) handleCommunityTokensMetadataAsync(communityID string) {
-	m.quitWg.Add(1)
-	go func() {
-		defer panics.LogOnPanic()
-		defer m.quitWg.Done()
-
-		select {
-		case <-m.quit:
+	m.startWorker(func() {
+		if m.ctx.Err() != nil {
 			return
-		default:
 		}
 
 		community, err := m.GetByIDString(communityID)
@@ -4705,20 +4782,17 @@ func (m *Manager) handleCommunityTokensMetadataAsync(communityID string) {
 		}
 
 		err = m.handleCommunityTokensMetadata(community)
+		if m.ctx.Err() != nil {
+			return
+		}
 		if err != nil {
 			m.logger.Error("failed to handle community tokens metadata",
 				zap.String("communityID", communityID), zap.Error(err))
 			return
 		}
 
-		select {
-		case <-m.quit:
-			return
-		default:
-		}
-
 		m.publish(&Subscription{CommunityTokensMetadataLoaded: community})
-	}()
+	})
 }
 
 func (m *Manager) HandleCommunityGrant(community *Community, grant []byte, clock uint64) (uint64, error) {
@@ -4768,7 +4842,7 @@ func (m *Manager) FetchCommunityToken(community *Community, tokenMetadata *proto
 		if m.communityTokensService == nil {
 			break
 		}
-		contractData, err := m.communityTokensService.GetCollectibleContractData(chainID, contractAddress)
+		contractData, err := m.communityTokensService.GetCollectibleContractData(m.ctx, chainID, contractAddress)
 		if err != nil {
 			return nil, err
 		}
@@ -4785,7 +4859,7 @@ func (m *Manager) FetchCommunityToken(community *Community, tokenMetadata *proto
 		if m.communityTokensService == nil {
 			break
 		}
-		contractData, err := m.communityTokensService.GetAssetContractData(chainID, contractAddress)
+		contractData, err := m.communityTokensService.GetAssetContractData(m.ctx, chainID, contractAddress)
 		if err != nil {
 			return nil, err
 		}
@@ -5226,7 +5300,7 @@ func (m *Manager) GetCommunityRequestToJoinWithRevealedAddresses(pubKey string, 
 }
 
 func (m *Manager) SafeGetSignerPubKey(chainID uint64, communityID string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
+	ctx, cancel := context.WithTimeout(m.ctx, 3*time.Second)
 	defer cancel()
 
 	return m.ownerVerifier.SafeGetSignerPubKey(ctx, chainID, communityID)

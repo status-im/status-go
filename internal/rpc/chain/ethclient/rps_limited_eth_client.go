@@ -3,6 +3,7 @@ package ethclient
 //go:generate go tool mockgen -package=mock_ethclient -source=rps_limited_eth_client.go -destination=mock/client/ethclient/rps_limited_eth_client.go
 
 import (
+	"context"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/rpc"
@@ -21,7 +22,7 @@ type RPSLimitedEthClientInterface interface {
 	GetCircuitName() string
 	GetProviderName() string
 	CopyWithCircuitName(name string) RPSLimitedEthClientInterface
-	ExecuteWithRPSLimit(f func(client EthClientInterface) (interface{}, error)) (interface{}, error)
+	ExecuteWithRPSLimit(ctx context.Context, f func(client EthClientInterface) (interface{}, error)) (interface{}, error)
 }
 
 type RPSLimitedEthClient struct {
@@ -56,10 +57,10 @@ func (c *RPSLimitedEthClient) CopyWithCircuitName(circuitName string) RPSLimited
 	return NewRPSLimitedEthClient(c.rpcClient, c.limiter, circuitName, c.providerName)
 }
 
-func (c *RPSLimitedEthClient) ExecuteWithRPSLimit(f func(client EthClientInterface) (interface{}, error)) (interface{}, error) {
+func (c *RPSLimitedEthClient) ExecuteWithRPSLimit(ctx context.Context, f func(client EthClientInterface) (interface{}, error)) (interface{}, error) {
 	limiter := c.GetLimiter()
 	if limiter != nil {
-		err := limiter.WaitForRequestsAvailability(1)
+		err := limiter.WaitForRequestsAvailability(ctx, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -70,7 +71,7 @@ func (c *RPSLimitedEthClient) ExecuteWithRPSLimit(f func(client EthClientInterfa
 		if limiter != nil && isRPSLimitError(err) {
 			limiter.ReduceLimit()
 
-			err = limiter.WaitForRequestsAvailability(1)
+			err = limiter.WaitForRequestsAvailability(ctx, 1)
 			if err != nil {
 				return nil, err
 			}

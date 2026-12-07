@@ -416,5 +416,5 @@ func DoWithExponentialBackoff(client *http.Client, req *http.Request, providerID
 		return nil, backoff.Permanent(err)
 	}
 
-	return backoff.RetryWithData(op, b)
+	return backoff.RetryWithData(op, backoff.WithContext(b, req.Context()))
 }

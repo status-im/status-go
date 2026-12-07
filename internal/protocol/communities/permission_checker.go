@@ -28,7 +28,7 @@ import (
 type PermissionChecker interface {
 	CheckPermissionToJoin(*Community, []gethcommon.Address) (*CheckPermissionToJoinResponse, error)
 	CheckPermissions(permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool) (*CheckPermissionsResponse, error)
-	CheckPermissionsWithPreFetchedData(permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool, collectiblesOwners CollectiblesOwners) (*CheckPermissionsResponse, error)
+	CheckPermissionsWithPreFetchedData(ctx context.Context, permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool, collectiblesOwners CollectiblesOwners) (*CheckPermissionsResponse, error)
 }
 
 type DefaultPermissionChecker struct {
@@ -52,14 +52,14 @@ type PreParsedCommunityPermissionsData struct {
 	Permissions []*CommunityTokenPermission
 }
 
-func (p *DefaultPermissionChecker) getOwnedENS(addresses []gethcommon.Address) ([]string, error) {
+func (p *DefaultPermissionChecker) getOwnedENS(ctx context.Context, addresses []gethcommon.Address) ([]string, error) {
 	ownedENS := make([]string, 0)
 	if p.ensVerifier == nil {
 		p.logger.Warn("no ensVerifier configured for communities manager")
 		return ownedENS, nil
 	}
 	for _, address := range addresses {
-		name, err := p.ensVerifier.ReverseResolve(context.Background(), address)
+		name, err := p.ensVerifier.ReverseResolve(ctx, address)
 		if err != nil && err.Error() != "not a resolver" {
 			return ownedENS, err
 		}
@@ -72,12 +72,10 @@ func (p *DefaultPermissionChecker) getOwnedENS(addresses []gethcommon.Address) (
 
 type collectiblesBalancesGetter = func(ctx context.Context, chainID walletcommon.ChainID, ownerAddress gethcommon.Address, contractAddresses []gethcommon.Address) (thirdparty.TokenBalancesPerContractAddress, error)
 
-func (p *DefaultPermissionChecker) getOwnedERC721Tokens(walletAddresses []gethcommon.Address, tokenRequirements map[uint64]map[string]*protobuf.TokenCriteria, chainIDs []uint64, getCollectiblesBalances collectiblesBalancesGetter) (CollectiblesByChain, error) {
+func (p *DefaultPermissionChecker) getOwnedERC721Tokens(ctx context.Context, walletAddresses []gethcommon.Address, tokenRequirements map[uint64]map[string]*protobuf.TokenCriteria, chainIDs []uint64, getCollectiblesBalances collectiblesBalancesGetter) (CollectiblesByChain, error) {
 	if p.collectiblesManager == nil {
 		return nil, errors.New("no collectibles manager")
 	}
-
-	ctx := context.Background()
 
 	ownedERC721Tokens := make(CollectiblesByChain)
 
@@ -228,6 +226,7 @@ type ownedERC721TokensGetter = func(walletAddresses []gethcommon.Address, tokenR
 type balancesByChainGetter = func(ctx context.Context, accounts []gethcommon.Address, tokens []*tokentypes.Token) (BalancesByChain, error)
 
 func (p *DefaultPermissionChecker) checkTokenRequirement(
+	ctx context.Context,
 	tokenRequirement *protobuf.TokenCriteria,
 	accounts []gethcommon.Address, ownedERC20TokenBalances BalancesByChain, ownedERC721Tokens CollectiblesByChain,
 	accountsChainIDsCombinations map[gethcommon.Address]map[uint64]bool,
@@ -345,7 +344,7 @@ func (p *DefaultPermissionChecker) checkTokenRequirement(
 	case protobuf.CommunityTokenType_ENS:
 
 		for _, account := range accounts {
-			ownedENSNames, err := p.getOwnedENS([]gethcommon.Address{account})
+			ownedENSNames, err := p.getOwnedENS(ctx, []gethcommon.Address{account})
 			if err != nil {
 				return tokenRequirementResponse, err
 			}
@@ -379,8 +378,11 @@ func (p *DefaultPermissionChecker) checkTokenRequirement(
 	return tokenRequirementResponse, nil
 }
 
-func (p *DefaultPermissionChecker) checkPermissions(permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool,
+func (p *DefaultPermissionChecker) checkPermissions(ctx context.Context, permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool,
 	getOwnedERC721Tokens ownedERC721TokensGetter, getBalancesByChain balancesByChainGetter) (*CheckPermissionsResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	response := &CheckPermissionsResponse{
 		Satisfied:         false,
@@ -426,7 +428,7 @@ func (p *DefaultPermissionChecker) checkPermissions(permissionsParsedData *PrePa
 			}
 		}
 		// this only returns balances for the networks we're actually interested in
-		balances, err := getBalancesByChain(context.Background(), accounts, tokens)
+		balances, err := getBalancesByChain(ctx, accounts, tokens)
 		if err != nil {
 			return nil, err
 		}
@@ -452,7 +454,10 @@ func (p *DefaultPermissionChecker) checkPermissions(permissionsParsedData *PrePa
 		// If only one is not met, the entire permission is marked
 		// as not fulfilled
 		for _, tokenRequirement := range tokenPermission.TokenCriteria {
-			tokenRequirementResponse, err := p.checkTokenRequirement(tokenRequirement, accounts, ownedERC20TokenBalances, ownedERC721Tokens, accountsChainIDsCombinations)
+			tokenRequirementResponse, err := p.checkTokenRequirement(ctx, tokenRequirement, accounts, ownedERC20TokenBalances, ownedERC721Tokens, accountsChainIDsCombinations)
+			if cancelErr := ctx.Err(); cancelErr != nil {
+				return nil, cancelErr
+			}
 			if err != nil {
 				p.logger.Error("failed to check token requirement", zap.Error(err))
 			}
@@ -487,37 +492,40 @@ func (p *DefaultPermissionChecker) checkPermissions(permissionsParsedData *PrePa
 
 	response.calculateSatisfied()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return response, nil
 }
 
 type balancesByOwnerAndContractAddressGetter = func(ctx context.Context, chainID walletcommon.ChainID, ownerAddress gethcommon.Address, contractAddresses []gethcommon.Address) (map[gethcommon.Address][]thirdparty.TokenBalance, error)
 
-func (p *DefaultPermissionChecker) handlePermissionsCheck(permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool,
+func (p *DefaultPermissionChecker) handlePermissionsCheck(ctx context.Context, permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool,
 	getBalancesByOwnerAndContractAddress balancesByOwnerAndContractAddressGetter,
 	getBalancesByChain balancesByChainGetter) (*CheckPermissionsResponse, error) {
 
 	var getOwnedERC721Tokens ownedERC721TokensGetter = func(walletAddresses []gethcommon.Address, tokenRequirements map[uint64]map[string]*protobuf.TokenCriteria, chainIDs []uint64) (CollectiblesByChain, error) {
-		return p.getOwnedERC721Tokens(walletAddresses, tokenRequirements, chainIDs, getBalancesByOwnerAndContractAddress)
+		return p.getOwnedERC721Tokens(ctx, walletAddresses, tokenRequirements, chainIDs, getBalancesByOwnerAndContractAddress)
 	}
 
-	return p.checkPermissions(permissionsParsedData, accountsAndChainIDs, shortcircuit, getOwnedERC721Tokens, getBalancesByChain)
+	return p.checkPermissions(ctx, permissionsParsedData, accountsAndChainIDs, shortcircuit, getOwnedERC721Tokens, getBalancesByChain)
 }
 
 func (p *DefaultPermissionChecker) CheckCachedPermissions(permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool) (*CheckPermissionsResponse, error) {
-	return p.handlePermissionsCheck(permissionsParsedData, accountsAndChainIDs, shortcircuit, p.collectiblesManager.FetchCachedBalancesByOwnerAndContractAddress, p.tokenBalanceManager.GetCachedBalancesByChain)
+	return p.handlePermissionsCheck(context.Background(), permissionsParsedData, accountsAndChainIDs, shortcircuit, p.collectiblesManager.FetchCachedBalancesByOwnerAndContractAddress, p.tokenBalanceManager.GetCachedBalancesByChain)
 }
 
 // CheckPermissions will retrieve balances and check whether the user has
 // permission to join the community, if shortcircuit is true, it will stop as soon
 // as we know the answer
 func (p *DefaultPermissionChecker) CheckPermissions(permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool) (*CheckPermissionsResponse, error) {
-	return p.handlePermissionsCheck(permissionsParsedData, accountsAndChainIDs, shortcircuit, p.collectiblesManager.FetchBalancesByOwnerAndContractAddress, p.tokenBalanceManager.GetBalancesByChain)
+	return p.handlePermissionsCheck(context.Background(), permissionsParsedData, accountsAndChainIDs, shortcircuit, p.collectiblesManager.FetchBalancesByOwnerAndContractAddress, p.tokenBalanceManager.GetBalancesByChain)
 }
 
 type CollectiblesOwners = map[walletcommon.ChainID]map[gethcommon.Address]*thirdparty.CollectibleContractOwnership
 
 // Same as CheckPermissions but relies on already provided collectibles owners
-func (p *DefaultPermissionChecker) CheckPermissionsWithPreFetchedData(permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool, collectiblesOwners CollectiblesOwners) (*CheckPermissionsResponse, error) {
+func (p *DefaultPermissionChecker) CheckPermissionsWithPreFetchedData(ctx context.Context, permissionsParsedData *PreParsedCommunityPermissionsData, accountsAndChainIDs []*AccountChainIDsCombination, shortcircuit bool, collectiblesOwners CollectiblesOwners) (*CheckPermissionsResponse, error) {
 	var getCollectiblesBalances collectiblesBalancesGetter = func(ctx context.Context, chainID walletcommon.ChainID, ownerAddress gethcommon.Address, contractAddresses []gethcommon.Address) (thirdparty.TokenBalancesPerContractAddress, error) {
 		ret := make(thirdparty.TokenBalancesPerContractAddress)
 
@@ -544,10 +552,10 @@ func (p *DefaultPermissionChecker) CheckPermissionsWithPreFetchedData(permission
 	}
 
 	var getOwnedERC721Tokens ownedERC721TokensGetter = func(walletAddresses []gethcommon.Address, tokenRequirements map[uint64]map[string]*protobuf.TokenCriteria, chainIDs []uint64) (CollectiblesByChain, error) {
-		return p.getOwnedERC721Tokens(walletAddresses, tokenRequirements, chainIDs, getCollectiblesBalances)
+		return p.getOwnedERC721Tokens(ctx, walletAddresses, tokenRequirements, chainIDs, getCollectiblesBalances)
 	}
 
-	return p.checkPermissions(permissionsParsedData, accountsAndChainIDs, shortcircuit, getOwnedERC721Tokens, p.tokenBalanceManager.GetBalancesByChain)
+	return p.checkPermissions(ctx, permissionsParsedData, accountsAndChainIDs, shortcircuit, getOwnedERC721Tokens, p.tokenBalanceManager.GetBalancesByChain)
 }
 
 func preParsedPermissionsData(permissions []*CommunityTokenPermission) *PreParsedPermissionsData {

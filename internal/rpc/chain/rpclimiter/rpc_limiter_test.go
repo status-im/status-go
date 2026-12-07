@@ -1,6 +1,7 @@
 package rpclimiter
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -196,13 +197,13 @@ func TestAllowWhenLimitNotReachedForInfinitePeriod(t *testing.T) {
 }
 
 func TestRPCRpsLimiterStartReleasesWaitingCallersOnTick(t *testing.T) {
-	waitCh := make(chan bool, 1)
+	waitCh := make(chan struct{}, 1)
 	rl := &RPCRpsLimiter{
 		uuid:                     uuid.New(),
 		maxRequestsPerSecond:     1,
 		requestsMadeWithinSecond: 1,
 		callersOnWaitForRequests: []callerOnWait{
-			{requests: 1, ch: waitCh},
+			{requests: 1, granted: waitCh},
 		},
 		quit: make(chan struct{}),
 	}
@@ -214,5 +215,63 @@ func TestRPCRpsLimiterStartReleasesWaitingCallersOnTick(t *testing.T) {
 	case <-waitCh:
 	case <-time.After(2 * tickerInterval):
 		t.Fatal("limiter did not release callers after tick")
+	}
+}
+
+func TestRPCRpsLimiterCancelsQueuedRequest(t *testing.T) {
+	limiter := &RPCRpsLimiter{maxRequestsPerSecond: 1, quit: make(chan struct{})}
+	defer limiter.Stop()
+	require.NoError(t, limiter.WaitForRequestsAvailability(context.Background(), 1))
+
+	waitUntilQueued := func() {
+		require.Eventually(t, func() bool {
+			limiter.mu.Lock()
+			defer limiter.mu.Unlock()
+			return len(limiter.callersOnWaitForRequests) == 1
+		}, 2*time.Second, time.Millisecond)
+	}
+	waitForResult := func(result <-chan error) error {
+		t.Helper()
+		select {
+		case err := <-result:
+			return err
+		case <-time.After(2 * time.Second):
+			t.Fatal("rate-limit waiter did not return")
+			return nil
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- limiter.WaitForRequestsAvailability(ctx, 1) }()
+	waitUntilQueued()
+	cancel()
+	require.ErrorIs(t, waitForResult(result), context.Canceled)
+	limiter.mu.Lock()
+	queued := len(limiter.callersOnWaitForRequests)
+	limiter.mu.Unlock()
+	require.Zero(t, queued)
+
+	go func() { result <- limiter.WaitForRequestsAvailability(context.Background(), 1) }()
+	waitUntilQueued()
+	limiter.onTick()
+	require.NoError(t, waitForResult(result))
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	go func() { result <- limiter.WaitForRequestsAvailability(ctx, 1) }()
+	waitUntilQueued()
+	cancel()
+	ticked := make(chan struct{})
+	go func() {
+		limiter.onTick()
+		close(ticked)
+	}()
+	require.ErrorIs(t, waitForResult(result), context.Canceled)
+	select {
+	case <-ticked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("rate limiter blocked while granting a cancelled request")
 	}
 }

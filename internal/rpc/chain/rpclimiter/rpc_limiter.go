@@ -1,8 +1,10 @@
 package rpclimiter
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,11 +27,12 @@ const (
 
 var (
 	ErrRequestsOverLimit = errors.New("number of requests over limit")
+	errLimiterStopped    = errors.New("RPC rate limiter stopped")
 )
 
 type callerOnWait struct {
 	requests int
-	ch       chan bool
+	granted  chan struct{}
 }
 
 type LimitsStorage interface {
@@ -187,16 +190,11 @@ func (rl *RPCRequestLimiter) Allow(tag string) (bool, error) {
 type RPCRpsLimiter struct {
 	uuid uuid.UUID
 
-	maxRequestsPerSecond      int
-	maxRequestsPerSecondMutex sync.RWMutex
-
-	requestsMadeWithinSecond      int
-	requestsMadeWithinSecondMutex sync.RWMutex
-
-	callersOnWaitForRequests      []callerOnWait
-	callersOnWaitForRequestsMutex sync.RWMutex
-
-	quit chan struct{}
+	mu                       sync.Mutex
+	maxRequestsPerSecond     int
+	requestsMadeWithinSecond int
+	callersOnWaitForRequests []callerOnWait
+	quit                     chan struct{}
 
 	pauseBroadcaster *pausable.PauseBroadcaster
 }
@@ -218,8 +216,8 @@ func NewRPCRpsLimiter(pauseBroadcaster *pausable.PauseBroadcaster) *RPCRpsLimite
 }
 
 func (rl *RPCRpsLimiter) ReduceLimit() {
-	rl.maxRequestsPerSecondMutex.Lock()
-	defer rl.maxRequestsPerSecondMutex.Unlock()
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
 	if rl.maxRequestsPerSecond <= minRequestsPerSecond {
 		return
 	}
@@ -257,94 +255,78 @@ func (rl *RPCRpsLimiter) start() {
 }
 
 func (rl *RPCRpsLimiter) releaseAllWaiters() {
-	rl.callersOnWaitForRequestsMutex.Lock()
-	defer rl.callersOnWaitForRequestsMutex.Unlock()
-	for _, callerOnWait := range rl.callersOnWaitForRequests {
-		callerOnWait.ch <- true
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	for _, waiter := range rl.callersOnWaitForRequests {
+		rl.requestsMadeWithinSecond += waiter.requests
+		waiter.granted <- struct{}{}
 	}
 	rl.callersOnWaitForRequests = nil
 }
 
 func (rl *RPCRpsLimiter) onTick() {
-	rl.requestsMadeWithinSecondMutex.Lock()
-	oldrequestsMadeWithinSecond := rl.requestsMadeWithinSecond
-	if rl.requestsMadeWithinSecond != 0 {
-		rl.requestsMadeWithinSecond = 0
-	}
-	rl.requestsMadeWithinSecondMutex.Unlock()
-	if oldrequestsMadeWithinSecond == 0 {
-		return
-	}
-
-	rl.callersOnWaitForRequestsMutex.Lock()
-	numOfRequestsToMakeAvailable := rl.maxRequestsPerSecond
-	for {
-		if numOfRequestsToMakeAvailable == 0 || len(rl.callersOnWaitForRequests) == 0 {
-			break
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	rl.requestsMadeWithinSecond = 0
+	remaining := rl.callersOnWaitForRequests[:0]
+	for _, waiter := range rl.callersOnWaitForRequests {
+		if rl.requestsMadeWithinSecond+waiter.requests > rl.maxRequestsPerSecond {
+			remaining = append(remaining, waiter)
+			continue
 		}
-
-		var index = -1
-		for i := 0; i < len(rl.callersOnWaitForRequests); i++ {
-			if rl.callersOnWaitForRequests[i].requests <= numOfRequestsToMakeAvailable {
-				index = i
-				break
-			}
-		}
-
-		if index == -1 {
-			break
-		}
-
-		callerOnWait := rl.callersOnWaitForRequests[index]
-		numOfRequestsToMakeAvailable -= callerOnWait.requests
-		rl.callersOnWaitForRequests = append(rl.callersOnWaitForRequests[:index], rl.callersOnWaitForRequests[index+1:]...)
-
-		callerOnWait.ch <- true
+		rl.requestsMadeWithinSecond += waiter.requests
+		waiter.granted <- struct{}{}
 	}
-	rl.callersOnWaitForRequestsMutex.Unlock()
+	clear(rl.callersOnWaitForRequests[len(remaining):])
+	rl.callersOnWaitForRequests = remaining
 }
 
 func (rl *RPCRpsLimiter) Stop() {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
 	close(rl.quit)
-	for _, callerOnWait := range rl.callersOnWaitForRequests {
-		close(callerOnWait.ch)
-	}
 	rl.callersOnWaitForRequests = nil
 }
 
-func (rl *RPCRpsLimiter) WaitForRequestsAvailability(requests int) error {
+func (rl *RPCRpsLimiter) WaitForRequestsAvailability(ctx context.Context, requests int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	rl.mu.Lock()
+	select {
+	case <-rl.quit:
+		rl.mu.Unlock()
+		return errLimiterStopped
+	default:
+	}
 	if requests > rl.maxRequestsPerSecond {
+		rl.mu.Unlock()
 		return ErrRequestsOverLimit
 	}
-
-	{
-		rl.requestsMadeWithinSecondMutex.Lock()
-		if rl.requestsMadeWithinSecond+requests <= rl.maxRequestsPerSecond {
-			rl.requestsMadeWithinSecond += requests
-			rl.requestsMadeWithinSecondMutex.Unlock()
-			return nil
-		}
-		rl.requestsMadeWithinSecondMutex.Unlock()
+	if rl.requestsMadeWithinSecond+requests <= rl.maxRequestsPerSecond {
+		rl.requestsMadeWithinSecond += requests
+		rl.mu.Unlock()
+		return ctx.Err()
 	}
-
-	callerOnWait := callerOnWait{
+	waiter := callerOnWait{
 		requests: requests,
-		ch:       make(chan bool),
+		granted:  make(chan struct{}, 1),
 	}
+	rl.callersOnWaitForRequests = append(rl.callersOnWaitForRequests, waiter)
+	rl.mu.Unlock()
 
-	{
-		rl.callersOnWaitForRequestsMutex.Lock()
-		rl.callersOnWaitForRequests = append(rl.callersOnWaitForRequests, callerOnWait)
-		rl.callersOnWaitForRequestsMutex.Unlock()
+	select {
+	case <-waiter.granted:
+		return ctx.Err()
+	case <-ctx.Done():
+		rl.mu.Lock()
+		rl.callersOnWaitForRequests = slices.DeleteFunc(rl.callersOnWaitForRequests, func(queued callerOnWait) bool {
+			return queued.granted == waiter.granted
+		})
+		rl.mu.Unlock()
+		return ctx.Err()
+	case <-rl.quit:
+		return errLimiterStopped
 	}
-
-	<-callerOnWait.ch
-
-	close(callerOnWait.ch)
-
-	rl.requestsMadeWithinSecondMutex.Lock()
-	rl.requestsMadeWithinSecond += requests
-	rl.requestsMadeWithinSecondMutex.Unlock()
-
-	return nil
 }

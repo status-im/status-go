@@ -64,8 +64,8 @@ func (m *Manager) NewOwnerTokenInstance(chainID uint64, contractAddress common.A
 	return m.contractMaker.NewOwnerTokenInstance(chainID, contractAddress)
 }
 
-func (m *Manager) GetCollectibleContractData(chainID uint64, contractAddress string) (*communities.CollectibleContractData, error) {
-	callOpts := &bind.CallOpts{Context: context.Background(), Pending: false}
+func (m *Manager) GetCollectibleContractData(ctx context.Context, chainID uint64, contractAddress string) (*communities.CollectibleContractData, error) {
+	callOpts := &bind.CallOpts{Context: ctx, Pending: false}
 
 	contract, err := m.NewCollectiblesInstance(chainID, common.HexToAddress(contractAddress))
 	if err != nil {
@@ -92,8 +92,8 @@ func (m *Manager) GetCollectibleContractData(chainID uint64, contractAddress str
 	}, nil
 }
 
-func (m *Manager) GetAssetContractData(chainID uint64, contractAddress string) (*communities.AssetContractData, error) {
-	callOpts := &bind.CallOpts{Context: context.Background(), Pending: false}
+func (m *Manager) GetAssetContractData(ctx context.Context, chainID uint64, contractAddress string) (*communities.AssetContractData, error) {
+	callOpts := &bind.CallOpts{Context: ctx, Pending: false}
 	contract, err := m.NewAssetsInstance(chainID, common.HexToAddress(contractAddress))
 	if err != nil {
 		return nil, err
