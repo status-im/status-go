@@ -38,7 +38,7 @@ func TestMediaServerPortIgnoredOnRepeatedInitialize(t *testing.T) {
 	// InitializeApplication #1 + first login
 	initializeApplicationWithMediaServerPortHelper(t, b, port)
 
-	acc, err := b.CreateAccountAndLogin(&requests.CreateAccount{
+	acc, err := b.CreateAccountAndLogin(0, &requests.CreateAccount{
 		DisplayName:        "media-server-test",
 		CustomizationColor: "#ffffff",
 		Password:           testPassword,
@@ -54,7 +54,7 @@ func TestMediaServerPortIgnoredOnRepeatedInitialize(t *testing.T) {
 
 	initializeApplicationWithMediaServerPortHelper(t, b, port)
 
-	require.NoError(t, b.LoginAccount(&requests.Login{
+	require.NoError(t, b.LoginAccount(0, &requests.Login{
 		KeyUID:        acc.KeyUID,
 		Password:      testPassword,
 		KdfIterations: 1,

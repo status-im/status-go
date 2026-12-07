@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/afex/hystrix-go/hystrix"
@@ -118,6 +119,10 @@ type StatusBackend struct {
 	reEncryptionMu sync.Mutex
 	// creationMu serializes profile creation, so its first-profile check sees every earlier creation finished.
 	creationMu sync.Mutex
+
+	loginState loginStateTracker
+	// multiaccountsDBHandle mirrors multiaccountsDB for LoginState, which never takes mu.
+	multiaccountsDBHandle atomic.Pointer[multiaccounts.Database]
 
 	shutdownTasks []func() error
 }
@@ -299,6 +304,7 @@ func (b *StatusBackend) OpenAccounts() error {
 		return err
 	}
 	b.multiaccountsDB = db
+	b.multiaccountsDBHandle.Store(db)
 
 	// Probably we should iron out a bit better how to create/dispose of the status-service
 	b.statusNode.SetMultiaccountsDB(db)
@@ -341,6 +347,7 @@ func (b *StatusBackend) CloseAccounts() error {
 	}
 	db := b.multiaccountsDB
 	b.multiaccountsDB = nil
+	b.multiaccountsDBHandle.Store(nil)
 	if b.statusNode != nil {
 		b.statusNode.SetMultiaccountsDB(nil)
 	}
@@ -507,10 +514,17 @@ func (b *StatusBackend) runDBFileMigrations(account multiaccounts.Account, passw
 	return v4Path, nil
 }
 
+// dbsOpeningHook, when set (tests only), runs in ensureDBsOpened once the profile secret
+// is resolved, before the databases are opened.
+var dbsOpeningHook func()
+
 func (b *StatusBackend) ensureDBsOpened(account multiaccounts.Account, password string) (err error) {
 	resolved, err := b.resolveProfileSecret(account.KeyUID, password, account.KDFIterations)
 	if err != nil {
 		return err
+	}
+	if dbsOpeningHook != nil {
+		dbsOpeningHook()
 	}
 	creds := dbCredentials{secret: resolved.secret, kdfIter: resolved.dbKdfIter, fallbacks: resolved.fallbacks}
 
@@ -716,12 +730,19 @@ func (b *StatusBackend) SetupLogSettings() error {
 	return logutils.OverrideRootLoggerWithConfig(b.config.ProfileLogSettings())
 }
 
+// StartNodeWithKey runs the login request accepted as acceptedSeq, or, with 0, a login
+// never accepted (see AcceptLoginRequest). The other login entry points take it too.
+//
 // Deprecated: Use StartNodeWithAccount instead.
-func (b *StatusBackend) StartNodeWithKey(acc multiaccounts.Account, password string, keyHex string, nodecfg *params.NodeConfig) error {
+func (b *StatusBackend) StartNodeWithKey(acceptedSeq uint64, acc multiaccounts.Account, password string, keyHex string, nodecfg *params.NodeConfig) error {
+	seq, err := b.loginStarted(acceptedSeq)
+	if err != nil {
+		return err
+	}
 	if acc.KDFIterations == 0 {
 		kdfIterations, err := b.multiaccountsDB.GetAccountKDFIterationsNumber(acc.KeyUID)
 		if err != nil {
-			return err
+			return b.LoginFailed(seq, err)
 		}
 
 		acc.KDFIterations = kdfIterations
@@ -729,7 +750,7 @@ func (b *StatusBackend) StartNodeWithKey(acc multiaccounts.Account, password str
 
 	chatKey, err := ethcrypto.HexToECDSA(keyHex)
 	if err != nil {
-		return err
+		return b.LoginFailed(seq, err)
 	}
 
 	err = b.startNodeWithAccount(acc, password, nodecfg, chatKey)
@@ -739,12 +760,10 @@ func (b *StatusBackend) StartNodeWithKey(acc multiaccounts.Account, password str
 	}
 	// get logged in
 	if b.LocalPairingStateManager.IsPairing() {
-		if err == nil {
-			b.statusNode.StartTokenManager()
-		}
+		b.pairingLoginFinished(seq, err)
 		return nil
 	}
-	return b.LoggedIn(acc.KeyUID, err)
+	return b.loggedIn(seq, acc.KeyUID, err)
 }
 
 func (b *StatusBackend) OverwriteNodeConfigValues(conf *params.NodeConfig, n *params.NodeConfig) (*params.NodeConfig, error) {
@@ -798,20 +817,26 @@ func (b *StatusBackend) overrideNetworks(conf *params.NodeConfig, walletConfig *
 	conf.Networks = networks.BuildDefaultNetworks(walletConfig, thirdpartyServicesEnabled)
 }
 
-func (b *StatusBackend) LoginAccount(request *requests.Login) error {
-	err := b.loginAccount(request)
+func (b *StatusBackend) LoginAccount(acceptedSeq uint64, request *requests.Login) error {
+	seq, err := b.loginStarted(acceptedSeq)
+	if err != nil {
+		return err
+	}
+	err = b.loginAccount(request)
 	if err != nil {
 		// Stop node for clean up
 		_ = b.StopNode()
 		b.clearProfileSecretCache()
 	}
 	if b.LocalPairingStateManager.IsPairing() {
-		if err == nil {
-			b.statusNode.StartTokenManager()
-		}
+		b.pairingLoginFinished(seq, err)
 		return nil
 	}
-	err = b.LoggedIn(request.KeyUID, err)
+	err = b.loggedIn(seq, request.KeyUID, err)
+	if errors.Is(err, ErrLoginCancelled) {
+		b.logger.Info("login cancelled by a logout while it ran", zap.Uint64("seq", seq))
+		return err
+	}
 	if err != nil {
 		return errors.Wrap(err, "failed to send LoggedIn signal")
 	}
@@ -1134,62 +1159,80 @@ func (b *StatusBackend) GetEnsUsernames() ([]*ens.UsernameDetail, error) {
 func (b *StatusBackend) Login(keyUID, password string) error {
 	err := b.startNodeWithAccount(multiaccounts.Account{KeyUID: keyUID}, password, nil, nil)
 	if err == nil {
-		b.statusNode.StartTokenManager()
+		b.startTokenManager()
 	}
 	return err
 }
 
-func (b *StatusBackend) StartNodeWithAccount(acc multiaccounts.Account, password string, nodecfg *params.NodeConfig, chatKey *ecdsa.PrivateKey) error {
-	err := b.startNodeWithAccount(acc, password, nodecfg, chatKey)
+func (b *StatusBackend) StartNodeWithAccount(acceptedSeq uint64, acc multiaccounts.Account, password string, nodecfg *params.NodeConfig, chatKey *ecdsa.PrivateKey) error {
+	seq, err := b.loginStarted(acceptedSeq)
+	if err != nil {
+		return err
+	}
+	err = b.startNodeWithAccount(acc, password, nodecfg, chatKey)
 	if err != nil {
 		// Stop node for clean up
 		_ = b.StopNode()
 	}
 	// get logged in
 	if !b.LocalPairingStateManager.IsPairing() {
-		return b.LoggedIn(acc.KeyUID, err)
+		return b.loggedIn(seq, acc.KeyUID, err)
 	}
-	if err == nil {
-		b.statusNode.StartTokenManager()
-	}
+	b.pairingLoginFinished(seq, err)
 	return err
 }
 
-func (b *StatusBackend) LoggedIn(keyUID string, err error) error {
+// loggedIn sets the outcome of login seq, then sends its node.login, so a client reading
+// the state on node.login sees the outcome. Every failure sends node.login with the
+// error. A login logged out while it ran sends nothing and returns ErrLoginCancelled.
+func (b *StatusBackend) loggedIn(seq uint64, keyUID string, err error) error {
 	if err != nil {
-		signal.SendLoggedIn(nil, nil, nil, err)
-		return err
+		return b.LoginFailed(seq, err)
 	}
 	s, err := b.GetSettings()
 	if err != nil {
-		return err
+		return b.LoginFailed(seq, err)
 	}
 
 	acc, err := b.getAccountByKeyUID(keyUID)
 	if err != nil {
-		return err
+		return b.LoginFailed(seq, err)
 	}
 
 	ensUsernames, err := b.GetEnsUsernames()
 	if err != nil {
-		return err
+		return b.LoginFailed(seq, err)
 	}
 	var ensUsernamesJSON json.RawMessage
 	if ensUsernames != nil {
 		ensUsernamesJSON, err = json.Marshal(ensUsernames)
 		if err != nil {
-			return err
+			return b.LoginFailed(seq, err)
 		}
 	}
 
 	// Armed before the signal: a client may pause synchronously from its LoggedIn handler.
+	// A login logged out meanwhile stops them in its teardown.
 	if platform.IsMobilePlatform() {
 		b.memRelease.scheduleAfterLogin(releaseAfterLoginDelay)
-		b.memRelease.watchTokenLists(b.statusNode.WalletFeed())
+		if n := b.currentStatusNode(); n != nil {
+			b.memRelease.watchTokenLists(n.WalletFeed())
+		}
 	}
-	signal.SendLoggedIn(acc, s, ensUsernamesJSON, nil)
-	b.statusNode.StartTokenManager()
+	if !b.loginFinished(seq, nil) {
+		return ErrLoginCancelled
+	}
+	signal.SendLoggedIn(seq, acc, s, ensUsernamesJSON, nil)
+	b.startTokenManager()
 	return nil
+}
+
+// startTokenManager starts the current node's token manager. A logout may have
+// replaced the node meanwhile.
+func (b *StatusBackend) startTokenManager() {
+	if n := b.currentStatusNode(); n != nil {
+		n.StartTokenManager()
+	}
 }
 
 func (b *StatusBackend) ExportUnencryptedDatabase(acc multiaccounts.Account, password, directory string) error {
@@ -1344,7 +1387,7 @@ func (b *StatusBackend) restartNodeAfterReEncryption(acc *multiaccounts.Account,
 		b.logger.Error("failed to start node", zap.Error(err))
 		return
 	}
-	b.statusNode.StartTokenManager()
+	b.startTokenManager()
 }
 
 // reEncryptionCrashHook, when set (tests only), simulates a process crash at named boundaries of the migration/rekey flows.
@@ -1769,11 +1812,12 @@ func (b *StatusBackend) updateSessionAccountKeycardPairing(keyUID, keycardPairin
 	defer b.mu.Unlock()
 	if b.account != nil && b.account.KeyUID == keyUID {
 		b.account.KeycardPairing = keycardPairing
+		b.loginState.refreshAccount(b.account)
 	}
 }
 
 // CreateAccountAndLogin creates a new account and logs in with it.
-func (b *StatusBackend) CreateAccountAndLogin(request *requests.CreateAccount) (*multiaccounts.Account, error) {
+func (b *StatusBackend) CreateAccountAndLogin(acceptedSeq uint64, request *requests.CreateAccount) (*multiaccounts.Account, error) {
 	validation := &requests.CreateAccountValidation{
 		AllowEmptyDisplayName: true,
 	}
@@ -1786,7 +1830,8 @@ func (b *StatusBackend) CreateAccountAndLogin(request *requests.CreateAccount) (
 		return nil, err
 	}
 
-	return b.StartNodeWithChatKeyOrMnemonic(
+	return b.startNodeWithChatKeyOrMnemonic(
+		acceptedSeq,
 		request,
 		mnemonic,
 		nil,
@@ -1795,12 +1840,13 @@ func (b *StatusBackend) CreateAccountAndLogin(request *requests.CreateAccount) (
 }
 
 // RestoreAccountAndLogin restores an account and logs in with it.
-func (b *StatusBackend) RestoreAccountAndLogin(request *requests.RestoreAccount) (*multiaccounts.Account, error) {
+func (b *StatusBackend) RestoreAccountAndLogin(acceptedSeq uint64, request *requests.RestoreAccount) (*multiaccounts.Account, error) {
 	if err := request.Validate(false); err != nil {
 		return nil, err
 	}
 
-	return b.StartNodeWithChatKeyOrMnemonic(
+	return b.startNodeWithChatKeyOrMnemonic(
+		acceptedSeq,
 		&request.CreateAccount,
 		request.Mnemonic,
 		nil,
@@ -1808,12 +1854,13 @@ func (b *StatusBackend) RestoreAccountAndLogin(request *requests.RestoreAccount)
 	)
 }
 
-func (b *StatusBackend) RestoreKeycardAccountAndLogin(request *requests.RestoreAccount) (*multiaccounts.Account, error) {
+func (b *StatusBackend) RestoreKeycardAccountAndLogin(acceptedSeq uint64, request *requests.RestoreAccount) (*multiaccounts.Account, error) {
 	if err := request.Validate(true); err != nil {
 		return nil, err
 	}
 
-	return b.StartNodeWithChatKeyOrMnemonic(
+	return b.startNodeWithChatKeyOrMnemonic(
+		acceptedSeq,
 		&request.CreateAccount,
 		request.Mnemonic,
 		request.Keycard,
@@ -2152,6 +2199,30 @@ func (b *StatusBackend) StartNodeWithChatKeyOrMnemonic(
 	keycardData *requests.KeycardData, // nil for regular account, not nil for account with already set keycard
 	restoreAccount bool,
 ) (*multiaccounts.Account, error) {
+	return b.startNodeWithChatKeyOrMnemonic(0, request, mnemonic, keycardData, restoreAccount)
+}
+
+func (b *StatusBackend) startNodeWithChatKeyOrMnemonic(
+	acceptedSeq uint64,
+	request *requests.CreateAccount,
+	mnemonic string,
+	keycardData *requests.KeycardData,
+	restoreAccount bool,
+) (_ *multiaccounts.Account, err error) {
+	seq, err := b.loginStarted(acceptedSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		if b.LocalPairingStateManager.IsPairing() {
+			b.loginFinished(seq, err)
+			return
+		}
+		_ = b.LoginFailed(seq, err)
+	}()
 	b.creationMu.Lock()
 	defer b.creationMu.Unlock()
 
@@ -2331,7 +2402,8 @@ func (b *StatusBackend) StartNodeWithChatKeyOrMnemonic(
 		}
 	}
 
-	err = b.StartNodeWithAccountAndInitialConfig(
+	err = b.startNodeWithAccountAndInitialConfig(
+		seq,
 		multiAccount,
 		request.Password,
 		*settings,
@@ -2344,6 +2416,18 @@ func (b *StatusBackend) StartNodeWithChatKeyOrMnemonic(
 }
 
 func (b *StatusBackend) StartNodeWithAccountAndInitialConfig(
+	multiAccount *multiaccounts.Account,
+	password string,
+	settings settings.Settings,
+	nodecfg *params.NodeConfig,
+	keypair *accsmanagementtypes.Keypair,
+	chatKey *ecdsa.PrivateKey,
+) error {
+	return b.startNodeWithAccountAndInitialConfig(0, multiAccount, password, settings, nodecfg, keypair, chatKey)
+}
+
+func (b *StatusBackend) startNodeWithAccountAndInitialConfig(
+	acceptedSeq uint64,
 	multiAccount *multiaccounts.Account,
 	password string,
 	settings settings.Settings,
@@ -2379,7 +2463,7 @@ func (b *StatusBackend) StartNodeWithAccountAndInitialConfig(
 		return err
 	}
 
-	err = b.StartNodeWithAccount(*multiAccount, password, nodecfg, chatKey)
+	err = b.StartNodeWithAccount(acceptedSeq, *multiAccount, password, nodecfg, chatKey)
 	if err != nil {
 		b.logger.Error("start node with account and initial config", zap.Error(err))
 		return err
@@ -2756,12 +2840,17 @@ func (b *StatusBackend) LogoutAndAdvanceSignalEpoch() (uint64, error) {
 func (b *StatusBackend) logout(advanceSignalEpoch bool) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.logoutLocked(advanceSignalEpoch)
+}
 
+// logoutLocked is logout with b.mu held.
+func (b *StatusBackend) logoutLocked(advanceSignalEpoch bool) (uint64, error) {
 	b.logger.Debug("logging out")
 
 	// node.stopped is the old session's last signal; everything the re-initialized
 	// backend emits below belongs to the new epoch.
-	err := b.stopSession()
+	_, err := b.stopSession(false)
+	b.loginState.logOut()
 	epoch := signal.Epoch()
 	if advanceSignalEpoch {
 		epoch = signal.AdvanceEpoch()
@@ -2769,28 +2858,56 @@ func (b *StatusBackend) logout(advanceSignalEpoch bool) (uint64, error) {
 	if err != nil {
 		return epoch, err
 	}
+	return epoch, b.reinitialize()
+}
 
-	if err = b.switchToPreLoginLog(); err != nil {
-		return epoch, err
-	}
+// tearDownLoggedOutSession closes the databases, node, account and profile secret a
+// login opened for a session logged out meanwhile, then re-initializes as a logout does.
+// It sends node.stopped only if a node ran: the logout sent one already.
+func (b *StatusBackend) tearDownLoggedOutSession() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 
-	// re-initialize the node, at some point we should better manage the lifecycle
-	if err = b.initialize(); err != nil {
-		return epoch, err
-	}
-
-	err = b.statusNode.StartMediaServerWithoutDB()
+	nodeRan, err := b.stopSession(true)
 	if err != nil {
-		b.logger.Error("failed to start media server without app db", zap.Error(err))
-		return epoch, err
+		b.logger.Error("failed to stop a logged out session", zap.Error(err))
 	}
+	// Even after a failed stop, so the next login has a node.
+	if err := b.reinitialize(); err != nil {
+		b.logger.Error("failed to re-initialize after a logged out session", zap.Error(err))
+	}
+	if nodeRan && !b.LocalPairingStateManager.IsPairing() {
+		signal.SendNodeStopped()
+	}
+}
 
-	return epoch, nil
+// reinitialize brings the backend back to its logged-out setup. Called with b.mu held.
+func (b *StatusBackend) reinitialize() error {
+	if err := b.switchToPreLoginLog(); err != nil {
+		return err
+	}
+	// re-initialize the node, at some point we should better manage the lifecycle
+	if err := b.initialize(); err != nil {
+		return err
+	}
+	if err := b.statusNode.StartMediaServerWithoutDB(); err != nil {
+		b.logger.Error("failed to start media server without app db", zap.Error(err))
+		return err
+	}
+	return nil
+}
+
+// currentStatusNode returns the node, which a logout may replace or clear meanwhile.
+func (b *StatusBackend) currentStatusNode() *node.StatusNode {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.statusNode
 }
 
 // stopSession tears down the logged-in session: the account, the node, the media
-// server and the databases. Called with b.mu held.
-func (b *StatusBackend) stopSession() error {
+// server and the databases, and reports whether a node ran. teardown sends no
+// node.stopped. Called with b.mu held.
+func (b *StatusBackend) stopSession(teardown bool) (nodeRan bool, err error) {
 	b.memRelease.stop()
 	b.AccountsManager().Logout()
 	b.account = nil
@@ -2798,24 +2915,25 @@ func (b *StatusBackend) stopSession() error {
 
 	if b.statusNode != nil {
 		if b.statusNode.IsRunning() {
+			nodeRan = true
 			if err := b.statusNode.Stop(); err != nil {
-				return err
+				return nodeRan, err
 			}
 		}
 		if err := b.statusNode.StopMediaServer(); err != nil {
-			return err
+			return nodeRan, err
 		}
 		b.statusNode = nil
 	}
 
 	if err := b.closeDBs(); err != nil {
-		return err
+		return nodeRan, err
 	}
 
-	if !b.LocalPairingStateManager.IsPairing() {
+	if !teardown && !b.LocalPairingStateManager.IsPairing() {
 		signal.SendNodeStopped()
 	}
-	return nil
+	return nodeRan, nil
 }
 
 // switchToPreLoginLog switches to global pre-login logging settings.

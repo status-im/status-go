@@ -91,9 +91,9 @@ func (s *SyncDeviceSuite) prepareBackendWithAccount(mnemonic, tmpdir string) *ba
 	}
 
 	if mnemonic == "" {
-		_, err = backend.CreateAccountAndLogin(&createAccount)
+		_, err = backend.CreateAccountAndLogin(0, &createAccount)
 	} else {
-		_, err = backend.RestoreAccountAndLogin(&requests.RestoreAccount{
+		_, err = backend.RestoreAccountAndLogin(0, &requests.RestoreAccount{
 			Mnemonic:      mnemonic,
 			CreateAccount: createAccount,
 		})
@@ -134,7 +134,7 @@ func (s *SyncDeviceSuite) demigrateBackend(b *backend.StatusBackend, tmpdir, key
 	require.NoError(s.T(), keystorepkg.ReEncryptKeyStoreDirAtPath(filepath.Join(tmpdir, backend.DefaultKeystoreRelativePath, keyUID), dek, s.password))
 	require.NoError(s.T(), envelope.Remove(tmpdir, keyUID))
 
-	require.NoError(s.T(), b.LoginAccount(&requests.Login{KeyUID: keyUID, Password: s.password}))
+	require.NoError(s.T(), b.LoginAccount(0, &requests.Login{KeyUID: keyUID, Password: s.password}))
 }
 
 func containsKeystoreFile(directory, key string) bool {
