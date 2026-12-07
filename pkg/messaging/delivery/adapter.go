@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/logos-messaging/logos-delivery-go-bindings/pkg/messaging"
 
-	"github.com/status-im/status-go/internal/connection"
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/panics"
 	"github.com/status-im/status-go/pkg/messaging/waku"
@@ -395,26 +393,12 @@ func (a *Adapter) MaxMessageSize() uint32 {
 	return a.maxMessageSize.Load()
 }
 
-// TrafficReport is empty: the Messaging API does not report traffic.
-func (a *Adapter) TrafficReport() types.TrafficReport { return types.TrafficReport{} }
-
-// ResetTrafficStats is a no-op, see TrafficReport.
-func (a *Adapter) ResetTrafficStats() {}
-
 // Pause is a no-op: the Messaging API cannot idle the node
 // (https://github.com/logos-messaging/logos-delivery/issues/4495).
 func (a *Adapter) Pause() error { return nil }
 
 // Resume is a no-op, see Pause.
 func (a *Adapter) Resume() error { return nil }
-
-// ConnectionChanged is a no-op: the Messaging API takes no connectivity hint
-// from the host.
-func (a *Adapter) ConnectionChanged(connection.State) {}
-
-// ConfirmMessageDelivered is a no-op: the node confirms its sends itself. To
-// be removed with the other no-ops (https://github.com/status-im/status-go/issues/8103).
-func (a *Adapter) ConfirmMessageDelivered([]common.Hash) {}
 
 // Peers returns the node's connected peers, or none when it cannot tell.
 func (a *Adapter) Peers() types.PeerStats {

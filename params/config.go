@@ -48,6 +48,10 @@ type WakuV2Config struct {
 	// UDPPort number to start discovery v5
 	UDPPort int
 
+	// QUICPort is the UDP port of the QUIC transport on the logos-delivery
+	// backend. 0 uses the number of Port.
+	QUICPort int
+
 	// AutoUpdate instructs the node to update their own ip address and port with the values seen by other nodes
 	AutoUpdate bool
 
@@ -331,9 +335,6 @@ type ShhextConfig struct {
 	InstallationID string
 	// MailServerConfirmations should be true if client wants to receive confirmatons only from a selected mail servers.
 	MailServerConfirmations bool
-
-	// MaxMessageDeliveryAttempts defines how many times we will try to deliver not-acknowledged envelopes.
-	MaxMessageDeliveryAttempts int
 
 	// DatasyncEnabled indicates whether we should enable dataasync
 	DataSyncEnabled bool

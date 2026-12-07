@@ -89,9 +89,8 @@ func (s *MessengerMessagesTrackingSuite) SetupTest() {
 
 func (s *MessengerMessagesTrackingSuite) newMessenger() (*Messenger, *EnvelopeEventsInterceptorMock) {
 	envelopeEventsConfig := &messagingtypes.EnvelopeEventsConfig{
-		EnvelopeEventsHandler:      EnvelopeSignalHandlerMock{},
-		MaxMessageDeliveryAttempts: 1,
-		MailServerConfirmations:    false,
+		EnvelopeEventsHandler:   EnvelopeSignalHandlerMock{},
+		MailServerConfirmations: false,
 	}
 
 	messenger, err := newRunningTestMessenger(s.T(), s.messagingEnv, testMessengerConfig{extraOptions: []Option{WithEnvelopeEventsConfig(envelopeEventsConfig)}})

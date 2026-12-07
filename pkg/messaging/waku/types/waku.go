@@ -107,9 +107,6 @@ type Waku interface {
 
 	Peers() PeerStats
 
-	TrafficReport() TrafficReport
-	ResetTrafficStats()
-
 	SubscribeToConnStatusChanges() (*ConnStatusSubscription, error)
 
 	// ConnectionState returns the node's current three-state connection status
@@ -125,12 +122,6 @@ type Waku interface {
 
 	MaxMessageSize() uint32
 
-	// ConnectionChanged is called whenever the client knows its connection status has changed
-	ConnectionChanged(connection.State)
-
-	// ConfirmMessageDelivered updates a message has been delivered in waku
-	ConfirmMessageDelivered(hash []common.Hash)
-
 	// PeerID returns node's PeerID
 	PeerID() peer.ID
 
@@ -143,6 +134,26 @@ type Waku interface {
 		shouldProcessNextPage func(int) (bool, uint64),
 		processEnvelopes bool,
 	) error
+}
+
+// TrafficReporter is implemented by a backend that counts its traffic.
+type TrafficReporter interface {
+	TrafficReport() TrafficReport
+	ResetTrafficStats()
+}
+
+// ConnectionChangeHandler is implemented by a backend that takes the host's
+// connectivity hints.
+type ConnectionChangeHandler interface {
+	// ConnectionChanged is called whenever the client knows its connection status has changed
+	ConnectionChanged(connection.State)
+}
+
+// DeliveryConfirmer is implemented by a backend that tracks the delivery of
+// its sends from the application's acknowledgements.
+type DeliveryConfirmer interface {
+	// ConfirmMessageDelivered marks the envelopes as delivered.
+	ConfirmMessageDelivered(hash []common.Hash)
 }
 
 type MailserverBatch struct {
