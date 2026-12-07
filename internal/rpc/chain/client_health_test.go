@@ -48,7 +48,7 @@ func (s *ClientWithFallbackSuite) setupClients(numClients int) {
 		ethClient.EXPECT().GetProviderName().AnyTimes().Return("test" + strconv.Itoa(i) + "_provider")
 		ethClient.EXPECT().GetCircuitName().AnyTimes().Return("test" + strconv.Itoa(i) + "_circuit")
 		ethClient.EXPECT().GetLimiter().AnyTimes().Return(nil)
-		ethClient.EXPECT().ExecuteWithRPSLimit(gomock.Any()).DoAndReturn(func(f func(client ethclient.EthClientInterface) (interface{}, error)) (interface{}, error) {
+		ethClient.EXPECT().ExecuteWithRPSLimit(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f func(client ethclient.EthClientInterface) (interface{}, error)) (interface{}, error) {
 			return f(ethClient)
 		}).AnyTimes()
 

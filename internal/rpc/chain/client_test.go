@@ -31,7 +31,7 @@ func setupClientTest(t *testing.T) (*ClientWithFallback, []*mock_ethclient.MockR
 		ethCl.EXPECT().GetProviderName().AnyTimes().Return("test" + strconv.Itoa(i) + "_provider")
 		ethCl.EXPECT().GetCircuitName().AnyTimes().Return("test" + strconv.Itoa(i) + "_circuit")
 		ethCl.EXPECT().GetLimiter().AnyTimes().Return(nil)
-		ethCl.EXPECT().ExecuteWithRPSLimit(gomock.Any()).DoAndReturn(func(f func(client ethclient.EthClientInterface) (interface{}, error)) (interface{}, error) {
+		ethCl.EXPECT().ExecuteWithRPSLimit(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f func(client ethclient.EthClientInterface) (interface{}, error)) (interface{}, error) {
 			return f(ethCl)
 		}).AnyTimes()
 

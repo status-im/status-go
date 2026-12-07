@@ -431,12 +431,12 @@ func (s *Service) SafeGetOwnerTokenAddress(ctx context.Context, chainID uint64, 
 	return ownerTokenAddress.Hex(), err
 }
 
-func (s *Service) GetCollectibleContractData(chainID uint64, contractAddress string) (*communities.CollectibleContractData, error) {
-	return s.manager.GetCollectibleContractData(chainID, contractAddress)
+func (s *Service) GetCollectibleContractData(ctx context.Context, chainID uint64, contractAddress string) (*communities.CollectibleContractData, error) {
+	return s.manager.GetCollectibleContractData(ctx, chainID, contractAddress)
 }
 
-func (s *Service) GetAssetContractData(chainID uint64, contractAddress string) (*communities.AssetContractData, error) {
-	return s.manager.GetAssetContractData(chainID, contractAddress)
+func (s *Service) GetAssetContractData(ctx context.Context, chainID uint64, contractAddress string) (*communities.AssetContractData, error) {
+	return s.manager.GetAssetContractData(ctx, chainID, contractAddress)
 }
 
 func (s *Service) DeploymentSignatureDigest(chainID uint64, addressFrom string, communityID string) ([]byte, error) {

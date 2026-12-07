@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/pkg/errors"
 	"github.com/status-im/go-wallet-sdk/pkg/ethclient"
@@ -165,8 +167,27 @@ func (v *Verifier) ReverseResolve(ctx context.Context, address gethcommon.Addres
 		return "", err
 	}
 
-	ethClient := ethclient.NewClient(rpcClient)
-	return ens.ReverseResolve(ethClient, address)
+	defer rpcClient.Close()
+
+	return ens.ReverseResolve(reverseResolverBackend{
+		ContractBackend: ethclient.NewClient(rpcClient),
+		ctx:             ctx,
+	}, address)
+}
+
+// go-ens uses nil call options for reverse lookups. Supply the lookup context
+// for the registry and resolver calls made through its contract backend.
+type reverseResolverBackend struct {
+	bind.ContractBackend
+	ctx context.Context
+}
+
+func (b reverseResolverBackend) CallContract(_ context.Context, call ethereum.CallMsg, blockNumber *big.Int) ([]byte, error) {
+	return b.ContractBackend.CallContract(b.ctx, call, blockNumber)
+}
+
+func (b reverseResolverBackend) CodeAt(_ context.Context, address gethcommon.Address, blockNumber *big.Int) ([]byte, error) {
+	return b.ContractBackend.CodeAt(b.ctx, address, blockNumber)
 }
 
 // dialRPC connects to endpoint with the HTTP client of status-go's other RPC

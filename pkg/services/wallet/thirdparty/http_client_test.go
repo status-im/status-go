@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -358,6 +359,45 @@ func TestDoWithExponentialBackoff_RateLimit(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.GreaterOrEqual(t, attempts, 3, "Should have retried at least twice before succeeding")
 	resp.Body.Close()
+}
+
+func TestDoWithExponentialBackoff_CancelsRateLimitWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			attempts++
+			if err := req.Context().Err(); err != nil {
+				return nil, err
+			}
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Body: http.NoBody}, nil
+		})}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.invalid", nil)
+		require.NoError(t, err)
+
+		result := make(chan error, 1)
+		go func() {
+			_, err := DoWithExponentialBackoff(client, req, "test-provider")
+			result <- err
+		}()
+
+		// The first response has been processed and backoff is waiting on its timer.
+		synctest.Wait()
+		require.Equal(t, 1, attempts)
+		require.Empty(t, result)
+
+		cancel()
+		select {
+		case err := <-result:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(100 * time.Millisecond):
+			t.Error("retry wait did not return after cancellation")
+			<-result // Let the worker exit even if cancellation fails to stop the timer.
+			return
+		}
+		require.Equal(t, 1, attempts)
+	})
 }
 
 func TestDoWithExponentialBackoff_PermanentErrors(t *testing.T) {

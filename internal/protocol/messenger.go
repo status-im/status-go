@@ -297,9 +297,7 @@ func NewMessenger(
 	messaging *messaging.API,
 	installationID string,
 	opts ...Option,
-) (*Messenger, error) {
-	var messenger *Messenger
-
+) (messenger *Messenger, err error) {
 	c := messengerDefaultConfig()
 
 	for _, opt := range opts {
@@ -355,7 +353,15 @@ func NewMessenger(
 
 	pushNotificationClient := pushnotificationclient.New(pushNotificationClientPersistence, pushNotificationClientConfig, messaging, sender, sqlitePersistence)
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		if err != nil {
+			cancel()
+		}
+	}()
+
 	managerOptions := []communities.ManagerOption{
+		communities.WithParentContext(ctx),
 		communities.WithMessageSigner(c.signer),
 	}
 
@@ -435,7 +441,6 @@ func NewMessenger(
 		return nil, fmt.Errorf("failed to build contact of ourself: %w", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
 	messenger = &Messenger{
 		signalSession:              signal.CurrentSession(),
 		config:                     &c,

@@ -149,7 +149,7 @@ func (c *ClientWithFallback) makeCall(ctx context.Context, f MakeCallFunctor) (i
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			res, err := ethProviderClient.ExecuteWithRPSLimit(f.Func)
+			res, err := ethProviderClient.ExecuteWithRPSLimit(ctx, f.Func)
 			if err != nil && (isVMError(err) || errors.Is(err, context.Canceled)) {
 				cmd.Cancel()
 			}

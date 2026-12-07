@@ -163,7 +163,7 @@ func (c *CollectiblesServiceMock) SetSignerPubkeyForCommunity(communityID []byte
 	c.Signers[types.EncodeHex(communityID)] = signerPubKey
 }
 
-func (c *CollectiblesServiceMock) GetCollectibleContractData(chainID uint64, contractAddress string) (*communities.CollectibleContractData, error) {
+func (c *CollectiblesServiceMock) GetCollectibleContractData(ctx context.Context, chainID uint64, contractAddress string) (*communities.CollectibleContractData, error) {
 	collectibleContractData, dataExists := c.Collectibles[chainID][contractAddress]
 	if dataExists {
 		return collectibleContractData, nil
@@ -171,7 +171,7 @@ func (c *CollectiblesServiceMock) GetCollectibleContractData(chainID uint64, con
 	return nil, nil
 }
 
-func (c *CollectiblesServiceMock) GetAssetContractData(chainID uint64, contractAddress string) (*communities.AssetContractData, error) {
+func (c *CollectiblesServiceMock) GetAssetContractData(ctx context.Context, chainID uint64, contractAddress string) (*communities.AssetContractData, error) {
 	assetsContractData, dataExists := c.Assets[chainID][contractAddress]
 	if dataExists {
 		return assetsContractData, nil
