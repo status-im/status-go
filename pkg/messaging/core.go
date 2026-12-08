@@ -98,7 +98,9 @@ type CoreParams struct {
 	DataDir string
 
 	// LogFile is the file a logos-delivery backend appends its logs to, on
-	// desktop. Empty, and on mobile, its logs go to stdout.
+	// desktop. Empty, and on mobile, its logs go to stdout. It is fixed for
+	// the backend's lifetime: logos-delivery takes its log output only when
+	// the node is created.
 	LogFile string
 }
 

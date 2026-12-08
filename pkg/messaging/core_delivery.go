@@ -47,8 +47,8 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 	if params.DataDir != "" {
 		overrides["local-storage-path"] = params.DataDir
 	}
-	if params.LogFile != "" && logOutputSupported {
-		overrides["log-output"] = params.LogFile
+	if logOutputSupported {
+		overrides["log-output"] = deliveryLogOutput(params.LogFile)
 	}
 	if os.Getenv(advertiseInterfaceIPEnv) == "1" {
 		ip, err := interfaceIPv4()
@@ -63,6 +63,15 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 // logOutputSupported is false on mobile, whose liblogosdelivery has no
 // configurable log output.
 var logOutputSupported = runtime.GOOS != "android" && runtime.GOOS != "ios"
+
+// deliveryLogOutput is the logos-delivery log-output of a log file. Its output
+// is process wide and an empty one keeps the last node's, so no file is stdout.
+func deliveryLogOutput(logFile string) string {
+	if logFile == "" {
+		return "stdout"
+	}
+	return logFile
+}
 
 // advertiseInterfaceIPEnv, set to 1, makes the node advertise its interface
 // address, as go-waku does. logos-delivery advertises only an address that is
