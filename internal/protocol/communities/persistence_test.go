@@ -198,6 +198,35 @@ func (s *PersistenceSuite) TestShouldHandleSyncCommunity() {
 	s.True(should)
 }
 
+func (s *PersistenceSuite) TestShouldHandleSyncCommunitySettings() {
+	settings := CommunitySettings{
+		CommunityID: "0x01",
+		Clock:       20,
+	}
+	s.Require().NoError(s.db.SaveCommunitySettings(settings))
+
+	should, err := s.db.ShouldHandleSyncCommunitySettings(&protobuf.SyncCommunitySettings{
+		CommunityId: settings.CommunityID,
+		Clock:       settings.Clock - 1,
+	})
+	s.Require().NoError(err)
+	s.False(should)
+
+	should, err = s.db.ShouldHandleSyncCommunitySettings(&protobuf.SyncCommunitySettings{
+		CommunityId: "0x02",
+		Clock:       settings.Clock - 1,
+	})
+	s.Require().NoError(err)
+	s.True(should)
+
+	should, err = s.db.ShouldHandleSyncCommunitySettings(&protobuf.SyncCommunitySettings{
+		CommunityId: settings.CommunityID,
+		Clock:       settings.Clock + 1,
+	})
+	s.Require().NoError(err)
+	s.True(should)
+}
+
 func (s *PersistenceSuite) TestSetSyncClock() {
 	sc := &protobuf.SyncInstallationCommunity{
 		Id:          []byte("0x123456"),
