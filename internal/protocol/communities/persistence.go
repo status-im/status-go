@@ -211,9 +211,12 @@ func (p *Persistence) DeleteCommunity(id cryptotypes.HexBytes) error {
 }
 
 func (p *Persistence) ShouldHandleSyncCommunitySettings(settings *protobuf.SyncCommunitySettings) (bool, error) {
-
-	qr := p.db.QueryRow(`SELECT * FROM communities_settings WHERE community_id = ? AND clock > ?`, settings.CommunityId, settings.Clock)
-	_, err := p.scanRowToStruct(qr.Scan)
+	var existingClock int64
+	err := p.db.QueryRow(
+		`SELECT clock FROM communities_settings WHERE community_id = ? AND clock > ?`,
+		settings.CommunityId,
+		settings.Clock,
+	).Scan(&existingClock)
 	switch err {
 	case sql.ErrNoRows:
 		// Query does not match, therefore clock value is not older than the new clock value or id was not found
