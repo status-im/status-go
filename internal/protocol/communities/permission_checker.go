@@ -458,9 +458,6 @@ func (p *DefaultPermissionChecker) checkPermissions(ctx context.Context, permiss
 			if cancelErr := ctx.Err(); cancelErr != nil {
 				return nil, cancelErr
 			}
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, err
-			}
 			if err != nil {
 				p.logger.Error("failed to check token requirement", zap.Error(err))
 			}
