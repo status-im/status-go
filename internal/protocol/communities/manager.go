@@ -1610,17 +1610,16 @@ func (m *Manager) DeleteCommunityTokenPermission(request *requests.DeleteCommuni
 }
 
 func (m *Manager) reevaluateCommunityMembersPermissions(communityID cryptotypes.HexBytes) error {
-	// Publish when the reevluation started since it can take a while
-	m.signalSession.SendCommunityMemberReevaluationStarted(cryptotypes.EncodeHex(communityID))
+	communityIDString := communityID.String()
+	m.signalSession.SendCommunityMemberReevaluationStarted(communityIDString)
 
 	community, newPrivilegedMembers, err := m.reevaluateMembers(communityID)
+	// End the status indicator on success, error, or shutdown.
+	m.signalSession.SendCommunityMemberReevaluationEnded(communityIDString)
+
 	if shutdownErr := m.ctx.Err(); shutdownErr != nil {
 		return shutdownErr
 	}
-
-	// Publish the reevaluation ending, even if it errored
-	// A possible improvement would be to pass the error here
-	m.signalSession.SendCommunityMemberReevaluationEnded(cryptotypes.EncodeHex(communityID))
 
 	if err != nil {
 		return err
@@ -2356,6 +2355,26 @@ func (m *Manager) handleCommunityDescriptionMessageCommon(community *Community, 
 		return nil, err
 	}
 
+	if m.tokenManager != nil {
+		for _, tokenMetadata := range description.CommunityTokensMetadata {
+			if tokenMetadata.TokenType != protobuf.CommunityTokenType_ERC20 {
+				continue
+			}
+
+			for chainID, address := range tokenMetadata.ContractAddresses {
+				if err := m.ctx.Err(); err != nil {
+					return nil, err
+				}
+				_, _ = m.tokenManager.FindOrCreateTokenByAddress(m.ctx, chainID, gethcommon.HexToAddress(address))
+			}
+		}
+	}
+
+	if err := m.ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// Finish the local description update once token discovery has completed.
 	if changes.ImageModified {
 		m.incrementCommunityImageVersion(community.IDString())
 	}
@@ -2392,25 +2411,6 @@ func (m *Manager) handleCommunityDescriptionMessageCommon(community *Community, 
 	}
 
 	pkString := crypto.PubkeyToHex(&m.identity.PublicKey)
-	if m.tokenManager != nil && description.CommunityTokensMetadata != nil && len(description.CommunityTokensMetadata) > 0 {
-		for _, tokenMetadata := range description.CommunityTokensMetadata {
-			if tokenMetadata.TokenType != protobuf.CommunityTokenType_ERC20 {
-				continue
-			}
-
-			for chainID, address := range tokenMetadata.ContractAddresses {
-				if err := m.ctx.Err(); err != nil {
-					return nil, err
-				}
-				_, _ = m.tokenManager.FindOrCreateTokenByAddress(m.ctx, chainID, gethcommon.HexToAddress(address))
-			}
-		}
-	}
-
-	if err := m.ctx.Err(); err != nil {
-		return nil, err
-	}
-
 	// If the community require membership, we set whether we should leave/join the community after a state change
 	if community.ManualAccept() || community.AutoAccept() {
 		if changes.HasNewMember(pkString) {

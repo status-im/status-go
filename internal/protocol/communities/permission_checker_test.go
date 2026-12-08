@@ -4,12 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+	"go.uber.org/zap"
 
+	"github.com/status-im/status-go/internal/protocol/ens"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/pkg/services/wallet/bigint"
 	"github.com/status-im/status-go/pkg/services/wallet/thirdparty"
@@ -25,6 +31,42 @@ func TestPermissionCheckerSuite(t *testing.T) {
 
 type PermissionCheckerSuite struct {
 	suite.Suite
+}
+
+func TestPermissionCheckKeepsENSLookupDeadlineLocal(t *testing.T) {
+	called := make(chan struct{}, 1)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		_, _ = io.Copy(io.Discard, req.Body)
+		called <- struct{}{}
+		select {
+		case <-req.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+
+	logger := zap.NewNop()
+	checker := &DefaultPermissionChecker{logger: logger, ensVerifier: ens.New(logger, nil, nil, server.URL, "")}
+	permissions := preParsedCommunityPermissionsData([]*CommunityTokenPermission{
+		NewCommunityTokenPermission(&protobuf.CommunityTokenPermission{
+			Id:   "ens",
+			Type: protobuf.CommunityTokenPermission_BECOME_MEMBER,
+			TokenCriteria: []*protobuf.TokenCriteria{{
+				Type: protobuf.CommunityTokenType_ENS, EnsPattern: "*.eth",
+			}},
+		}),
+	})
+	accounts := []*AccountChainIDsCombination{{Address: gethcommon.HexToAddress("0x1")}}
+
+	ctx := context.Background()
+	result, err := checker.checkPermissions(ctx, permissions, accounts, false, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, ctx.Err())
+	require.Len(t, called, 1)
+	require.False(t, result.Satisfied)
+	require.Equal(t, []bool{false}, result.Permissions["ens"].Criteria)
 }
 
 func (s *PermissionCheckerSuite) TestMergeValidCombinations() {

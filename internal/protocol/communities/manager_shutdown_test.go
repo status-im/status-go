@@ -2,6 +2,7 @@ package communities
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/db/appdatabase"
@@ -20,6 +22,7 @@ import (
 	"github.com/status-im/status-go/internal/protocol/requests"
 	"github.com/status-im/status-go/internal/protocol/sqlite"
 	v1 "github.com/status-im/status-go/internal/protocol/v1"
+	"github.com/status-im/status-go/internal/signal"
 	"github.com/status-im/status-go/internal/testutils"
 	walletcommon "github.com/status-im/status-go/pkg/services/wallet/common"
 	"github.com/status-im/status-go/pkg/services/wallet/thirdparty"
@@ -99,6 +102,12 @@ func (unavailableCollectibleOwners) FetchCollectibleOwnersByContractAddress(cont
 type blockingTokenBalances struct {
 	TokenBalanceManager
 	blockedCommunityRPC
+}
+
+type blockingTokenDiscovery struct{ blockedCommunityRPC }
+
+func (b blockingTokenDiscovery) FindOrCreateTokenByAddress(ctx context.Context, _ uint64, _ gethcommon.Address) (*tokentypes.Token, error) {
+	return nil, b.wait(ctx)
 }
 
 func (b blockingTokenBalances) GetBalancesByChain(ctx context.Context, _ []gethcommon.Address, _ []*tokentypes.Token) (BalancesByChain, error) {
@@ -204,6 +213,39 @@ func TestManagerStopKeepsCancelledOwnerValidationQueued(t *testing.T) {
 	require.Len(t, queued, 1)
 }
 
+func TestManagerStopDuringTokenDiscoveryKeepsArchiveClock(t *testing.T) {
+	rpc := newBlockedCommunityRPC(t)
+	m, community := newShutdownTestManager(t, nil, nil, WithTokenManager(blockingTokenDiscovery{rpc}))
+	const archiveClock = uint64(1)
+	require.NoError(t, m.persistence.SaveCommunityArchiveInfo(community.ID(), archiveClock, 0))
+
+	prevClock := community.Clock()
+	description := proto.CloneOf(community.Description())
+	description.Clock++
+	description.ArchiveLinkClock = archiveClock + 1
+	description.CommunityTokensMetadata = []*protobuf.CommunityTokenMetadata{{
+		TokenType:         protobuf.CommunityTokenType_ERC20,
+		ContractAddresses: map[uint64]string{1: "0x0000000000000000000000000000000000000001"},
+	}}
+
+	subscription := m.Subscribe()
+	result := make(chan error, 1)
+	m.startWorker(func() {
+		_, err := m.handleCommunityDescriptionMessageCommon(community, description, nil, nil)
+		result <- err
+	})
+	awaitShutdownResult(t, rpc.started)
+	requireManagerStops(t, m, subscription)
+	require.ErrorIs(t, awaitShutdownResult(t, result), context.Canceled)
+
+	saved, err := m.GetByID(community.ID())
+	require.NoError(t, err)
+	require.Equal(t, prevClock, saved.Clock())
+	savedArchiveClock, err := m.persistence.GetArchiveLinkMessageClock(community.ID())
+	require.NoError(t, err)
+	require.Equal(t, archiveClock, savedArchiveClock)
+}
+
 func TestManagerStopCancelsMembershipReevaluation(t *testing.T) {
 	for _, lookup := range []string{"collectible ownership", "direct collectible fallback", "channel ERC20 balance", "ENS name"} {
 		t.Run(lookup, func(t *testing.T) {
@@ -270,10 +312,31 @@ func TestManagerStopCancelsMembershipReevaluation(t *testing.T) {
 			require.NoError(t, m.SaveRequestToJoin(request))
 			require.NoError(t, m.SaveRequestToJoinRevealedAddresses(request.ID, []*protobuf.RevealedAccount{{Address: address, ChainIds: []uint64{chainID}}}))
 
+			statuses := make(chan signal.CommunityMemberReevaluationSignal, 2)
+			signal.SetHandler(func(data []byte) {
+				var envelope struct {
+					Type  string
+					Event signal.CommunityMemberReevaluationSignal
+				}
+				if json.Unmarshal(data, &envelope) == nil &&
+					envelope.Type == signal.MemberReevaluationStatus &&
+					envelope.Event.CommunityID == community.IDString() {
+					statuses <- envelope.Event
+				}
+			})
+			t.Cleanup(signal.ResetHandler)
+
 			subscription := m.Subscribe()
 			m.StartMembersReevaluationLoop(community.ID(), true)
 			awaitShutdownResult(t, rpc.started)
+			require.Equal(t, signal.CommunityMemberReevaluationSignal{
+				CommunityID: community.IDString(), Status: signal.InProgress,
+			}, awaitShutdownResult(t, statuses))
 			requireManagerStops(t, m, subscription)
+			require.Equal(t, signal.CommunityMemberReevaluationSignal{
+				CommunityID: community.IDString(), Status: signal.Done,
+			}, awaitShutdownResult(t, statuses))
+			require.Empty(t, statuses)
 			if ensCancelled != nil {
 				awaitShutdownResult(t, ensCancelled)
 			}
