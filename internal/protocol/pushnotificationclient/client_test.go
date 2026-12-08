@@ -5,8 +5,11 @@ import (
 	"crypto/ecdsa"
 	"math/rand"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/status-im/status-go/internal/crypto"
@@ -19,6 +22,78 @@ import (
 )
 
 const testDeviceToken = "test-token"
+
+type messagePersistenceFunc func(string) (*common.Message, error)
+
+func (f messagePersistenceFunc) MessageByID(id string) (*common.Message, error) {
+	return f(id)
+}
+
+func TestStopInterruptsMessageLookupRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		persistence := messagePersistenceFunc(func(string) (*common.Message, error) {
+			attempts++
+			return nil, common.ErrRecordNotFound
+		})
+		client := New(nil, nil, nil, nil, persistence)
+		result := make(chan error, 1)
+		client.quitWg.Go(func() {
+			_, err := client.getMessage("message-id")
+			result <- err
+		})
+
+		synctest.Wait()
+		require.Equal(t, 1, attempts)
+
+		started := time.Now()
+		require.NoError(t, client.Stop())
+		require.Zero(t, time.Since(started))
+		require.ErrorIs(t, <-result, errClientStopped)
+		require.Equal(t, 1, attempts)
+	})
+}
+
+func TestMessageLookupRetriesWhileRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		expected := &common.Message{}
+		persistence := messagePersistenceFunc(func(string) (*common.Message, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, common.ErrRecordNotFound
+			}
+			return expected, nil
+		})
+		client := New(nil, nil, nil, nil, persistence)
+		defer func() { require.NoError(t, client.Stop()) }()
+
+		started := time.Now()
+		message, err := client.getMessage("message-id")
+		require.NoError(t, err)
+		require.Same(t, expected, message)
+		require.Equal(t, 2, attempts)
+		require.Equal(t, 300*time.Millisecond, time.Since(started))
+	})
+}
+
+func TestStopInterruptsNotificationInfoWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := New(nil, nil, nil, nil, nil)
+		result := make(chan error, 1)
+		client.quitWg.Go(func() {
+			result <- client.waitWhileRunning(notificationInfoWait)
+		})
+
+		synctest.Wait()
+		require.Empty(t, result)
+
+		started := time.Now()
+		require.NoError(t, client.Stop())
+		require.Zero(t, time.Since(started))
+		require.ErrorIs(t, <-result, errClientStopped)
+	})
+}
 
 type ClientSuite struct {
 	suite.Suite
