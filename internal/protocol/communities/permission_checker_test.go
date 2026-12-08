@@ -34,7 +34,7 @@ type PermissionCheckerSuite struct {
 }
 
 func TestPermissionCheckKeepsENSLookupDeadlineLocal(t *testing.T) {
-	called := make(chan struct{}, 1)
+	called := make(chan struct{}, 2)
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
 		_, _ = io.Copy(io.Discard, req.Body)
@@ -61,12 +61,18 @@ func TestPermissionCheckKeepsENSLookupDeadlineLocal(t *testing.T) {
 	accounts := []*AccountChainIDsCombination{{Address: gethcommon.HexToAddress("0x1")}}
 
 	ctx := context.Background()
-	result, err := checker.checkPermissions(ctx, permissions, accounts, false, nil, nil)
+	result, err := checker.checkPermissions(ctx, permissions, accounts, false, nil, nil, logENSLookupErrors)
 	require.NoError(t, err)
 	require.NoError(t, ctx.Err())
 	require.Len(t, called, 1)
 	require.False(t, result.Satisfied)
 	require.Equal(t, []bool{false}, result.Permissions["ens"].Criteria)
+
+	result, err = checker.checkPermissions(ctx, permissions, accounts, false, nil, nil, requireENSLookupResult)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Nil(t, result)
+	require.NoError(t, ctx.Err())
+	require.Len(t, called, 2)
 }
 
 func (s *PermissionCheckerSuite) TestMergeValidCombinations() {
@@ -250,7 +256,7 @@ func (s *PermissionCheckerSuite) TestCheckPermissions() {
 					}, nil
 				}
 
-				response, err := permissionChecker.checkPermissions(context.Background(), permissionsData[protobuf.CommunityTokenPermission_BECOME_MEMBER], accountsAndChainIDs, true, getOwnedERC721Tokens, getBalancesByChain)
+				response, err := permissionChecker.checkPermissions(context.Background(), permissionsData[protobuf.CommunityTokenPermission_BECOME_MEMBER], accountsAndChainIDs, true, getOwnedERC721Tokens, getBalancesByChain, logENSLookupErrors)
 				s.Require().NoError(err)
 				s.Require().Equal(tc.shouldSatisfy, response.Satisfied)
 			})

@@ -175,6 +175,16 @@ func (v *Verifier) ReverseResolve(ctx context.Context, address gethcommon.Addres
 	}, address)
 }
 
+// IsMissingReverseRecord reports definitive absence from go-ens. The
+// dependency uses plain errors for these outcomes. RPC errors carry a code.
+func IsMissingReverseRecord(err error) bool {
+	var rpcErr rpc.Error
+	if err == nil || errors.As(err, &rpcErr) {
+		return false
+	}
+	return err.Error() == "no resolution" || err.Error() == "not a resolver"
+}
+
 // go-ens uses nil call options for reverse lookups. Supply the lookup context
 // for the registry and resolver calls made through its contract backend.
 type reverseResolverBackend struct {
