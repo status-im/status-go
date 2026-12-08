@@ -1,3 +1,6 @@
+import time
+from uuid import uuid4
+
 import pytest
 
 from steps import messenger
@@ -89,12 +92,8 @@ class TestChatCompatibility:
     def test_community_compatibility(self, vut, peer, third):
         community_id = messenger.create_community(vut)
 
-        # Pre-install the community's persistent filter on the joiner before joining.
-        # On light clients this avoids status-im/status-go#7547: otherwise the join's
-        # internal warm-up fetchCommunity is the one that creates (and later forgets)
-        # the bare community filter, collaterally tearing down the aggregated filter
-        # subscription so pushed community messages are rejected. Spectating first
-        # makes the filter already exist, so the warm-up fetches reuse it.
+        # Exercise the spectated-then-joined path as a control alongside the
+        # fresh-join regression.
         messenger.spectate_and_fetch_community(peer, community_id)
         chat_id = messenger.join_community(member=peer, admin=vut, community_id=community_id)
         messenger.community_messages(chat_id, 2, sender=vut, receiver=peer)
@@ -107,3 +106,45 @@ class TestChatCompatibility:
         messenger.community_messages(chat_id, 2, sender=peer, receiver=vut)
 
         messenger.leave_the_community(peer, community_id)
+
+    def test_fresh_community_join_receives_live_updates(self, vut, peer):
+        # The Store request manager test controls the fetch/spectate overlap.
+        # Here the current build joins without the pre-spectate workaround.
+        community_id = messenger.create_community(peer)
+        chat_id = messenger.join_community(member=vut, admin=peer, community_id=community_id, prejoin_warmup=False)
+        messenger.community_messages(chat_id, 1, sender=peer, receiver=vut)
+
+        channel_name = f"joined_{uuid4()}"
+        response = peer.wakuext_service.create_community_chat(
+            community_id,
+            {
+                "identity": {
+                    "display_name": channel_name,
+                    "emoji": "😀",
+                    "color": "#1f2c75",
+                    "description": channel_name,
+                },
+                "viewersCanPostReactions": False,
+                "hideIfPermissionsNotMet": False,
+                "permissions": {"access": 1},
+            },
+        )
+        new_chat_id = response["chats"][0]["id"]
+        new_chat_local_id = new_chat_id.removeprefix(community_id)
+
+        chats = {}
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            community = next(
+                (c for c in messenger.communities_list(vut.wakuext_service.communities()) if c.get("id") == community_id),
+                None,
+            )
+            chats = (community or {}).get("chats") or {}
+            if new_chat_local_id in chats or any(chat.get("id") in {new_chat_id, new_chat_local_id} for chat in chats.values()):
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError(
+                f"Build under test did not receive new channel {new_chat_id} in community {community_id}; "
+                f"received channel ids: {[chat.get('id', key) for key, chat in chats.items()]}"
+            )

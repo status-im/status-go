@@ -104,6 +104,34 @@ func (s *FiltersManagerSuite) TestPartitionedTopicWithDiscoveryDisabled() {
 	s.assertRequiredFilters()
 }
 
+func (s *FiltersManagerSuite) TestStoreNodeFetchFilterHasIndependentOwnership() {
+	const chatID = "community"
+	const pubsubTopic = "/waku/2/rs/16/32"
+
+	joinedFilter, err := s.chats.LoadPublic(chatID, pubsubTopic)
+	s.Require().NoError(err)
+
+	fetchFilter, err := s.chats.LoadStoreNodeFetch(chatID, pubsubTopic)
+	s.Require().NoError(err)
+
+	s.Require().NotEqual(joinedFilter.FilterID, fetchFilter.FilterID)
+	s.Require().NotEqual(joinedFilter.ChatID, fetchFilter.ChatID)
+	s.Require().Equal(joinedFilter.ContentTopic, fetchFilter.ContentTopic)
+	s.Require().True(fetchFilter.Ephemeral)
+	s.Require().Same(fetchFilter, s.chats.FilterByChatID(fetchFilter.ChatID))
+	s.Require().Same(joinedFilter, s.chats.FilterByChatID(chatID))
+
+	joinedKey, ok := s.chats.SymKey(joinedFilter.FilterID)
+	s.Require().True(ok)
+	fetchKey, ok := s.chats.SymKey(fetchFilter.FilterID)
+	s.Require().True(ok)
+	s.Require().Equal(joinedKey, fetchKey)
+
+	s.Require().NoError(s.chats.Remove(fetchFilter))
+	s.Require().Nil(s.chats.FilterByChatID(fetchFilter.ChatID))
+	s.Require().Same(joinedFilter, s.chats.FilterByChatID(chatID))
+}
+
 func (s *FiltersManagerSuite) assertRequiredFilters() {
 	partitionedTopic := fmt.Sprintf("contact-discovery-%d", s.manager[0].partitionedTopic)
 	personalDiscoveryTopic := fmt.Sprintf("contact-discovery-%s", s.manager[0].publicKeyString())

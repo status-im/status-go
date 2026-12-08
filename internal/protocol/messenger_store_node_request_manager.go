@@ -200,39 +200,26 @@ func (m *StoreNodeRequestManager) newStoreNodeRequest(ctx context.Context) *stor
 	}
 }
 
-// getFilter checks if a filter for a given community is already created and creates one of not found.
-// Returns the found/created filter, a flag telling whether the filter must be
-// forgotten once the request finishes, and an error. A newly created filter is
-// always temporary. A reused filter is kept only for joined/spectated
-// communities (they keep a live description subscription); for any other
-// community it is a snapshot and must not outlive the request.
+// getFilter returns the filter used for the request and whether it must be
+// forgotten once the request finishes. Community fetches always use a separate
+// temporary filter so their cleanup cannot remove a joined community's filter.
 func (m *StoreNodeRequestManager) getFilter(requestType storeNodeRequestType, dataID string, shard *messagingtypes.Shard) (*messagingtypes.ChatFilter, bool, error) {
-	// First check if such filter already exists.
-	filter := m.messenger.messaging.ChatFilterByChatID(dataID)
-	if filter != nil {
-		return filter, m.reusedFilterShouldForget(requestType, dataID), nil
+	if requestType != storeNodeCommunityRequest {
+		filter := m.messenger.messaging.ChatFilterByChatID(dataID)
+		if filter != nil {
+			return filter, false, nil
+		}
 	}
 
+	var filter *messagingtypes.ChatFilter
 	switch requestType {
 	case storeNodeCommunityRequest:
-		// If filter wasn't installed we create it and
-		// remember for uninstalling after response is received
-		filters, err := m.messenger.messaging.InitPublicChats(messagingtypes.ChatsToInitialize{{
-			ChatID:      dataID,
-			PubsubTopic: shard.PubsubTopic(),
-		}})
-
+		var err error
+		filter, err = m.messenger.messaging.CreateStoreNodeFetchFilter(dataID, shard.PubsubTopic())
 		if err != nil {
 			m.logger.Error("failed to install filter for community", zap.Error(err))
 			return nil, false, err
 		}
-
-		if len(filters) != 1 {
-			m.logger.Error("Unexpected number of filters created")
-			return nil, true, fmt.Errorf("unexepcted number of filters created")
-		}
-
-		filter = filters[0]
 	case storeNodeContactRequest:
 		publicKeyBytes, err := cryptotypes.DecodeHex(dataID)
 		if err != nil {
@@ -253,34 +240,13 @@ func (m *StoreNodeRequestManager) getFilter(requestType storeNodeRequestType, da
 		return nil, false, fmt.Errorf("invalid store node request type: %d", requestType)
 	}
 
-	err := m.messenger.messaging.UpdateFilterEphemerality(filter.ChatID(), true)
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to update filter: %w", err)
+	if requestType == storeNodeContactRequest {
+		if err := m.messenger.messaging.UpdateFilterEphemerality(filter.ChatID(), true); err != nil {
+			return nil, false, fmt.Errorf("failed to update filter: %w", err)
+		}
 	}
 
 	return filter, true, nil
-}
-
-// reusedFilterShouldForget reports whether a pre-existing filter reused for a
-// request must be removed once the request finishes. Joined and spectated
-// communities keep their live description subscription; every other community is
-// a snapshot, so a stray description filter must not be left subscribed.
-func (m *StoreNodeRequestManager) reusedFilterShouldForget(requestType storeNodeRequestType, dataID string) bool {
-	if requestType != storeNodeCommunityRequest {
-		return false
-	}
-	communityID, err := cryptotypes.DecodeHex(dataID)
-	if err != nil {
-		return false
-	}
-	community, err := m.messenger.communitiesManager.GetByID(communityID)
-	if err != nil && err != communities.ErrOrgNotFound {
-		return false
-	}
-	if community != nil && (community.Joined() || community.Spectated()) {
-		return false
-	}
-	return true
 }
 
 // forgetFilter uninstalls the given filter

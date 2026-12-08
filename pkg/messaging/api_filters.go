@@ -19,6 +19,14 @@ func (a *API) InitPublicChats(chats types.ChatsToInitialize) (types.ChatFilters,
 	return adapters.FromTransportFilters(filters), err
 }
 
+func (a *API) CreateStoreNodeFetchFilter(chatID, pubsubTopic string) (*types.ChatFilter, error) {
+	filter, err := a.core.stack.Transport.LoadStoreNodeFetchFilter(chatID, pubsubTopic)
+	if err != nil {
+		return nil, err
+	}
+	return adapters.FromTransportFilter(filter), nil
+}
+
 func (a *API) InitCommunities(communities types.CommunitiesToInitialize) (types.ChatFilters, error) {
 	filters, err := a.core.stack.Transport.InitCommunityFilters(adapters.CommunitiesToInitializeToTransport(communities))
 	return adapters.FromTransportFilters(filters), err
