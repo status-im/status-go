@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -19,6 +20,7 @@ import (
 	"github.com/status-im/status-go/internal/protocol/identity"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/pkg/messaging"
+	messagingtypes "github.com/status-im/status-go/pkg/messaging/types"
 	wakutypes "github.com/status-im/status-go/pkg/messaging/waku/types"
 )
 
@@ -339,4 +341,89 @@ func (s *StoreNodeRequestPageCheckSuite) TestPageCheckDoesNotLoadStoredCommunity
 	// of the stored description the database driver makes, 0.7 MB here; the
 	// budget leaves room for what the rest of the process allocates meanwhile.
 	s.Require().Less(allocated/pages, uint64(4*1024*1024))
+}
+
+// fetchCommunityWithFilterCheck holds the Store query open for the check and
+// returns the temporary filter after the request has finished cleaning up.
+func (s *StoreNodeRequestPageCheckSuite) fetchCommunityWithFilterCheck(check func(*messagingtypes.ChatFilter)) *messagingtypes.ChatFilter {
+	ctx, cancel := context.WithTimeout(s.T().Context(), 10*time.Second)
+	defer cancel()
+
+	requestStarted := make(chan wakutypes.MailserverBatch, 1)
+	allowRequestFinish := make(chan struct{})
+	s.messagingEnv.SetProcessMailserverBatchHook(func(_ context.Context, batch wakutypes.MailserverBatch, _ uint64, _ func(int) (bool, uint64), _ bool) error {
+		requestStarted <- batch
+		select {
+		case <-allowRequestFinish:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	s.T().Cleanup(func() {
+		s.messagingEnv.SetProcessMailserverBatchHook(nil)
+	})
+
+	manager := s.m.storeNodeRequestsManager
+	result, err := manager.subscribeToRequest(ctx, storeNodeCommunityRequest, s.communityID(), messagingtypes.DefaultShard(), defaultStoreNodeRequestConfig())
+	s.Require().NoError(err)
+	defer func() {
+		cancel()
+		<-result
+		// The result may be sent before finalize removes the filter.
+		manager.activeRequestsLock.RLock()
+		manager.activeRequestsLock.RUnlock()
+	}()
+
+	var batch wakutypes.MailserverBatch
+	select {
+	case batch = <-requestStarted:
+	case <-ctx.Done():
+		s.T().Fatal("community fetch did not reach Store")
+	}
+	s.Require().Len(batch.Topics, 1)
+	fetchFilter := s.m.messaging.ChatFilterByTopic(batch.Topics[0][:])
+	s.Require().NotNil(fetchFilter)
+	s.Require().True(fetchFilter.IsEphemeral())
+	check(fetchFilter)
+
+	close(allowRequestFinish)
+	select {
+	case response := <-result:
+		s.Require().NoError(response.err)
+	case <-ctx.Done():
+		s.T().Fatal("community fetch did not finish")
+	}
+	return fetchFilter
+}
+
+func (s *StoreNodeRequestPageCheckSuite) TestFetchCleanupRemovesFilterForNonMember() {
+	s.storeCommunity(5, 10)
+
+	fetchFilter := s.fetchCommunityWithFilterCheck(func(_ *messagingtypes.ChatFilter) {
+		s.Require().Nil(s.m.messaging.ChatFilterByChatID(s.communityID()))
+	})
+
+	s.Require().Nil(s.m.messaging.ChatFilterByChatID(fetchFilter.ChatID()))
+	s.Require().Nil(s.m.messaging.ChatFilterByTopic(fetchFilter.ContentTopic().Bytes()))
+}
+
+func (s *StoreNodeRequestPageCheckSuite) TestFetchCleanupDoesNotRemoveConcurrentSpectateFilter() {
+	s.storeCommunity(5, 10)
+
+	var permanentFilter *messagingtypes.ChatFilter
+	fetchFilter := s.fetchCommunityWithFilterCheck(func(temporaryFilter *messagingtypes.ChatFilter) {
+		communityID := types.HexBytes(crypto.CompressPubkey(&s.communityKey.PublicKey))
+		_, err := s.m.SpectateCommunity(communityID)
+		s.Require().NoError(err)
+
+		permanentFilter = s.m.messaging.ChatFilterByChatID(s.communityID())
+		s.Require().NotNil(permanentFilter)
+		s.Require().NotEqual(temporaryFilter.FilterID(), permanentFilter.FilterID())
+	})
+
+	s.Require().Nil(s.m.messaging.ChatFilterByChatID(fetchFilter.ChatID()))
+	filterAfterCleanup := s.m.messaging.ChatFilterByChatID(s.communityID())
+	s.Require().NotNil(filterAfterCleanup)
+	s.Require().Equal(permanentFilter.FilterID(), filterAfterCleanup.FilterID())
 }

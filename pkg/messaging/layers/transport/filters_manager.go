@@ -627,6 +627,32 @@ func (f *FiltersManager) LoadPublic(chatID string, pubsubTopic string) (*Filter,
 	return chat, nil
 }
 
+// LoadStoreNodeFetch creates a temporary public filter without reusing the
+// registered filter for chatID. Its synthetic ChatID is only a registry key;
+// key derivation and the content topic still use the real chatID.
+func (f *FiltersManager) LoadStoreNodeFetch(chatID, pubsubTopic string) (*Filter, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+
+	id, topic, err := f.addSymmetric(chatID)
+	if err != nil {
+		return nil, errors.Wrap(err, "could not register store node fetch filter")
+	}
+
+	fetchChatID := chatID + "-store-node-fetch-" + id
+	filter := &Filter{
+		ChatID:       fetchChatID,
+		FilterID:     id,
+		ContentTopic: topic,
+		PubsubTopic:  pubsubTopic,
+		Listen:       true,
+		Ephemeral:    true,
+	}
+
+	f.filters[fetchChatID] = filter
+	return filter, nil
+}
+
 // LoadContactCode creates a filter for the advertise topic for a given public key.
 func (f *FiltersManager) LoadContactCode(pubKey *ecdsa.PublicKey) (*Filter, error) {
 	f.mutex.Lock()

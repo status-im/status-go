@@ -418,6 +418,18 @@ func (t *Transport) InitPublicFilters(filtersToInit []FiltersToInitialize) ([]*F
 	return filters, nil
 }
 
+func (t *Transport) LoadStoreNodeFetchFilter(chatID, pubsubTopic string) (*Filter, error) {
+	filter, err := t.filters.LoadStoreNodeFetch(chatID, pubsubTopic)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.subs.Acquire(filter); err != nil {
+		_ = t.filters.Remove(filter)
+		return nil, err
+	}
+	return filter, nil
+}
+
 func (t *Transport) Filters() []*Filter {
 	return t.filters.Filters()
 }
