@@ -59,6 +59,8 @@ func NewController(
 	}
 }
 
+// Start starts the layers and loops. A failure stops the encryption layer it started,
+// so a retried Start runs a single publisher.
 func (c *Controller) Start() error {
 	subscriptions, err := c.stack.Encryption.Start(c.identity)
 	if err != nil {
@@ -67,12 +69,13 @@ func (c *Controller) Start() error {
 
 	// process stored shared secrets
 	err = c.processor.ProcessSharedSecrets(subscriptions.SharedSecrets)
-	if err != nil {
-		return err
+	if err == nil {
+		err = c.StartReliability()
 	}
-
-	err = c.StartReliability()
 	if err != nil {
+		if stopErr := c.stack.Encryption.Stop(); stopErr != nil {
+			c.logger.Error("failed to stop the encryption layer of a failed start", zap.Error(stopErr))
+		}
 		return err
 	}
 
