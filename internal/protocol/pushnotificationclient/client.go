@@ -51,6 +51,7 @@ import (
 
 const encryptedPayloadKeyLength = 16
 const staleQueryTimeInSeconds = 86400
+const notificationInfoWait = 3 * time.Second
 const mentionInstallationID = "mention"
 const oneToOneChatIDLength = 132
 
@@ -159,6 +160,8 @@ type Config struct {
 type MessagePersistence interface {
 	MessageByID(string) (*common.Message, error)
 }
+
+var errClientStopped = errors.New("push notification client stopped")
 
 type Client struct {
 	persistence        *Persistence
@@ -269,6 +272,29 @@ func (c *Client) Stop() error {
 	c.quitRegistrationSubscriptions()
 	c.quitWg.Wait()
 	return nil
+}
+
+func (c *Client) isStopping() bool {
+	select {
+	case <-c.quit:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Client) waitWhileRunning(delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-c.quit:
+		return errClientStopped
+	case <-timer.C:
+		if c.isStopping() {
+			return errClientStopped
+		}
+		return nil
+	}
 }
 
 // Unregister unregisters from all the servers
@@ -738,6 +764,10 @@ func (c *Client) subscribeForMessageEvents() {
 		for {
 			select {
 			case m, more := <-messagesSub:
+				// A queued event and quit can both be ready.
+				if c.isStopping() {
+					return
+				}
 				if !more {
 					c.config.Logger.Debug("no more message events, quitting")
 					return
@@ -748,6 +778,9 @@ func (c *Client) subscribeForMessageEvents() {
 					}
 				} else if m.SentMessage != nil {
 					if err := c.handleMessageSent(m.SentMessage); err != nil {
+						if errors.Is(err, errClientStopped) {
+							return
+						}
 						c.config.Logger.Error("failed to handle message", zap.Error(err))
 					}
 				}
@@ -814,7 +847,7 @@ func (c *Client) startResendingLoop() {
 		defer panics.LogOnPanic()
 		defer c.quitWg.Done()
 		err := c.resendingLoop()
-		if err != nil {
+		if err != nil && !errors.Is(err, errClientStopped) {
 			c.config.Logger.Error("resending loop exited with an error", zap.Error(err))
 		}
 	}()
@@ -823,6 +856,10 @@ func (c *Client) startResendingLoop() {
 // queryNotificationInfo will block and query for the client token, if force is set it
 // will ignore the cool off period
 func (c *Client) queryNotificationInfo(publicKey *ecdsa.PublicKey, force bool) error {
+	if c.isStopping() {
+		return errClientStopped
+	}
+
 	c.config.Logger.Debug("retrieving queried at")
 
 	// Check if we queried recently
@@ -842,20 +879,8 @@ func (c *Client) queryNotificationInfo(publicKey *ecdsa.PublicKey, force bool) e
 			c.config.Logger.Error("could not query pn info", zap.Error(err))
 			return err
 		}
-		// This is just horrible, but for now will do,
-		// the issue is that we don't really know how long it will
-		// take to reply, as there might be multiple servers
-		// replying to us.
-		// The only time we are 100% certain that we can proceed is
-		// when we have non-stale info for each device, but
-		// most devices are not going to be registered, so we'd still
-		// have to wait the maximum amount of time allowed.
-		// A better way to handle this is to set a maximum timer of say
-		// 3 seconds, but act at a tick every 200ms.
-		// That way we still are able to batch multiple push notifications
-		// but we don't have to wait every time 3 seconds, which is wasteful
-		// This probably will have to be addressed before released
-		time.Sleep(3 * time.Second)
+		// Multiple servers may reply, so allow time to collect their responses.
+		return c.waitWhileRunning(notificationInfoWait)
 	}
 	return nil
 }
@@ -882,10 +907,15 @@ func (c *Client) handleMessageSent(e *messagingevents.SentMessage) error {
 func (c *Client) getMessage(messageID string) (*common.Message, error) {
 	retries := 0
 	for retries < 10 {
+		if c.isStopping() {
+			return nil, errClientStopped
+		}
 		message, err := c.messagePersistence.MessageByID(messageID)
 		if err == common.ErrRecordNotFound {
 			retries++
-			time.Sleep(300 * time.Millisecond)
+			if err := c.waitWhileRunning(300 * time.Millisecond); err != nil {
+				return nil, err
+			}
 			continue
 		} else if err != nil {
 			return nil, err
@@ -917,6 +947,9 @@ func (c *Client) handlePublicMessageSent(sentMessage *messagingevents.SentMessag
 	c.config.Logger.Debug("messageID tracked", zap.String("messageID", types.EncodeHex(messageID)))
 
 	message, err := c.getMessage(types.EncodeHex(messageID))
+	if errors.Is(err, errClientStopped) {
+		return err
+	}
 	if err != nil {
 		c.config.Logger.Error("could not retrieve message", zap.Error(err))
 	}
@@ -931,6 +964,9 @@ func (c *Client) handlePublicMessageSent(sentMessage *messagingevents.SentMessag
 
 	if message.ResponseTo != "" {
 		reply, err := c.getMessage(message.ResponseTo)
+		if errors.Is(err, errClientStopped) {
+			return err
+		}
 		if err != nil {
 			c.config.Logger.Error("could not retrieve message", zap.Error(err))
 		}
@@ -1494,6 +1530,10 @@ func (c *Client) SendNotification(publicKey *ecdsa.PublicKey, installationIDs []
 }
 
 func (c *Client) resendNotification(pn *SentNotification) error {
+	if c.isStopping() {
+		return errClientStopped
+	}
+
 	c.config.Logger.Debug("resending notification")
 	pn.RetryCount++
 	pn.LastTriedAt = time.Now().Unix()
@@ -1506,7 +1546,9 @@ func (c *Client) resendNotification(pn *SentNotification) error {
 	// re-fetch push notification info
 	err = c.queryNotificationInfo(pn.PublicKey, true)
 	if err != nil {
-		c.config.Logger.Error("failed to query notification info", zap.Error(err))
+		if !errors.Is(err, errClientStopped) {
+			c.config.Logger.Error("failed to query notification info", zap.Error(err))
+		}
 		return err
 	}
 
