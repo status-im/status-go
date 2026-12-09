@@ -553,6 +553,7 @@ func (t *Transport) RetrieveRawAll() (map[Filter][]*wakutypes.Message, error) {
 		hits, err := t.cache.Hits(ids)
 		if err != nil {
 			logger.Error("failed to check messages exists", zap.Error(err))
+			t.restoreDrained(drained)
 			return nil, err
 		}
 
@@ -568,6 +569,25 @@ func (t *Transport) RetrieveRawAll() (map[Filter][]*wakutypes.Message, error) {
 	}
 
 	return result, nil
+}
+
+// restoreDrained puts a failed drain back into the receive buffer so the next
+// drain retries it. Messages buffered since the drain are kept.
+func (t *Transport) restoreDrained(drained map[string]map[string]*wakutypes.Message) {
+	t.receivedMu.Lock()
+	defer t.receivedMu.Unlock()
+	for filterID, byHash := range drained {
+		current := t.received[filterID]
+		if current == nil {
+			t.received[filterID] = byHash
+			continue
+		}
+		for hash, message := range byHash {
+			if _, ok := current[hash]; !ok {
+				current[hash] = message
+			}
+		}
+	}
 }
 
 // SendPublic sends a new message using the Whisper service.
