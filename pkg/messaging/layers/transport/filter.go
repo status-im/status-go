@@ -8,6 +8,8 @@ import (
 type Filter struct {
 	// ChatID is the identifier of the chat
 	ChatID string `json:"chatId"`
+	// MetricsChatID overrides ChatID for filters with a temporary registry key.
+	MetricsChatID string `json:"-"`
 	// FilterID the whisper filter id generated
 	FilterID string `json:"filterId"`
 	// OneToOne tells us if we need to use asymmetric encryption for this chat

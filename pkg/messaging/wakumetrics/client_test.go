@@ -96,6 +96,35 @@ func TestClient_PushReceivedMessages(t *testing.T) {
 	require.Equal(t, float64(1), value)
 }
 
+func TestClient_StoreFetchesShareReceivedMessagesSeries(t *testing.T) {
+	client := createTestClient(t)
+	const pubsubTopic = "store-fetch-pubsub"
+	const communityID = "test-community"
+	contentTopic := types.StringToContentTopic("store-fetch-content")
+	fetchIDs := []string{"test-community-store-node-fetch-first", "test-community-store-node-fetch-second"}
+	t.Cleanup(func() {
+		metrics.MessagesReceivedTotal.DeletePartialMatch(prometheus.Labels{"pubsub_topic": pubsubTopic})
+	})
+
+	for _, fetchID := range fetchIDs {
+		filter := types.NewChatFilter(&types.ChatFilterConfig{
+			ChatID:        fetchID,
+			MetricsChatID: communityID,
+			PubsubTopic:   pubsubTopic,
+			ContentTopic:  contentTopic,
+		})
+		client.PushReceivedMessages(ReceivedMessages{
+			Filter:   *filter,
+			Messages: []*types.Message{{}},
+		})
+	}
+
+	require.Equal(t, float64(2), getCounterValue(metrics.MessagesReceivedTotal, pubsubTopic, contentTopic.String(), communityID))
+	for _, fetchID := range fetchIDs {
+		require.False(t, metrics.MessagesReceivedTotal.DeleteLabelValues(pubsubTopic, contentTopic.String(), fetchID))
+	}
+}
+
 func TestClient_PushPeerCountByOrigin(t *testing.T) {
 	client := createTestClient(t)
 

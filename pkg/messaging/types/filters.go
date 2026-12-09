@@ -28,6 +28,8 @@ type ChatFilter struct {
 	listen       bool
 	ephemeral    bool
 	priority     uint64
+
+	metricsChatID string
 }
 
 type ChatFilterConfig struct {
@@ -41,6 +43,8 @@ type ChatFilterConfig struct {
 	Listen       bool
 	Ephemeral    bool
 	Priority     uint64
+
+	MetricsChatID string
 }
 
 func NewChatFilter(config *ChatFilterConfig) *ChatFilter {
@@ -55,11 +59,17 @@ func NewChatFilter(config *ChatFilterConfig) *ChatFilter {
 		listen:       config.Listen,
 		ephemeral:    config.Ephemeral,
 		priority:     config.Priority,
+
+		metricsChatID: config.MetricsChatID,
 	}
 }
 
 func (c *ChatFilter) ChatID() string {
 	return c.chatID
+}
+
+func (c *ChatFilter) MetricsChatID() string {
+	return c.metricsChatID
 }
 
 func (c *ChatFilter) FilterID() string {

@@ -52,10 +52,14 @@ func (c *Client) RegisterWithRegistry() error {
 }
 
 func (c *Client) PushReceivedMessages(receivedMessages ReceivedMessages) {
+	chatID := receivedMessages.Filter.MetricsChatID()
+	if chatID == "" {
+		chatID = receivedMessages.Filter.ChatID()
+	}
 	metrics.MessagesReceivedTotal.WithLabelValues(
 		receivedMessages.Filter.PubsubTopic(),
 		receivedMessages.Filter.ContentTopic().String(),
-		receivedMessages.Filter.ChatID(),
+		chatID,
 	).Add(float64(len(receivedMessages.Messages)))
 }
 

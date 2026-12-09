@@ -641,12 +641,13 @@ func (f *FiltersManager) LoadStoreNodeFetch(chatID, pubsubTopic string) (*Filter
 
 	fetchChatID := chatID + "-store-node-fetch-" + id
 	filter := &Filter{
-		ChatID:       fetchChatID,
-		FilterID:     id,
-		ContentTopic: topic,
-		PubsubTopic:  pubsubTopic,
-		Listen:       true,
-		Ephemeral:    true,
+		ChatID:        fetchChatID,
+		MetricsChatID: chatID,
+		FilterID:      id,
+		ContentTopic:  topic,
+		PubsubTopic:   pubsubTopic,
+		Listen:        true,
+		Ephemeral:     true,
 	}
 
 	f.filters[fetchChatID] = filter
