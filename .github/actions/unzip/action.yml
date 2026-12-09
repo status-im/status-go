@@ -1,0 +1,14 @@
+name: unzip
+description: Puts an unzip on PATH when the runner image has none. setup-nim-action extracts the Windows Nim archive with unzip, and some windows-2022 images ship without it.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        command -v unzip && exit 0
+        # Windows' own tar is bsdtar, which reads zip archives.
+        dir="$RUNNER_TEMP/unzip-shim"
+        mkdir -p "$dir"
+        printf '%s\n' '#!/usr/bin/env bash' 'exec /c/Windows/System32/tar.exe -xf "${@: -1}"' > "$dir/unzip"
+        chmod +x "$dir/unzip"
+        echo "$dir" >> "$GITHUB_PATH"

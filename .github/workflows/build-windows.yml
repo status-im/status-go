@@ -53,6 +53,7 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      - uses: ./.github/actions/unzip
       - uses: jiro4989/setup-nim-action@189b145833368cc92f1e7b3e166a25a3e057a693 # v2.3.1
         with:
           # The Nim status_go.nimble pins, which builds libsds and the token library.
