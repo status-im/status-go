@@ -4876,7 +4876,6 @@ func (s *MessengerCommunitiesSuite) TestAliceDoesNotReceiveMentionWhenSpectating
 // this test simulate the scenario, when we are leaving the community and after the leave
 // receiving outdated COMMUNITY_REQUEST_TO_JOIN_RESPONSE and joining the community again
 func (s *MessengerCommunitiesSuite) TestAliceDidNotProcessOutdatedCommunityRequestToJoinResponse() {
-	s.T().Skip("flaky test, tracked in https://github.com/status-im/status-go/issues/7791")
 
 	community, _ := s.createCommunity()
 
