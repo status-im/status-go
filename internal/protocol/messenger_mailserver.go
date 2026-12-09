@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"time"
@@ -19,7 +20,15 @@ import (
 	"github.com/status-im/status-go/pkg/services/mailservers"
 )
 
+// errFetchedHistoryNotProcessed keeps sync marks in place when part of the
+// fetched history may have been dropped.
+var errFetchedHistoryNotProcessed = errors.New("fetched history was not fully processed")
+
 const (
+	// flushReceivedTimeout bounds the wait for fetched envelopes to reach the
+	// receive buffer.
+	flushReceivedTimeout = 30 * time.Second
+
 	initialStoreNodeRequestPageSize = 4
 	defaultStoreNodeRequestPageSize = 50
 
@@ -536,6 +545,7 @@ func (m *Messenger) syncFiltersWithOptions(filters messagingtypes.ChatFilters, o
 		m.config.messengerSignalsHandler.HistoryRequestStarted(batchedPubsubTopics)
 	}
 
+	failuresBefore := m.retrieveFailures.Load()
 	for pubsubTopic := range batches {
 		batchKeys := maps.Keys(batches[pubsubTopic])
 		sort.Ints(batchKeys)
@@ -556,7 +566,7 @@ func (m *Messenger) syncFiltersWithOptions(filters messagingtypes.ChatFilters, o
 	// Sync marks move only after the fetched history is processed, so a crash
 	// before that point re-requests the same window.
 	if batchedPubsubTopics > 0 {
-		err = m.processFetchedHistory()
+		err = m.processFetchedHistory(failuresBefore)
 		if err != nil {
 			return nil, err
 		}
@@ -615,8 +625,12 @@ func (m *Messenger) syncFiltersWithOptions(filters messagingtypes.ChatFilters, o
 
 // processFetchedHistory waits for the envelopes store queries handed to the
 // receive path, then drains and processes them.
-func (m *Messenger) processFetchedHistory() error {
-	err := m.messaging.FlushReceived(m.ctx)
+// It fails if any drain since failuresBefore failed, since that drain may have
+// held part of the fetched history.
+func (m *Messenger) processFetchedHistory(failuresBefore uint64) error {
+	ctx, cancel := context.WithTimeout(m.ctx, flushReceivedTimeout)
+	defer cancel()
+	err := m.messaging.FlushReceived(ctx)
 	if err != nil {
 		return err
 	}
@@ -625,7 +639,20 @@ func (m *Messenger) processFetchedHistory() error {
 		return err
 	}
 	m.PublishMessengerResponse(response)
+	if m.retrieveFailures.Load() != failuresBefore {
+		return errFetchedHistoryNotProcessed
+	}
 	return nil
+}
+
+// fetchHistory queries one batch and processes what it fetched.
+func (m *Messenger) fetchHistory(batch messagingtypes.StoreNodeBatch) error {
+	failuresBefore := m.retrieveFailures.Load()
+	err := m.processMailserverBatch(batch)
+	if err != nil {
+		return err
+	}
+	return m.processFetchedHistory(failuresBefore)
 }
 
 func (m *Messenger) syncFilters(filters messagingtypes.ChatFilters) (*MessengerResponse, error) {
@@ -796,7 +823,7 @@ func (m *Messenger) SyncChatFromSyncedFrom(chatID string) (uint32, error) {
 		m.config.messengerSignalsHandler.HistoryRequestStarted(1)
 	}
 
-	err = m.processMailserverBatch(batch)
+	err = m.fetchHistory(batch)
 	if err != nil {
 		return 0, err
 	}
@@ -862,7 +889,7 @@ func (m *Messenger) FillGaps(chatID string, messageIDs []string) error {
 		m.config.messengerSignalsHandler.HistoryRequestStarted(1)
 	}
 
-	err = m.processMailserverBatch(batch)
+	err = m.fetchHistory(batch)
 	if err != nil {
 		return err
 	}
@@ -920,7 +947,7 @@ func (m *Messenger) fetchMessages(chatID string, duration time.Duration) (uint32
 		m.config.messengerSignalsHandler.HistoryRequestStarted(1)
 	}
 
-	err = m.processMailserverBatch(batch)
+	err = m.fetchHistory(batch)
 	if err != nil {
 		return 0, err
 	}

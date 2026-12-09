@@ -108,6 +108,7 @@ type Messenger struct {
 	signer                    communities.MessageSigner
 	messaging                 *messaging.API
 	retrieveAllMutex          sync.Mutex
+	retrieveFailures          atomic.Uint64
 	sender                    *common.MessageSender
 	persistence               *sqlitePersistence
 	ensVerifier               *ens.Verifier
@@ -2958,10 +2959,16 @@ func (m *Messenger) RetrieveAll() (*MessengerResponse, error) {
 
 	chatWithMessages, err := m.messaging.RetrieveRawAll()
 	if err != nil {
+		m.retrieveFailures.Add(1)
 		return nil, err
 	}
 
-	return m.handleRetrievedMessages(chatWithMessages, true, false)
+	response, err := m.handleRetrievedMessages(chatWithMessages, true, false)
+	if err != nil {
+		m.retrieveFailures.Add(1)
+		return nil, err
+	}
+	return response, nil
 }
 
 func (m *Messenger) StartRetrieveMessagesLoop(_ time.Duration, cancel <-chan struct{}) {

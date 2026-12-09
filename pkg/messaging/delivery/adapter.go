@@ -349,6 +349,16 @@ func (a *Adapter) SubscribeEnvelopeEvents(events chan<- types.EnvelopeEvent) typ
 	return a.envelopeFeed.Subscribe(events)
 }
 
+// PostReceiveBarrier sends token on the envelope feed. Each subscriber gets it
+// after every envelope sent on the feed before this call, store results
+// included: they are sent before the store query returns.
+func (a *Adapter) PostReceiveBarrier(token chan struct{}) {
+	a.envelopeFeed.Send(types.EnvelopeEvent{
+		Event: types.EventReceiveBarrier,
+		Data:  token,
+	})
+}
+
 func (a *Adapter) setConnectionState(state types.ConnectionState) {
 	select {
 	case a.connStates <- state:

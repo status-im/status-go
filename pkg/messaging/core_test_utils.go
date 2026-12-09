@@ -16,8 +16,20 @@ import (
 type testBackend interface {
 	types.Waku
 	transport.MessagingAPI
+	transport.ReceiveBarrier
 	// SkipPublishToTopic makes sends fail while value is true.
 	SkipPublishToTopic(value bool)
+	// injectStored hands envelope to the receive path as a store result,
+	// before returning.
+	injectStored(envelope SentEnvelope) error
+}
+
+// SentEnvelope is a payload sent through a TestMessagingEnvironment, already
+// encoded for the wire.
+type SentEnvelope struct {
+	PubsubTopic  string
+	ContentTopic string
+	Payload      []byte
 }
 
 type TestMessagingEnvironment struct {
@@ -78,6 +90,19 @@ func (f *TestMessagingEnvironment) SetProcessMailserverBatchHook(hook func(ctx c
 	f.waku.processMailserverBatchHook = hook
 }
 
+// SentEnvelopes returns the envelopes sent through this environment.
+func (f *TestMessagingEnvironment) SentEnvelopes() []SentEnvelope {
+	f.waku.sentMu.Lock()
+	defer f.waku.sentMu.Unlock()
+	return append([]SentEnvelope(nil), f.waku.sent...)
+}
+
+// InjectStoredEnvelope hands envelope to every core of this environment as a
+// store result. Call it from a store batch hook to fake a store node reply.
+func (f *TestMessagingEnvironment) InjectStoredEnvelope(envelope SentEnvelope) error {
+	return f.waku.testBackend.injectStored(envelope)
+}
+
 func (f *TestMessagingEnvironment) SetConnectionState(state types.ConnectionState) {
 	f.waku.connectionStateMu.Lock()
 	defer f.waku.connectionStateMu.Unlock()
@@ -104,6 +129,9 @@ type testWakuWrapper struct {
 	// processMailserverBatchHook, when set, intercepts every store (mailserver)
 	// batch request instead of forwarding it to the underlying waku. Used by
 	// tests to observe store queries without a real store node.
+	sentMu sync.Mutex
+	sent   []SentEnvelope
+
 	processMailserverBatchHook func(ctx context.Context, batch types.MailserverBatch, pageLimit uint64, shouldProcessNextPage func(int) (bool, uint64), processEnvelopes bool) error
 }
 
@@ -124,6 +152,9 @@ func (tw *testWakuWrapper) Send(ctx context.Context, pubsubTopic, contentTopic s
 	if err != nil {
 		return nil, err
 	}
+	tw.sentMu.Lock()
+	tw.sent = append(tw.sent, SentEnvelope{PubsubTopic: pubsubTopic, ContentTopic: contentTopic, Payload: payload})
+	tw.sentMu.Unlock()
 	for _, s := range tw.postSubscriptions {
 		select {
 		case s <- &PostMessageSubscription{ID: id}:

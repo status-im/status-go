@@ -56,7 +56,8 @@ type Transport struct {
 	receivedMu sync.Mutex
 	received   map[string]map[string]*wakutypes.Message
 
-	// barriers holds the tokens FlushReceived is waiting on.
+	// barriers holds the tokens FlushReceived is waiting on, so receiveLoop
+	// closes only its own: transports sharing a backend all see every token.
 	barriersMu sync.Mutex
 	barriers   map[chan struct{}]struct{}
 
@@ -177,7 +178,11 @@ func NewTransport(
 	// Consume the adapter's push stream of received messages: decode, route by
 	// content topic, match against our filters, and buffer for RetrieveRawAll.
 	if t.api != nil {
-		go t.receiveLoop()
+		// Subscribe before returning: a barrier posted later must find the
+		// subscription in place.
+		events := make(chan wakutypes.EnvelopeEvent, 100)
+		sub := t.api.SubscribeEnvelopeEvents(events)
+		go t.receiveLoop(events, sub)
 	}
 
 	return t, nil
@@ -188,11 +193,8 @@ func NewTransport(
 // multiple transports sharing one backend (as in tests) each see every event and
 // route it against their own filters. The events channel is amply buffered so
 // the backend's producer is never blocked.
-func (t *Transport) receiveLoop() {
+func (t *Transport) receiveLoop(events chan wakutypes.EnvelopeEvent, sub wakutypes.Subscription) {
 	defer panics.LogOnPanic()
-
-	events := make(chan wakutypes.EnvelopeEvent, 100)
-	sub := t.api.SubscribeEnvelopeEvents(events)
 	defer sub.Unsubscribe()
 
 	for {
