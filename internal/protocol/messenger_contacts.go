@@ -880,7 +880,8 @@ func (m *Messenger) SetContactLocalNickname(request *requests.SetContactLocalNic
 	return response, nil
 }
 
-func (m *Messenger) blockContact(ctx context.Context, response *MessengerResponse, contactID string, isDesktopFunc bool, fromSyncing bool) error {
+// syncedClock, when not zero, is the clock the paired device blocked the contact at.
+func (m *Messenger) blockContact(ctx context.Context, response *MessengerResponse, contactID string, isDesktopFunc bool, fromSyncing bool, syncedClock uint64) error {
 	contact, err := m.BuildContact(&requests.BuildContact{PublicKey: contactID})
 	if err != nil {
 		return err
@@ -892,11 +893,17 @@ func (m *Messenger) blockContact(ctx context.Context, response *MessengerRespons
 	if err != nil {
 		return err
 	}
+	if syncedClock != 0 {
+		clock = syncedClock
+	}
 
 	contactWasAdded := contact.Added()
 	contact.Block(clock)
 
-	contact.LastUpdatedLocally = m.getTimesource().GetCurrentTime()
+	// A synced block keeps the paired device's LastUpdatedLocally, which the sync handler already set.
+	if !fromSyncing {
+		contact.LastUpdatedLocally = m.getTimesource().GetCurrentTime()
+	}
 
 	chats, err := m.persistence.BlockContact(contact, isDesktopFunc)
 	if err != nil {
@@ -950,9 +957,13 @@ func (m *Messenger) blockContact(ctx context.Context, response *MessengerRespons
 }
 
 func (m *Messenger) BlockContact(ctx context.Context, contactID string, fromSyncing bool) (*MessengerResponse, error) {
+	return m.blockContactAndDeclineInvites(ctx, contactID, fromSyncing, 0)
+}
+
+func (m *Messenger) blockContactAndDeclineInvites(ctx context.Context, contactID string, fromSyncing bool, syncedClock uint64) (*MessengerResponse, error) {
 	response := &MessengerResponse{}
 
-	err := m.blockContact(ctx, response, contactID, false, fromSyncing)
+	err := m.blockContact(ctx, response, contactID, false, fromSyncing, syncedClock)
 	if err != nil {
 		return nil, err
 	}
