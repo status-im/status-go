@@ -22,6 +22,7 @@ import (
 	"github.com/waku-org/go-waku/waku/v2/protocol"
 	"github.com/waku-org/go-waku/waku/v2/protocol/filter"
 	"github.com/waku-org/go-waku/waku/v2/protocol/pb"
+	"github.com/waku-org/go-waku/waku/v2/protocol/peer_exchange"
 
 	"github.com/status-im/status-go/internal/connection"
 	testutils "github.com/status-im/status-go/internal/testutils"
@@ -203,8 +204,9 @@ func TestPeerExchange(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	require.NoError(t, discV5Node.node.PeerExchange().Request(ctx, 1))
-	require.Error(t, discV5Node.node.PeerExchange().Request(ctx, 1)) //should fail due to rate limit
+	// Ask the server explicitly: automatic selection can pick this node itself.
+	require.NoError(t, discV5Node.node.PeerExchange().Request(ctx, 1, peer_exchange.WithPeer(pxServerNode.node.Host().ID())))
+	require.Error(t, discV5Node.node.PeerExchange().Request(ctx, 1, peer_exchange.WithPeer(pxServerNode.node.Host().ID()))) //should fail due to rate limit
 
 	require.NoError(t, lightNode.Stop())
 	require.NoError(t, pxServerNode.Stop())

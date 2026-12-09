@@ -679,10 +679,11 @@ func checkMemberJoinedToTheCommunity(response *MessengerResponse, member *ecdsa.
 
 func waitOnCommunitiesEvent(user *Messenger, condition func(*communities.Subscription) bool) <-chan error {
 	errCh := make(chan error, 1)
+	// Subscribe before returning, so an event published right after the call is not missed.
+	subscription := user.communitiesManager.Subscribe()
 
 	go func() {
 		defer close(errCh)
-		subscription := user.communitiesManager.Subscribe()
 
 		for {
 			select {
