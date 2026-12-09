@@ -116,6 +116,7 @@ func (s *FiltersManagerSuite) TestStoreNodeFetchFilterHasIndependentOwnership() 
 
 	s.Require().NotEqual(joinedFilter.FilterID, fetchFilter.FilterID)
 	s.Require().NotEqual(joinedFilter.ChatID, fetchFilter.ChatID)
+	s.Require().Equal(chatID, fetchFilter.MetricsChatID)
 	s.Require().Equal(joinedFilter.ContentTopic, fetchFilter.ContentTopic)
 	s.Require().True(fetchFilter.Ephemeral)
 	s.Require().Same(fetchFilter, s.chats.FilterByChatID(fetchFilter.ChatID))

@@ -47,6 +47,8 @@ func FromTransportFilter(filter *transport.Filter) *types.ChatFilter {
 			Listen:       filter.Listen,
 			Ephemeral:    filter.Ephemeral,
 			Priority:     filter.Priority,
+
+			MetricsChatID: filter.MetricsChatID,
 		},
 	)
 }
@@ -71,6 +73,8 @@ func ToTransportFilter(c *types.ChatFilter) *transport.Filter {
 		Listen:       c.IsListening(),
 		Ephemeral:    c.IsEphemeral(),
 		Priority:     c.Priority(),
+
+		MetricsChatID: c.MetricsChatID(),
 	}
 }
 
