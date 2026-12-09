@@ -527,6 +527,18 @@ class WakuextService(Service):
         response = self.rpc_request("peers", params, timeout=timeout)
         return response
 
+    def tick_community_sds_sync(self):
+        return self.rpc_request("tickCommunitySDSSync")
+
+    def replay_last_community_sds_sync(self):
+        return self.rpc_request("replayLastCommunitySDSSync")
+
+    def set_relay_drop_content_topics(self, topics: list[str]):
+        return self.rpc_request("setRelayDropContentTopics", [topics])
+
+    def sds_test_state(self):
+        return self.rpc_request("sdsTestState")
+
     def chat_messages(self, chat_id: str, cursor="", limit=10):
         params = [chat_id, cursor, limit]
         response = self.rpc_request("chatMessages", params)

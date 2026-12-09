@@ -8,6 +8,7 @@ import (
 
 	"github.com/status-im/status-go/internal/panics"
 	"github.com/status-im/status-go/internal/timesource"
+	"github.com/status-im/status-go/pkg/messaging/sdstest"
 	messagingtypes "github.com/status-im/status-go/pkg/messaging/types"
 )
 
@@ -242,6 +243,13 @@ func (m *Messenger) enqueueHistoricSync(request historicSyncRequest) {
 	if !request.valid() {
 		return
 	}
+	if sdstest.DisableAutoHistoric() {
+		m.logger.Debug("skipping automatic historic sync",
+			zap.Time("from", request.From),
+			zap.Time("to", request.To))
+		return
+	}
+	sdstest.NoteHistoricSyncEnqueue()
 
 	m.logger.Debug("enqueue historic sync",
 		zap.Time("from", request.From),

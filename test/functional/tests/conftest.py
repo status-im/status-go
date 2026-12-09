@@ -160,9 +160,10 @@ def backend_new_profile(request, backend_factory):
 
     def factory(name: str = "", waku_light_client: bool = False, **kwargs) -> StatusBackend:
         password = kwargs.pop("password", fake.profile_password())
+        extra_env = kwargs.pop("extra_env", None)
 
         logging.debug(f"📋 [SETUP] backend_new_profile parameters: wakuV2LightClient={waku_light_client}")
-        backend = backend_factory(name, **kwargs)
+        backend = backend_factory(name, extra_env=extra_env, **kwargs)
         backends.append(backend)
 
         backend.init_status_backend()

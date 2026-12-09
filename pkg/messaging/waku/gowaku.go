@@ -82,6 +82,7 @@ import (
 	"github.com/status-im/status-go/internal/panics"
 	"github.com/status-im/status-go/internal/pausable"
 	"github.com/status-im/status-go/internal/timesource"
+	"github.com/status-im/status-go/pkg/messaging/sdstest"
 	"github.com/status-im/status-go/pkg/messaging/waku/common"
 	"github.com/status-im/status-go/pkg/messaging/waku/fleets"
 	"github.com/status-im/status-go/pkg/messaging/waku/types"
@@ -1417,6 +1418,10 @@ func (w *Waku) OnNewEnvelopes(envelope *protocol.Envelope, msgType common.Messag
 
 	recvMessage := common.NewReceivedMessage(envelope, msgType)
 	if recvMessage == nil {
+		return nil
+	}
+	if sdstest.DropRelayed(msgType, envelope.Message().ContentTopic) {
+		w.logger.Debug("dropping relayed envelope", zap.String("contentTopic", envelope.Message().ContentTopic))
 		return nil
 	}
 

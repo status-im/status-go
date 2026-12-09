@@ -22,6 +22,7 @@ import (
 	reliabilitypb "github.com/status-im/status-go/pkg/messaging/layers/reliability/protobuf"
 	"github.com/status-im/status-go/pkg/messaging/layers/segmentation"
 	"github.com/status-im/status-go/pkg/messaging/layers/transport"
+	"github.com/status-im/status-go/pkg/messaging/sdstest"
 	"github.com/status-im/status-go/pkg/messaging/waku"
 	wakutypes "github.com/status-im/status-go/pkg/messaging/waku/types"
 	"github.com/status-im/status-go/pkg/messaging/wakumetrics"
@@ -398,6 +399,23 @@ func (c *Core) stop() error {
 
 func (c *Core) fetchMissingDependenciesAsync(messageID string, missingDeps []reliability.MissingDependency, channelID string) error {
 	if len(missingDeps) == 0 {
+		return nil
+	}
+
+	noted := make([]sdstest.MissingDependency, len(missingDeps))
+	for i, dep := range missingDeps {
+		noted[i] = sdstest.MissingDependency{
+			MessageID:      dep.MessageID,
+			EnvelopeHashes: dep.EnvelopeHashes,
+		}
+	}
+	sdstest.NoteMissingDependencies(noted)
+	if sdstest.DisableHashFetch() {
+		c.logger.Debug("skipping SDS missing-dependency fetch",
+			zap.String("messageID", messageID),
+			zap.String("channelID", channelID),
+			zap.Int("dependencies", len(missingDeps)),
+		)
 		return nil
 	}
 

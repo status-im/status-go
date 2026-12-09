@@ -21,6 +21,7 @@ import (
 	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability"
 	reliabilitypb "github.com/status-im/status-go/pkg/messaging/layers/reliability/protobuf"
+	"github.com/status-im/status-go/pkg/messaging/sdstest"
 	"github.com/status-im/status-go/pkg/messaging/types"
 	"github.com/status-im/status-go/pkg/messaging/waku"
 )
@@ -81,6 +82,38 @@ func (r *fakeSDSDependencyReconciler) IsSDSMessageReceived(channelID, messageID 
 		return r.lookup(channelID, messageID)
 	}
 	return r.received[dependencyKey{channelID: channelID, messageID: messageID}], r.checkErr
+}
+
+func TestFetchMissingDependenciesSkippedWhenHashFetchDisabled(t *testing.T) {
+	t.Setenv("STATUS_SDS_TEST_HOOKS", "1")
+	t.Setenv("STATUS_DISABLE_SDS_HASH_FETCH", "1")
+	sdstest.Reset()
+	t.Cleanup(sdstest.Reset)
+
+	f := &fakeMissingDependencyFetcher{}
+	fetcher, _ := newTestMissingDepsFetcher(f)
+	core := &Core{
+		config:      config{logger: zap.NewNop()},
+		missingDeps: fetcher,
+	}
+	err := core.fetchMissingDependenciesAsync("cause", []reliability.MissingDependency{{
+		MessageID:      "missing",
+		EnvelopeHashes: []string{"0xabc"},
+	}}, "channel")
+	require.NoError(t, err)
+	require.Empty(t, f.fetches)
+
+	fetcher.mu.Lock()
+	pending := len(fetcher.dependencies)
+	fetcher.mu.Unlock()
+	require.Zero(t, pending, "a disabled hash fetch must not queue a store query")
+
+	state := sdstest.Snapshot()
+	require.Equal(t, []sdstest.MissingDependency{{
+		MessageID:      "missing",
+		EnvelopeHashes: []string{"0xabc"},
+	}}, state.MissingDependencies)
+	require.Zero(t, state.HashFetchCount)
 }
 
 func TestMissingDepsFetcher_ExpiredReceiptUsesNormalRecovery(t *testing.T) {

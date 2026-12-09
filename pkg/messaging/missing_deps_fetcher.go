@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability"
+	"github.com/status-im/status-go/pkg/messaging/sdstest"
 	"github.com/status-im/status-go/pkg/messaging/waku"
 )
 
@@ -387,6 +388,7 @@ func (f *missingDepsFetcher) fetchBatch(ctx context.Context, batch []string) {
 
 	fetchStart := time.Now()
 	fetchCtx, cancel := context.WithTimeout(ctx, f.fetchTimeout)
+	sdstest.NoteHashFetch(toFetch)
 	err = f.fetcher.FetchMessagesByHashes(fetchCtx, toFetch)
 	cancel()
 	f.logger.Debug("fetched missing dependencies from storenode",
