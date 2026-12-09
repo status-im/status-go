@@ -25,7 +25,8 @@ func generateMediaTLSCert() (*tls.Certificate, string, error) {
 		logutils.UnixTimeMs("cert notBefore", notBefore),
 		logutils.UnixTimeMs("cert notAfter", notAfter),
 	)
-	finalCert, certPem, err := httpserver.GenerateTLSCert(notBefore, notAfter, []net.IP{}, []string{httpserver.Localhost})
+	finalCert, certPem, err := httpserver.GenerateTLSCert(notBefore, notAfter,
+		[]net.IP{net.ParseIP("127.0.0.1")}, []string{httpserver.Localhost})
 	if err != nil {
 		return nil, "", err
 	}
