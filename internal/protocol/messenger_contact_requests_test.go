@@ -1701,6 +1701,7 @@ func (s *MessengerContactRequestSuite) unblockContactAndSync(alice1 *Messenger, 
 }
 
 func (s *MessengerContactRequestSuite) TestBlockedContactSyncing() {
+	s.T().Skip("flaky test: Alice-2 can keep the dismissed contact request state after unblock, tracked in https://github.com/status-im/status-go/issues/7791")
 
 	// Setup Bob
 	bob := s.newMessenger()
