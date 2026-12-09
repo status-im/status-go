@@ -43,6 +43,12 @@ type MessagingAPI interface {
 	Unsubscribe(ctx context.Context, pubsubTopic string, contentTopics []types.TopicType) error
 }
 
+// ReceiveBarrier is implemented by a MessagingAPI that can send a token on its
+// event feed behind every envelope already sent there.
+type ReceiveBarrier interface {
+	PostReceiveBarrier(token chan struct{})
+}
+
 // ContentTopicOnly is implemented by a MessagingAPI that subscribes and
 // delivers by content topic alone. The transport then counts wire
 // subscriptions per content topic, passes no pubsub topic to Subscribe and
@@ -54,3 +60,4 @@ type ContentTopicOnly interface {
 
 // Compile-time assertion: the waku adapter satisfies MessagingAPI.
 var _ MessagingAPI = (*waku.Waku)(nil)
+var _ ReceiveBarrier = (*waku.Waku)(nil)

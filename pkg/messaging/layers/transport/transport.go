@@ -56,6 +56,10 @@ type Transport struct {
 	receivedMu sync.Mutex
 	received   map[string]map[string]*wakutypes.Message
 
+	// barriers holds the tokens FlushReceived is waiting on.
+	barriersMu sync.Mutex
+	barriers   map[chan struct{}]struct{}
+
 	// matchedPublisher notifies subscribers (the messenger's retrieve loop)
 	// whenever a received message matched at least one listening filter.
 	// Non-blocking, coalescing — the buffer above holds the actual data.
@@ -196,6 +200,12 @@ func (t *Transport) receiveLoop() {
 		case <-t.quit:
 			return
 		case event := <-events:
+			if event.Event == wakutypes.EventReceiveBarrier {
+				if token, ok := event.Data.(chan struct{}); ok {
+					t.releaseBarrier(token)
+				}
+				continue
+			}
 			if event.Event != wakutypes.EventEnvelopeAvailable {
 				continue
 			}
@@ -569,6 +579,49 @@ func (t *Transport) RetrieveRawAll() (map[Filter][]*wakutypes.Message, error) {
 	}
 
 	return result, nil
+}
+
+// FlushReceived returns once every envelope the backend sent on its event feed
+// before the call is in the receive buffer. A backend without barriers makes it
+// a no-op.
+func (t *Transport) FlushReceived(ctx context.Context) error {
+	poster, ok := t.api.(ReceiveBarrier)
+	if !ok {
+		return nil
+	}
+
+	token := make(chan struct{})
+	t.barriersMu.Lock()
+	if t.barriers == nil {
+		t.barriers = make(map[chan struct{}]struct{})
+	}
+	t.barriers[token] = struct{}{}
+	t.barriersMu.Unlock()
+	defer func() {
+		t.barriersMu.Lock()
+		delete(t.barriers, token)
+		t.barriersMu.Unlock()
+	}()
+
+	poster.PostReceiveBarrier(token)
+
+	select {
+	case <-token:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.quit:
+		return errors.New("transport stopped")
+	}
+}
+
+func (t *Transport) releaseBarrier(token chan struct{}) {
+	t.barriersMu.Lock()
+	defer t.barriersMu.Unlock()
+	if _, ok := t.barriers[token]; ok {
+		close(token)
+		delete(t.barriers, token)
+	}
 }
 
 // restoreDrained puts a failed drain back into the receive buffer so the next

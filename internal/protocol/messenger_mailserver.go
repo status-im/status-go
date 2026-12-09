@@ -553,6 +553,15 @@ func (m *Messenger) syncFiltersWithOptions(filters messagingtypes.ChatFilters, o
 		m.config.messengerSignalsHandler.HistoryRequestCompleted()
 	}
 
+	// Sync marks move only after the fetched history is processed, so a crash
+	// before that point re-requests the same window.
+	if batchedPubsubTopics > 0 {
+		err = m.processFetchedHistory()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if len(syncedTopics) > 0 {
 		err = m.mailserversDatabase.AddTopics(syncedTopics)
 		if err != nil {
@@ -602,6 +611,21 @@ func (m *Messenger) syncFiltersWithOptions(filters messagingtypes.ChatFilters, o
 	m.fetchLatestCommunityDescriptions(communityDescriptionFilters)
 
 	return response, nil
+}
+
+// processFetchedHistory waits for the envelopes store queries handed to the
+// receive path, then drains and processes them.
+func (m *Messenger) processFetchedHistory() error {
+	err := m.messaging.FlushReceived(m.ctx)
+	if err != nil {
+		return err
+	}
+	response, err := m.RetrieveAll()
+	if err != nil {
+		return err
+	}
+	m.PublishMessengerResponse(response)
+	return nil
 }
 
 func (m *Messenger) syncFilters(filters messagingtypes.ChatFilters) (*MessengerResponse, error) {
@@ -715,7 +739,7 @@ func (m *Messenger) processMailserverBatch(batch messagingtypes.StoreNodeBatch) 
 		return nil
 	}
 
-	return m.messaging.Query(m.ctx, batch, defaultStoreNodeRequestPageSize, nil, false)
+	return m.messaging.Query(m.ctx, batch, defaultStoreNodeRequestPageSize, nil, true)
 }
 
 func (m *Messenger) processMailserverBatchWithOptions(batch messagingtypes.StoreNodeBatch, pageLimit uint64, shouldProcessNextPage func(int) (bool, uint64), processEnvelopes bool) error {
