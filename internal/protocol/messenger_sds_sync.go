@@ -10,12 +10,16 @@ import (
 	"github.com/status-im/status-go/internal/panics"
 	"github.com/status-im/status-go/internal/protocol/communities"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability"
+	"github.com/status-im/status-go/pkg/messaging/sdstest"
 )
 
 // Match nim-sds's default sync interval.
 const sdsSyncInterval = 30 * time.Second
 
 func (m *Messenger) startSDSPeriodicSync() {
+	if sdstest.HooksEnabled() {
+		return
+	}
 	m.shutdownWaitGroup.Add(1)
 	go func() {
 		defer panics.LogOnPanic()
@@ -41,17 +45,17 @@ func (m *Messenger) startSDSPeriodicSync() {
 	}()
 }
 
-func (m *Messenger) sendSDSPeriodicSyncs(ctx context.Context) {
+func (m *Messenger) sendSDSPeriodicSyncs(ctx context.Context) []CommunitySDSSyncTick {
 	communities, err := m.communitiesManager.Joined()
 	if err != nil {
 		m.logger.Error("failed to enumerate communities for SDS sync", zap.Error(err))
-		return
+		return nil
 	}
 
 	routes := make(map[string]cryptotypes.HexBytes, len(communities))
 	for _, community := range communities {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		channelID := reliability.BuildChannelID(community.IDString())
 		if err := m.messaging.EnsureSDSChannel(channelID); err != nil {
@@ -63,15 +67,17 @@ func (m *Messenger) sendSDSPeriodicSyncs(ctx context.Context) {
 	}
 
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 	events, err := m.messaging.TickSDS()
 	if err != nil {
 		m.logger.Error("failed to tick SDS periodic sync", zap.Error(err))
 	}
+	var records []communitySDSSyncRecord
+	var ticks []CommunitySDSSyncTick
 	for _, event := range events {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		communityID, ok := routes[event.ChannelID]
 		if !ok {
@@ -96,8 +102,23 @@ func (m *Messenger) sendSDSPeriodicSyncs(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			m.logger.Warn("failed to publish SDS sync",
 				zap.String("communityID", communityID.String()), zap.Error(err))
+			continue
 		}
+		if err != nil {
+			break
+		}
+		if !sdstest.HooksEnabled() {
+			continue
+		}
+		payload := append([]byte(nil), event.Payload...)
+		records = append(records, communitySDSSyncRecord{communityID: communityID, payload: payload})
+		ticks = append(ticks, communitySDSSyncTickFrom(communityID, payload))
 	}
+	if len(ticks) == 0 {
+		return nil
+	}
+	m.rememberCommunitySDSSyncs(records)
+	return ticks
 }
 
 func (m *Messenger) sendCommunitySDSSync(ctx context.Context, communityID cryptotypes.HexBytes, payload []byte) error {

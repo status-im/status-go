@@ -17,6 +17,7 @@ import (
 
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/panics"
+	"github.com/status-im/status-go/pkg/messaging/sdstest"
 	"github.com/status-im/status-go/pkg/messaging/waku"
 	"github.com/status-im/status-go/pkg/messaging/waku/types"
 )
@@ -233,6 +234,10 @@ func (a *Adapter) reliablyConnected() bool {
 func (a *Adapter) handleEvent(ev messaging.Event) {
 	switch e := ev.(type) {
 	case messaging.MessageReceivedEvent:
+		if sdstest.DropRelayed("relay", e.Message.ContentTopic) {
+			a.logger.Debug("dropping live envelope", zap.String("contentTopic", e.Message.ContentTopic))
+			return
+		}
 		hash := decodeHash(e.MessageHash)
 		a.envelopeFeed.Send(types.EnvelopeEvent{
 			Event: types.EventEnvelopeAvailable,

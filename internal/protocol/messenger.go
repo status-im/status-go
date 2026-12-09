@@ -176,6 +176,9 @@ type Messenger struct {
 	historicSyncTrigger  chan struct{}
 	ratchetNotFoundDelay time.Duration
 
+	sdsSyncMu             sync.Mutex
+	lastCommunitySDSSyncs []communitySDSSyncRecord
+
 	connectionState       connection.State
 	contractMaker         *contracts.ContractMaker
 	verificationDatabase  *verification.Persistence

@@ -26,7 +26,7 @@ def _localhost(ipv6: bool):
 class StatusGoContainer:
     container = None
 
-    def __init__(self, cmd, ports=None, privileged=False, container_name_suffix="", image=None):
+    def __init__(self, cmd, ports=None, privileged=False, container_name_suffix="", image=None, extra_env=None):
         if ports is None:
             ports = {}
 
@@ -64,6 +64,7 @@ class StatusGoContainer:
                 "STATUS_ALLOW_FORCE_REEVAL": "1",
                 "STATUS_GO_DISABLE_PINNED_BOOTSTRAP": "1",
                 "STATUS_DELIVERY_ADVERTISE_INTERFACE_IP": "1",
+                **(extra_env or {}),
             },
             "volumes": {
                 coverage_path: {
@@ -416,7 +417,14 @@ class StatusBackendContainer(StatusGoContainer):
             "true" if kwargs.get("pprof_enabled", False) else "false",
         ]
 
-        super().__init__(entrypoint, self.ports.ports(ipv6), privileged, container_name_suffix=f"-status-backend-{uuid.uuid4().hex[:8]}", image=image)
+        super().__init__(
+            entrypoint,
+            self.ports.ports(ipv6),
+            privileged,
+            container_name_suffix=f"-status-backend-{uuid.uuid4().hex[:8]}",
+            image=image,
+            extra_env=kwargs.get("extra_env"),
+        )
 
         # Docker 28 reassigns published host ports when a second network is attached; join bridge before resolving.
         if kwargs.get("bridge_network", False):
