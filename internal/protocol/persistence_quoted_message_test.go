@@ -3,7 +3,6 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -224,5 +223,5 @@ func (s *TestMessengerPrepareMessageSuite) Test_WHEN_MessageContainsImage_THEN_P
 	s.Require().NoError(err)
 
 	// THEN: message contains image link
-	s.Require().True(strings.HasPrefix(loadedMessage.ImageLocalURL, "https://localhost"))
+	s.Require().Equal(mediaServer.MakeImageURL(message.ID), loadedMessage.ImageLocalURL)
 }

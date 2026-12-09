@@ -14,7 +14,7 @@ type InitializeApplication struct {
 	DataDir string `json:"dataDir"`
 
 	// MediaServerAddress specifies the URL of the media server used for file storage and retrieval.
-	// The address should be in the format "hostname:port" or a complete URL. If not provided, defaults to "localhost:0".
+	// The address should be in the format "hostname:port" or a complete URL. If not provided, defaults to "127.0.0.1:0".
 	MediaServerAddress *string `json:"mediaServerAddress"`
 	// MediaServerAdvertizeHost sets a different host/port to be advertized in media URLs than the one media server listen on.
 	MediaServerAdvertizeHost string `json:"mediaServerAdvertizeHost"`

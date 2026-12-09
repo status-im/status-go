@@ -1,8 +1,11 @@
 package media
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -10,6 +13,7 @@ import (
 	"time"
 
 	"github.com/brianvoe/gofakeit/v6"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/status-im/status-go/internal/httpserver"
@@ -101,6 +105,75 @@ func (s *ServerURLSuite) TestServer_MakeContactImageURL() {
 	s.Require().Equal(
 		s.baseURL+"/contactImages?clock=1&imageName=Test&publicKey=0x1",
 		s.server.MakeContactImageURL("0x1", "Test", uint64(1)))
+}
+
+func TestMediaServerAdvertisedAddressAndTLS(t *testing.T) {
+	t.Setenv(mediaServerHostEnvVar, "")
+	t.Setenv(mediaServerPortEnvVar, "")
+	server, err := NewServer(nil, nil, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, server.Start())
+	t.Cleanup(func() { require.NoError(t, server.Stop()) })
+
+	baseURL := server.MakeBaseURL()
+	require.Equal(t, "https", baseURL.Scheme)
+	require.Equal(t, "127.0.0.1", baseURL.Hostname())
+
+	pem, err := PublicMediaTLSCert()
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM([]byte(pem)))
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	for _, host := range []string{"127.0.0.1", "localhost"} {
+		u := *baseURL
+		u.Host = net.JoinHostPort(host, baseURL.Port())
+		u.Path = healthPath
+		resp, err := client.Get(u.String())
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+	}
+
+	cert, err := x509.ParseCertificate(server.GetCert().Certificate[0])
+	require.NoError(t, err)
+	require.Error(t, cert.VerifyHostname("127.0.0.2"))
+}
+
+func TestMediaServerAdvertisedAddressOverrides(t *testing.T) {
+	t.Setenv(mediaServerHostEnvVar, "")
+	t.Setenv(mediaServerPortEnvVar, "")
+	for _, tc := range []struct {
+		name string
+		opts []MediaServerOption
+		host string
+		port string
+	}{
+		{"explicit advertisement", []MediaServerOption{
+			WithMediaServerAddress("127.0.0.1:1234"),
+			WithMediaServerAdvertizeAddress("localhost", 5678),
+		}, "localhost", "5678"},
+		{"advertised port only", []MediaServerOption{
+			WithMediaServerAddress("127.0.0.1:1234"),
+			WithMediaServerAdvertizeAddress("", 5678),
+		}, "localhost", "5678"},
+		{"other bind address", []MediaServerOption{
+			WithMediaServerAddress("127.0.0.2:1234"),
+		}, "localhost", "1234"},
+		{"TLS disabled", []MediaServerOption{
+			WithMediaServerAddress("127.0.0.1:1234"),
+			WithMediaServerDisableTLS(true),
+		}, "127.0.0.1", "1234"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, err := NewServer(nil, nil, nil, nil, tc.opts...)
+			require.NoError(t, err)
+			baseURL := server.MakeBaseURL()
+			require.Equal(t, tc.host, baseURL.Hostname())
+			require.Equal(t, tc.port, baseURL.Port())
+		})
+	}
 }
 
 func TestMediaServerURLsRemainAbsoluteAfterBackground(t *testing.T) {

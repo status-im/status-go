@@ -54,7 +54,7 @@ type MediaServerConfig struct {
 	// Pls check doc/use-status-backend-server.md in status-mobile for more details
 	disableTLS bool
 
-	// address is the address to bind the media server to. Defaults to "localhost:0".
+	// address is the address to bind the media server to. Defaults to "127.0.0.1:0".
 	address string
 
 	// AdvertizeHost and AdvertizePort define the a different host/port to be advertized.
@@ -162,12 +162,18 @@ func NewServer(db *sql.DB, downloader *ipfs.Downloader, multiaccountsDB *multiac
 	if err != nil {
 		return nil, err
 	}
+	advertizeHost := s.config.advertizeHost
+	if cert != nil && advertizeHost == "" && s.config.advertizePort == 0 &&
+		addrPort.Addr() == netip.MustParseAddr("127.0.0.1") {
+		// Avoid the IPv6 localhost connection attempt against an IPv4-only listener.
+		advertizeHost = addrPort.Addr().String()
+	}
 	s.Server = httpserver.NewServer(
 		logutils.ZapLogger().Named("MediaServer"),
 		&httpserver.Config{
 			Cert:          cert,
 			AddrPort:      addrPort,
-			AdvertizeHost: s.config.advertizeHost,
+			AdvertizeHost: advertizeHost,
 			AdvertizePort: s.config.advertizePort,
 		},
 	)
