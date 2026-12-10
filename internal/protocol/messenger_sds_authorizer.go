@@ -122,7 +122,8 @@ func (v communitySDSAuthorizer) Authorize(message sds.AuthorizationMessage) (boo
 
 func isLegacySDSCommunityControl(messageType protobuf.ApplicationMetadataMessage_Type) bool {
 	switch messageType {
-	case protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_JOIN,
+	case protobuf.ApplicationMetadataMessage_COMMUNITY_DESCRIPTION,
+		protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_JOIN,
 		protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_JOIN_RESPONSE,
 		protobuf.ApplicationMetadataMessage_COMMUNITY_CANCEL_REQUEST_TO_JOIN,
 		protobuf.ApplicationMetadataMessage_COMMUNITY_REQUEST_TO_LEAVE,
