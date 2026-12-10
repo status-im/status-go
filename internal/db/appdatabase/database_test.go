@@ -682,3 +682,48 @@ func TestFixTwemojiHTMLInAccountEmoji(t *testing.T) {
 		require.Equal(t, account.expected, emoji, "account %s", account.address)
 	}
 }
+
+// TestRefixTwemojiHTMLInAccountEmoji verifies that 1796928316_refix_twemoji_html_in_account_emoji cleans up the Twemoji
+// <img> markup that synced accounts brought back after 1792681635_fix_twemoji_html_in_account_emoji had run.
+func TestRefixTwemojiHTMLInAccountEmoji(t *testing.T) {
+	db, err := sqlite.OpenDB(sqlite.InMemoryPath, "1234567890", dbsetup.ReducedKDFIterationsNumber)
+	require.NoError(t, err)
+	defer db.Close()
+
+	require.NoError(t, migrationsprevnodecfg.Migrate(db))
+	require.NoError(t, nodecfg.MigrateNodeConfig(db))
+	require.NoError(t, migrations.MigrateTo(db, customSteps, 1796676367))
+
+	_, err = db.Exec(`INSERT INTO keypairs (key_uid, name, type) VALUES ('0xkeyuid', 'Keypair', 'seed')`)
+	require.NoError(t, err)
+
+	accounts := []struct {
+		address  string
+		stored   string
+		expected string
+	}{
+		{
+			address:  "0x01",
+			stored:   `<img class="emoji" draggable="false" alt="🐟" src="qrc:/assets/twemoji/svg/1f41f.svg" width="" height="" style="vertical-align: top"/>`,
+			expected: "🐟",
+		},
+		{address: "0x02", stored: "🐟", expected: "🐟"},
+		{address: "0x03", stored: "", expected: ""},
+	}
+
+	for _, account := range accounts {
+		_, err = db.Exec(`
+			INSERT INTO keypairs_accounts (address, key_uid, name, emoji, wallet, created_at, updated_at)
+			VALUES (?, '0xkeyuid', 'Account', ?, 1, datetime('now'), datetime('now'))`,
+			account.address, account.stored)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, migrations.MigrateTo(db, customSteps, 1796928316))
+
+	for _, account := range accounts {
+		var emoji string
+		require.NoError(t, db.QueryRow(`SELECT emoji FROM keypairs_accounts WHERE address = ?`, account.address).Scan(&emoji))
+		require.Equal(t, account.expected, emoji, "account %s", account.address)
+	}
+}

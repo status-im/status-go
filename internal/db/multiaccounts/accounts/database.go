@@ -707,6 +707,8 @@ func (db *Database) saveOrUpdateAccounts(tx *sql.Tx, accounts []*accsmanagementt
 			}
 		}
 
+		acc.Emoji = normalizeAccountEmoji(acc.Emoji)
+
 		_, err = tx.Exec(`
 			INSERT OR IGNORE INTO
 				keypairs_accounts (address, key_uid, pubkey, path, wallet, address_was_not_shown, chat, created_at, updated_at)
