@@ -1102,7 +1102,7 @@ func (m *Messenger) initCommunitySettings(communityID cryptotypes.HexBytes) (*co
 }
 
 func (m *Messenger) JoinCommunity(ctx context.Context, communityID cryptotypes.HexBytes, forceJoin bool) (*MessengerResponse, error) {
-	mr, err := m.joinCommunity(ctx, communityID, forceJoin)
+	mr, err := m.joinCommunity(ctx, communityID, forceJoin, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1117,7 +1117,7 @@ func (m *Messenger) JoinCommunity(ctx context.Context, communityID cryptotypes.H
 	return mr, nil
 }
 
-func (m *Messenger) joinCommunity(ctx context.Context, communityID cryptotypes.HexBytes, forceJoin bool) (*MessengerResponse, error) {
+func (m *Messenger) joinCommunity(ctx context.Context, communityID cryptotypes.HexBytes, forceJoin, replaying bool) (*MessengerResponse, error) {
 	logger := m.logger.Named("joinCommunity")
 	response := &MessengerResponse{}
 	community, _ := m.communitiesManager.GetByID(communityID)
@@ -1154,13 +1154,15 @@ func (m *Messenger) joinCommunity(ctx context.Context, communityID cryptotypes.H
 		return nil, err
 	}
 
-	if err = m.sendCurrentUserStatusToCommunity(ctx, community); err != nil {
-		logger.Debug("m.sendCurrentUserStatusToCommunity error", zap.Error(err))
-		return nil, err
-	}
+	if !replaying {
+		if err = m.sendCurrentUserStatusToCommunity(ctx, community); err != nil {
+			logger.Debug("m.sendCurrentUserStatusToCommunity error", zap.Error(err))
+			return nil, err
+		}
 
-	if err = m.PublishIdentityImage(); err != nil {
-		return nil, err
+		if err = m.PublishIdentityImage(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Was applicant not a member and successfully joined?
@@ -2259,7 +2261,7 @@ func (m *Messenger) LeaveCommunity(communityID cryptotypes.HexBytes) (*Messenger
 		return nil, err
 	}
 
-	mr, err := m.leaveCommunity(communityID)
+	mr, err := m.leaveCommunity(communityID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2330,7 +2332,7 @@ func (m *Messenger) removeCommunitySDSChannel(communityID string) {
 	}
 }
 
-func (m *Messenger) leaveCommunity(communityID cryptotypes.HexBytes) (*MessengerResponse, error) {
+func (m *Messenger) leaveCommunity(communityID cryptotypes.HexBytes, replaying bool) (*MessengerResponse, error) {
 	response := &MessengerResponse{}
 
 	community, err := m.communitiesManager.LeaveCommunity(communityID)
@@ -2353,7 +2355,11 @@ func (m *Messenger) leaveCommunity(communityID cryptotypes.HexBytes) (*Messenger
 		}
 	}
 
-	err = m.DeleteProfileShowcaseCommunity(community)
+	if replaying {
+		_, err = m.persistence.DeleteProfileShowcaseCommunityPreference(community.IDString())
+	} else {
+		err = m.DeleteProfileShowcaseCommunity(community)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -3685,7 +3691,7 @@ func (m *Messenger) handleSyncInstallationCommunity(ctx context.Context, message
 	if !pending && (!descriptionOutdated || syncCommunity.Spectated) {
 		var mr *MessengerResponse
 		if syncCommunity.Joined {
-			mr, err = m.joinCommunity(context.Background(), syncCommunity.Id, false)
+			mr, err = m.joinCommunity(context.Background(), syncCommunity.Id, false, messageState.replaying)
 			if err != nil && err != communities.ErrOrgAlreadyJoined {
 				logger.Debug("m.joinCommunity error", zap.Error(err))
 				return err
@@ -3698,7 +3704,7 @@ func (m *Messenger) handleSyncInstallationCommunity(ctx context.Context, message
 				return err
 			}
 		} else {
-			mr, err = m.leaveCommunity(syncCommunity.Id)
+			mr, err = m.leaveCommunity(syncCommunity.Id, messageState.replaying)
 			if err != nil && err != communities.ErrNotPartOfCommunity {
 				logger.Debug("m.leaveCommunity error", zap.Error(err))
 				return err
@@ -4730,7 +4736,7 @@ func (m *Messenger) processCommunityChanges(messageState *ReceivedMessageState) 
 	pending := messageState.Response.CommunityChanges[processed:]
 	for _, changes := range pending {
 		if changes.ShouldMemberJoin {
-			response, err := m.joinCommunity(context.TODO(), changes.Community.ID(), false)
+			response, err := m.joinCommunity(context.TODO(), changes.Community.ID(), false, false)
 			if err != nil {
 				m.logger.Error("cannot join community", zap.Error(err))
 				continue

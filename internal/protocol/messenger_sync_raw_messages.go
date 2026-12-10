@@ -29,6 +29,7 @@ func (m *Messenger) handleSyncRawMessages(rawMessages []*protobuf.RawMessage, in
 	defer span.End()
 
 	state := m.buildMessageState()
+	state.replaying = true
 	var backedUpThreads []*protobuf.BackedUpThread
 	for _, rawMessage := range rawMessages {
 		switch rawMessage.GetMessageType() {
@@ -354,7 +355,7 @@ func (m *Messenger) handleSyncRawMessages(rawMessages []*protobuf.RawMessage, in
 			if err != nil {
 				return err
 			}
-			_, err = m.saveProfileShowcasePreferencesProto(&message, false)
+			_, err = m.saveProfileShowcasePreferencesProto(&message, false, state.replaying)
 			if err != nil {
 				return err
 			}

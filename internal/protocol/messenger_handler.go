@@ -652,7 +652,12 @@ func (m *Messenger) HandleSyncInstallationContactV2(ctx context.Context, state *
 		if message.Blocked != contact.Blocked {
 			if message.Blocked {
 				state.AllContacts.Store(contact.ID, contact)
-				response, err := m.BlockContact(context.TODO(), contact.ID, true)
+				response := &MessengerResponse{}
+				if state.replaying {
+					err = m.blockContact(context.TODO(), response, contact.ID, false, true)
+				} else {
+					response, err = m.BlockContact(context.TODO(), contact.ID, true)
+				}
 				if err != nil {
 					return err
 				}
@@ -3820,7 +3825,7 @@ func (m *Messenger) HandleSyncContactRequestDecision(ctx context.Context, state 
 	if message.DecisionStatus == protobuf.SyncContactRequestDecision_ACCEPTED {
 		response, err = m.updateAcceptedContactRequest(nil, message.RequestId, message.ContactId, true)
 	} else {
-		response, err = m.declineContactRequest(message.RequestId, message.ContactId)
+		response, err = m.declineContactRequest(message.RequestId, message.ContactId, state.replaying)
 	}
 	if err != nil {
 		return err
@@ -3994,6 +3999,6 @@ func (m *Messenger) addNewKeypairAddedOnPairedDeviceACNotification(keyUID string
 }
 
 func (m *Messenger) HandleSyncProfileShowcasePreferences(ctx context.Context, state *ReceivedMessageState, p *protobuf.SyncProfileShowcasePreferences, statusMessage *common.StatusMessage) error {
-	_, err := m.saveProfileShowcasePreferencesProto(p, false)
+	_, err := m.saveProfileShowcasePreferencesProto(p, false, false)
 	return err
 }
