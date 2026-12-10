@@ -97,6 +97,12 @@ type CoreParams struct {
 	// nothing sensitive while backfill-enabled is off. Enabling it needs this
 	// state moved to the encrypted DB (https://github.com/logos-messaging/logos-delivery/issues/4588).
 	DataDir string
+
+	// LogFile is the file a logos-delivery backend appends its logs to, on
+	// desktop. Empty, and on mobile, its logs go to stdout. It is fixed for
+	// the backend's lifetime: logos-delivery takes its log output only when
+	// the node is created.
+	LogFile string
 }
 
 func newCore(waku wakutypes.Waku, params CoreParams, config *config) (*Core, error) {

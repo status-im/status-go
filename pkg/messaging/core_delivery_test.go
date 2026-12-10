@@ -19,7 +19,11 @@ func TestDeliveryConfigUsesTheFleetPreset(t *testing.T) {
 
 		require.Equal(t, fleet, cfg.Preset)
 		require.Equal(t, bindings.ModeEdge, cfg.Mode)
-		require.Equal(t, bindings.Overrides{"reliability": false, "backfill-enabled": false, "configured-store-nodes-only": true, "local-storage-path": "/data"}, cfg.MessagingOverrides)
+		want := bindings.Overrides{"reliability": false, "backfill-enabled": false, "configured-store-nodes-only": true, "local-storage-path": "/data"}
+		if logOutputSupported {
+			want["log-output"] = "stdout"
+		}
+		require.Equal(t, want, cfg.MessagingOverrides)
 	}
 }
 
@@ -51,4 +55,18 @@ func TestDeliveryConfigAdvertisesTheInterfaceIPOnlyWhenAsked(t *testing.T) {
 	cfg, err = deliveryConfig(CoreParams{Fleet: fleets.StatusProd})
 	require.NoError(t, err)
 	require.Equal(t, "extip:"+ip.String(), cfg.MessagingOverrides["nat"])
+}
+
+func TestDeliveryConfigLogsToTheLogFile(t *testing.T) {
+	cfg, err := deliveryConfig(CoreParams{Fleet: fleets.StatusProd, LogFile: "/logs/logos-delivery.log"})
+	require.NoError(t, err)
+	if !logOutputSupported {
+		require.NotContains(t, cfg.MessagingOverrides, "log-output")
+		return
+	}
+	require.Equal(t, "/logs/logos-delivery.log", cfg.MessagingOverrides["log-output"])
+
+	cfg, err = deliveryConfig(CoreParams{Fleet: fleets.StatusProd})
+	require.NoError(t, err)
+	require.Equal(t, "stdout", cfg.MessagingOverrides["log-output"])
 }

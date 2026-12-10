@@ -2,6 +2,7 @@ package ext
 
 import (
 	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/status-im/status-go/internal/protocol/communities"
 	communitiestoken "github.com/status-im/status-go/internal/protocol/communities/token"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
+	"github.com/status-im/status-go/params"
 	"github.com/status-im/status-go/pkg/services/wallet/thirdparty"
 )
 
@@ -131,4 +133,10 @@ func TestMessengerIsReadAndClearedSafelyAcrossGoroutines(t *testing.T) {
 	}
 	wg.Wait()
 	require.Nil(t, svc.currentMessenger())
+}
+
+func TestDeliveryLogFileIsBesideStatusGoLog(t *testing.T) {
+	require.Equal(t, filepath.Join("/logs", "logos-delivery.log"), deliveryLogFile(params.NodeConfig{LogEnabled: true, LogDir: "/logs"}))
+	require.Empty(t, deliveryLogFile(params.NodeConfig{LogEnabled: false, LogDir: "/logs"}))
+	require.Empty(t, deliveryLogFile(params.NodeConfig{LogEnabled: true}))
 }

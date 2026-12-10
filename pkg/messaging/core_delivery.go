@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"go.uber.org/zap"
@@ -46,6 +47,9 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 	if params.DataDir != "" {
 		overrides["local-storage-path"] = params.DataDir
 	}
+	if logOutputSupported {
+		overrides["log-output"] = deliveryLogOutput(params.LogFile)
+	}
 	if os.Getenv(advertiseInterfaceIPEnv) == "1" {
 		ip, err := interfaceIPv4()
 		if err != nil {
@@ -54,6 +58,19 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 		overrides["nat"] = "extip:" + ip.String()
 	}
 	return bindings.Config{Mode: mode, Preset: preset, MessagingOverrides: overrides}, nil
+}
+
+// logOutputSupported is false on mobile, whose liblogosdelivery has no
+// configurable log output.
+var logOutputSupported = runtime.GOOS != "android" && runtime.GOOS != "ios"
+
+// deliveryLogOutput is the logos-delivery log-output of a log file. Its output
+// is process wide and an empty one keeps the last node's, so no file is stdout.
+func deliveryLogOutput(logFile string) string {
+	if logFile == "" {
+		return "stdout"
+	}
+	return logFile
 }
 
 // advertiseInterfaceIPEnv, set to 1, makes the node advertise its interface
