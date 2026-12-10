@@ -130,13 +130,13 @@ func TestWalletRequestPermissions_ParallelWithEthRequestAccounts(t *testing.T) {
 			}
 
 			if tc.acceptShare {
-				require.NoError(t, state.api.RequestAccountsAccepted(commands.RequestAccountsAcceptedArgs{
+				require.NoError(t, state.api.RequestAccountsAccepted(state.trustedCtx, commands.RequestAccountsAcceptedArgs{
 					RequestID: rid,
 					Account:   concurrencyTestAccountAddress,
 					ChainID:   1,
 				}))
 			} else {
-				require.NoError(t, state.api.RequestAccountsRejected(commands.RejectedArgs{RequestID: rid}))
+				require.NoError(t, state.api.RequestAccountsRejected(state.trustedCtx, commands.RejectedArgs{RequestID: rid}))
 			}
 
 			if tc.expectedEthErr == nil {

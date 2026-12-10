@@ -134,89 +134,144 @@ func (api *API) CallRPC(ctx context.Context, inputJSON string) (interface{}, err
 	return api.forwardRPC(ctx, request)
 }
 
-// Deprecated: Use RecallDAppPermissionV2 instead
-func (api *API) RecallDAppPermission(origin string) error {
-	return api.RecallDAppPermissionV2(origin, "")
+// requireTrusted lets only callers inside the process through.
+func requireTrusted(ctx context.Context) error {
+	if IsUntrustedConnection(ctx) {
+		return ErrNotAllowedForUntrustedConnection
+	}
+	return nil
 }
 
-func (api *API) RecallDAppPermissionV2(origin string, clientID string) error {
-	// TODO: close the websocket connection
+// Deprecated: Use RecallDAppPermissionV2 instead
+func (api *API) RecallDAppPermission(ctx context.Context, origin string) error {
+	return api.RecallDAppPermissionV2(ctx, origin, "")
+}
+
+func (api *API) RecallDAppPermissionV2(ctx context.Context, origin string, clientID string) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.c.RecallDAppPermissions(commands.RecallDAppPermissionsArgs{URL: origin, ClientID: clientID})
 }
 
-func (api *API) GetPermittedDAppsList() ([]persistence.DApp, error) {
+func (api *API) GetPermittedDAppsList(ctx context.Context) ([]persistence.DApp, error) {
+	if err := requireTrusted(ctx); err != nil {
+		return nil, err
+	}
 	return persistence.SelectAllDApps(api.s.db)
 }
 
 // DeleteEphemeralDApps removes persisted connector rows for ephemeral (incognito) sessions.
-// Untrusted callers (e.g. browser WebSocket) cannot invoke this.
 func (api *API) DeleteEphemeralDApps(ctx context.Context) error {
-	if IsUntrustedConnection(ctx) {
-		return ErrNotAllowedForUntrustedConnection
+	if err := requireTrusted(ctx); err != nil {
+		return err
 	}
 	return persistence.DeleteEphemeralDApps(api.s.db)
 }
 
-func (api *API) RequestAccountsAccepted(args commands.RequestAccountsAcceptedArgs) error {
+func (api *API) RequestAccountsAccepted(ctx context.Context, args commands.RequestAccountsAcceptedArgs) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.c.RequestAccountsAccepted(args)
 }
 
-func (api *API) RequestAccountsRejected(args commands.RejectedArgs) error {
+func (api *API) RequestAccountsRejected(ctx context.Context, args commands.RejectedArgs) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.c.RequestAccountsRejected(args)
 }
 
-func (api *API) SendTransactionAccepted(args commands.SendTransactionAcceptedArgs) error {
+func (api *API) SendTransactionAccepted(ctx context.Context, args commands.SendTransactionAcceptedArgs) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.c.SendTransactionAccepted(args)
 }
 
-func (api *API) SendTransactionRejected(args commands.RejectedArgs) error {
+func (api *API) SendTransactionRejected(ctx context.Context, args commands.RejectedArgs) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.c.SendTransactionRejected(args)
 }
 
-func (api *API) SignAccepted(args commands.SignAcceptedArgs) error {
+func (api *API) SignAccepted(ctx context.Context, args commands.SignAcceptedArgs) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.c.SignAccepted(args)
 }
 
-func (api *API) SignRejected(args commands.RejectedArgs) error {
+func (api *API) SignRejected(ctx context.Context, args commands.RejectedArgs) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.c.SignRejected(args)
 }
 
 func (api *API) ChangeAccount(ctx context.Context, args commands.ChangeAccountArgs) error {
-	if IsUntrustedConnection(ctx) {
-		return ErrNotAllowedForUntrustedConnection
+	if err := requireTrusted(ctx); err != nil {
+		return err
 	}
 	return api.changeAccountCommand.Execute(args)
 }
 
 func (api *API) PairWalletConnect(ctx context.Context, uri string) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.pairWCCommand.Execute(ctx, uri)
 }
 
 func (api *API) DisconnectWCSession(ctx context.Context, topic string) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.wcSessionDisconnector.DisconnectSession(ctx, topic)
 }
 
 func (api *API) GetWCActiveSessions(ctx context.Context, validAtTimestamp int64) ([]persistence.WCSession, error) {
+	if err := requireTrusted(ctx); err != nil {
+		return nil, err
+	}
 	return api.getWCActiveSessionsCommand.Execute(ctx, validAtTimestamp)
 }
 
 func (api *API) ApproveWCSession(ctx context.Context, proposalID, account string, dappURL, dappName, dappIcon string, supportedChains []uint64) (string, error) {
+	if err := requireTrusted(ctx); err != nil {
+		return "", err
+	}
 	return api.approveWCSessionCommand.Execute(ctx, proposalID, account, dappURL, dappName, dappIcon, supportedChains)
 }
 
 func (api *API) RejectWCSession(ctx context.Context, proposalID string) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.rejectWCSessionCommand.Execute(ctx, proposalID)
 }
 
 func (api *API) ApproveWCSessionRequest(ctx context.Context, topic, requestIDStr, signature string) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.approveWCSessionRequestCmd.Execute(ctx, topic, requestIDStr, signature)
 }
 
 func (api *API) RejectWCSessionRequest(ctx context.Context, topic, requestIDStr string, code int, message string) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
 	return api.rejectWCSessionRequestCmd.Execute(ctx, topic, requestIDStr, code, message)
 }
 
 func (api *API) UpdateWCSessionChains(ctx context.Context, topic string, account string, chains []uint64) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
+
 	wcClient := api.s.GetClient()
 	if wcClient == nil {
 		return commands.ErrWCClientNotInitialized
@@ -290,6 +345,10 @@ func (api *API) UpdateWCSessionChains(ctx context.Context, topic string, account
 
 // EmitWCSessionEvent sends a wc_sessionEvent to the dapp (e.g., chainChanged, accountsChanged, connect, disconnect).
 func (api *API) EmitWCSessionEvent(ctx context.Context, topic, name, dataJSON, chainID string) error {
+	if err := requireTrusted(ctx); err != nil {
+		return err
+	}
+
 	wcClient := api.s.GetClient()
 	if wcClient == nil {
 		return commands.ErrWCClientNotInitialized

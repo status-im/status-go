@@ -48,7 +48,7 @@ func TestRequestAccountsSwitchChainAndSendTransactionFlow(t *testing.T) {
 			err := json.Unmarshal(evt.Event, &ev)
 			assert.NoError(t, err)
 
-			err = state.api.RequestAccountsAccepted(commands.RequestAccountsAcceptedArgs{
+			err = state.api.RequestAccountsAccepted(state.trustedCtx, commands.RequestAccountsAcceptedArgs{
 				RequestID: ev.RequestID,
 				Account:   accountAddress,
 				ChainID:   0x1,
@@ -59,7 +59,7 @@ func TestRequestAccountsSwitchChainAndSendTransactionFlow(t *testing.T) {
 			err := json.Unmarshal(evt.Event, &ev)
 			assert.NoError(t, err)
 
-			err = state.api.SendTransactionAccepted(commands.SendTransactionAcceptedArgs{
+			err = state.api.SendTransactionAccepted(state.trustedCtx, commands.SendTransactionAcceptedArgs{
 				RequestID: ev.RequestID,
 				Hash:      expectedHash,
 			})
@@ -69,7 +69,7 @@ func TestRequestAccountsSwitchChainAndSendTransactionFlow(t *testing.T) {
 			err := json.Unmarshal(evt.Event, &ev)
 			assert.NoError(t, err)
 
-			err = state.api.SignAccepted(commands.SignAcceptedArgs{
+			err = state.api.SignAccepted(state.trustedCtx, commands.SignAcceptedArgs{
 				RequestID: ev.RequestID,
 				Signature: expectedSignature,
 			})
@@ -210,7 +210,7 @@ func TestRequestAccountsAfterPermissionsRevokeTest(t *testing.T) {
 			err := json.Unmarshal(evt.Event, &ev)
 			assert.NoError(t, err)
 
-			err = state.api.RequestAccountsAccepted(commands.RequestAccountsAcceptedArgs{
+			err = state.api.RequestAccountsAccepted(state.trustedCtx, commands.RequestAccountsAcceptedArgs{
 				RequestID: ev.RequestID,
 				Account:   accountAddress,
 				ChainID:   0x1,

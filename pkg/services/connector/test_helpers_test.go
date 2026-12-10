@@ -23,7 +23,8 @@ import (
 )
 
 type testState struct {
-	ctx             context.Context
+	ctx             context.Context // an untrusted caller
+	trustedCtx      context.Context // a caller inside the process
 	db              *sql.DB
 	walletDb        *sql.DB
 	mockCtrl        *gomock.Controller
@@ -53,6 +54,7 @@ func createWalletDB(t *testing.T) (db *sql.DB) {
 
 func setupTests(t *testing.T) (state testState) {
 	state.ctx = WithConnectionType(context.Background(), ConnectionTypeUntrusted)
+	state.trustedCtx = WithConnectionType(context.Background(), ConnectionTypeTrusted)
 
 	state.db = createDB(t)
 	state.walletDb = createWalletDB(t)

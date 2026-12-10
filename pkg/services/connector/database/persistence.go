@@ -229,7 +229,7 @@ type WCSession struct {
 	PairingTopic string `json:"pairingTopic"`
 	DAppURL      string `json:"dappUrl"`
 	ClientID     string `json:"clientId"`
-	SymKey       string `json:"symKey"`
+	SymKey       string `json:"-"`
 }
 
 func UpsertWCSession(db *sql.DB, topic, sessionJSON string, expiry int64, pairingTopic, dappURL, symKey string, createdAt int64) error {
