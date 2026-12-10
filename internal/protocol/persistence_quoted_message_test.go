@@ -107,20 +107,14 @@ func (s *TestMessengerPrepareMessageSuite) testMessageContainsImage(testAlbum bo
 	err = s.m.prepareMessage(retrievedMessages[0], mediaServer)
 	s.Require().NoError(err)
 
-	mediaServerImageLink := func(messageID string) string {
-		return fmt.Sprintf(`https://localhost:%d/messages/images?messageId=%s`,
-			mediaServer.GetPort(),
-			messageID)
-	}
-
 	if testAlbum {
 		expectedJSON := fmt.Sprintf(`["%s","%s"]`,
-			mediaServerImageLink(message1.ID),
-			mediaServerImageLink(message3.ID),
+			mediaServer.MakeImageURL(message1.ID),
+			mediaServer.MakeImageURL(message3.ID),
 		)
 		s.Require().Equal(json.RawMessage(expectedJSON), retrievedMessages[0].QuotedMessage.AlbumImages)
 	} else {
-		expectedURL := mediaServerImageLink(message1.ID)
+		expectedURL := mediaServer.MakeImageURL(message1.ID)
 		s.Require().Equal(expectedURL, retrievedMessages[0].QuotedMessage.ImageLocalURL)
 	}
 }
