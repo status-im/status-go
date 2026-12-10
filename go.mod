@@ -54,7 +54,7 @@ require (
 	github.com/pkg/errors v0.9.1
 	github.com/prometheus/client_golang v1.23.2
 	github.com/status-im/doubleratchet v3.0.0+incompatible
-	github.com/status-im/markdown v0.0.0-20261210161832-fbde61418a05
+	github.com/status-im/markdown v0.0.0-20261210165145-ef045c1c665e
 	github.com/status-im/migrate/v4 v4.6.2-status.3
 	github.com/status-im/mvds v0.0.27-0.20251219201002-7226facd5aaf
 	github.com/status-im/zxcvbn-go v0.0.0-20261030083113-91884ff3bbdc
