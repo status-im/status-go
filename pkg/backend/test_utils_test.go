@@ -37,7 +37,6 @@ func makeTestNodeConfig(t *testing.T) (*params.NodeConfig, error) {
 		"RootDataDir": "` + testDir + `",
 		"KeycardPairingDataFile": "` + path.Join(testDir, "keycard/pairings.json") + `",
 		"HTTPPort": 8645,
-		"WSPort": 8646,
 		"LogLevel": "` + errorLevel + `",
 		"NoDiscovery": true,
 		"LightEthConfig": {

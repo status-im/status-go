@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,9 +29,6 @@ var (
 )
 
 type Config struct {
-	WSEnabled bool
-	WSHost    string
-	WSPort    int
 	ProjectID string
 	RelayURL  string // empty means the public WalletConnect relay
 }
@@ -72,8 +67,6 @@ type Service struct {
 
 	config *Config
 
-	rpcServer          *gethrpc.Server
-	wsServer           *http.Server
 	mu                 sync.Mutex
 	paused             bool
 	started            bool
@@ -198,51 +191,6 @@ func (s *Service) Start() error {
 		}
 	})
 
-	// Create an RPC server
-	s.rpcServer = gethrpc.NewServer()
-
-	for _, api := range s.APIs() {
-		err := s.rpcServer.RegisterName(api.Namespace, api.Service)
-		if err != nil {
-			return err
-		}
-	}
-
-	if !s.config.WSEnabled {
-		s.markStartedLocked()
-		return nil
-	}
-
-	// Expose the RPC server over websocket
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodHead && r.URL.Path == "/" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-
-		// Inject connection type into request context
-		ctx := WithConnectionType(r.Context(), ConnectionTypeUntrusted)
-		r = r.WithContext(ctx)
-
-		// FIXME: this is a temporary solution to allow all origins
-		origins := []string{"*"}
-		wsHandler := s.rpcServer.WebsocketHandler(origins)
-		wsHandler.ServeHTTP(w, r)
-	})
-	s.wsServer = &http.Server{
-		Addr:              fmt.Sprintf("%s:%d", s.config.WSHost, s.config.WSPort),
-		Handler:           handler,
-		ReadHeaderTimeout: time.Second * 10,
-	}
-	wsServer := s.wsServer
-
-	go func() {
-		defer panics.LogOnPanic()
-		err := wsServer.ListenAndServe()
-		if !errors.Is(err, http.ErrServerClosed) {
-			s.logger.Error("connector server closed with error", zap.Error(err))
-		}
-	}()
 	s.markStartedLocked()
 	s.paused = false
 	return nil
@@ -251,40 +199,20 @@ func (s *Service) Start() error {
 func (s *Service) Stop() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := s.stopLocked()
-	if err2 := persistence.DeleteEphemeralDApps(s.db); err2 != nil {
-		s.logger.Warn("failed to delete ephemeral dapps on stop", zap.Error(err2))
+	s.stopLocked()
+	if err := persistence.DeleteEphemeralDApps(s.db); err != nil {
+		s.logger.Warn("failed to delete ephemeral dapps on stop", zap.Error(err))
 	}
-	return err
+	return nil
 }
 
-func (s *Service) stopLocked() error {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
-	defer cancel()
-
+func (s *Service) stopLocked() {
 	if c := s.wcClient.Swap(nil); c != nil {
 		if err := c.Close(); err != nil {
 			s.logger.Error("failed to close WalletConnect client", zap.Error(err))
 		}
 	}
-
-	if s.wsServer == nil {
-		s.started = false
-		return nil
-	}
-
-	err := s.wsServer.Shutdown(ctx)
-	if err == nil {
-		s.wsServer = nil
-		s.started = false
-		return nil
-	}
-
-	s.logger.Error("failed to stop status connector server", zap.Error(err))
-	wsServer := s.wsServer
-	s.wsServer = nil
 	s.started = false
-	return wsServer.Close()
 }
 
 func (s *Service) APIs() []gethrpc.API {
