@@ -20,8 +20,9 @@ import (
 )
 
 var (
-	errSessionNotFound = errors.New("session not found")
-	ErrDeviceNotFound  = errors.New("device not found")
+	errSessionNotFound         = errors.New("session not found")
+	ErrDeviceNotFound          = errors.New("device not found")
+	ErrNoBundleForInstallation = errors.New("no prekey bundle available for installation")
 	// ErrNotPairedDevice means that we received a message signed with our public key
 	// but from a device that has not been paired.
 	// This should not happen because the protocol forbids sending a message to
@@ -574,6 +575,7 @@ func (s *encryptor) EncryptPayload(theirIdentityKey *ecdsa.PublicKey, myIdentity
 		// This should not be nil at this point
 		if theirSignedPreKeyContainer == nil {
 			ilogger.Warn("could not find DR info or bundle for installation")
+			targetedInstallations = targetedInstallations[:len(targetedInstallations)-1]
 			continue
 
 		}
