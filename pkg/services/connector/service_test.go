@@ -1,15 +1,13 @@
 package connector
 
 import (
-	"net"
-	"strconv"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/status-im/status-go/internal/crypto/types"
+	"github.com/status-im/status-go/internal/pausable"
 	persistence "github.com/status-im/status-go/pkg/services/connector/database"
 )
 
@@ -61,25 +59,12 @@ func TestNewService(t *testing.T) {
 
 func TestService_Start(t *testing.T) {
 	state := setupTests(t)
-	state.service.config.WSEnabled = true
-	state.service.config.WSHost = "127.0.0.1"
-	state.service.config.WSPort = 0
 
 	err := state.service.Start()
 	assert.NoError(t, err)
-	assert.NotNil(t, state.service.wsServer)
 	t.Cleanup(func() {
 		assert.NoError(t, state.service.Stop())
 	})
-}
-
-func TestService_Start_WSDisabled_DoesNotCreateWSServer(t *testing.T) {
-	state := setupTests(t)
-	state.service.config.WSEnabled = false
-
-	err := state.service.Start()
-	assert.NoError(t, err)
-	assert.Nil(t, state.service.wsServer)
 }
 
 func TestService_Stop(t *testing.T) {
@@ -91,7 +76,6 @@ func TestService_Stop(t *testing.T) {
 
 func TestService_APIPointerStableAcrossPauseResume(t *testing.T) {
 	state := setupTests(t)
-	state.service.config.WSEnabled = false
 
 	require.NoError(t, state.service.Start())
 	apiBefore := state.service.APIs()[0].Service
@@ -104,7 +88,6 @@ func TestService_APIPointerStableAcrossPauseResume(t *testing.T) {
 
 func TestService_ProviderReturnsFreshClientAfterPauseResume(t *testing.T) {
 	state := setupTests(t)
-	state.service.config.WSEnabled = false
 
 	require.NoError(t, state.service.Start())
 	c1 := state.service.GetClient()
@@ -131,38 +114,25 @@ func TestService_APIs(t *testing.T) {
 
 func TestService_PauseResumeBackground(t *testing.T) {
 	state := setupTests(t)
-
-	// Pause/resume only affects the WS listener path; use a pre-assigned port so we can dial it.
-	host, port := freeLocalTCPPort(t)
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	state.service.config.WSEnabled = true
-	state.service.config.WSHost = host
-	state.service.config.WSPort = port
-
 	t.Cleanup(func() { _ = state.service.Stop() })
 
-	err := state.service.Start()
-	require.NoError(t, err)
-	require.NotNil(t, state.service.wsServer)
-	waitUntilTCPAccepts(t, addr)
+	require.NoError(t, state.service.Start())
+	require.Equal(t, pausable.ServiceStateRunning, state.service.PausableState())
 
-	err = state.service.Pause()
-	require.NoError(t, err)
+	require.NoError(t, state.service.Pause())
 	require.True(t, state.service.paused)
-	waitUntilTCPRefused(t, addr)
+	require.Equal(t, pausable.ServiceStatePaused, state.service.PausableState())
 
-	err = state.service.Resume()
-	require.NoError(t, err)
+	require.NoError(t, state.service.Resume())
 	require.False(t, state.service.paused)
-	waitUntilTCPAccepts(t, addr)
+	require.Equal(t, pausable.ServiceStateRunning, state.service.PausableState())
 
-	err = state.service.Stop()
-	require.NoError(t, err)
+	require.NoError(t, state.service.Stop())
+	require.Equal(t, pausable.ServiceStateStopped, state.service.PausableState())
 }
 
 func TestService_PauseResumePreservesEphemeralDApps(t *testing.T) {
 	state := setupTests(t)
-	state.service.config.WSEnabled = false
 
 	t.Cleanup(func() { _ = state.service.Stop() })
 
@@ -185,38 +155,4 @@ func TestService_PauseResumePreservesEphemeralDApps(t *testing.T) {
 	got, err = persistence.SelectDApp(state.walletDb, "https://pause-incognito.com", ephemeralBrowserClientID())
 	require.NoError(t, err)
 	require.NotNil(t, got, "ephemeral dApp must survive Resume")
-}
-
-// freeLocalTCPPort reserves an ephemeral TCP port on loopback for the test process.
-// There is a small race where another process could bind between Close and Start; acceptable for tests.
-func freeLocalTCPPort(t *testing.T) (host string, port int) {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	tcpAddr := ln.Addr().(*net.TCPAddr)
-	require.NoError(t, ln.Close())
-	return tcpAddr.IP.String(), tcpAddr.Port
-}
-
-func waitUntilTCPAccepts(t *testing.T, addr string) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
-		if err != nil {
-			return false
-		}
-		_ = c.Close()
-		return true
-	}, 5*time.Second, 10*time.Millisecond, "expected TCP accept on %s", addr)
-}
-
-func waitUntilTCPRefused(t *testing.T, addr string) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
-		if c != nil {
-			_ = c.Close()
-		}
-		return err != nil
-	}, 5*time.Second, 10*time.Millisecond, "expected no listener on %s after pause", addr)
 }

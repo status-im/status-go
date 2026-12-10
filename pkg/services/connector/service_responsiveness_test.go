@@ -17,7 +17,6 @@ func setupServiceWithSession(t *testing.T, relay *relaytest.Server) *Service {
 	t.Helper()
 	state := setupTests(t)
 	s := state.service
-	s.config.WSEnabled = false
 	s.config.RelayURL = relay.URL()
 
 	require.NoError(t, persistence.UpsertDApp(state.walletDb, &persistence.DApp{

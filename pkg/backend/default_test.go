@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -18,9 +19,6 @@ func setupConfigs() (*params.NodeConfig, *requests.APIConfig) {
 		HTTPHost:         "0.0.0.0",
 		HTTPPort:         8545,
 		HTTPVirtualHosts: []string{"status-go"},
-		WSEnabled:        false,
-		WSHost:           "127.0.0.1",
-		WSPort:           8586,
 	}
 
 	apiConfig := &requests.APIConfig{
@@ -30,9 +28,6 @@ func setupConfigs() (*params.NodeConfig, *requests.APIConfig) {
 		HTTPHost:         "127.0.0.1",
 		HTTPPort:         8080,
 		HTTPVirtualHosts: []string{"*"},
-		WSEnabled:        true,
-		WSHost:           "192.168.0.1",
-		WSPort:           7777,
 	}
 
 	return newNodeConfig, apiConfig
@@ -48,9 +43,6 @@ func TestOverrideApiConfig(t *testing.T) {
 	require.Equal(t, apiConfig.HTTPHost, newNodeConfig.HTTPHost)
 	require.Equal(t, apiConfig.HTTPPort, newNodeConfig.HTTPPort)
 	require.Equal(t, apiConfig.HTTPVirtualHosts, newNodeConfig.HTTPVirtualHosts)
-	require.Equal(t, apiConfig.WSEnabled, newNodeConfig.WSEnabled)
-	require.Equal(t, apiConfig.WSHost, newNodeConfig.WSHost)
-	require.Equal(t, apiConfig.WSPort, newNodeConfig.WSPort)
 }
 
 func TestDefaultNodeConfig_AllowForceCommunityMembersReevaluation(t *testing.T) {
@@ -94,4 +86,18 @@ func TestDefaultNodeConfigSetsLogosStorageDefaults(t *testing.T) {
 	require.False(t, nodeConfig.LogosStorageConfig.NodeConfig.MetricsEnabled)
 	require.Equal(t, "nocolors", nodeConfig.LogosStorageConfig.NodeConfig.LogFormat)
 	require.Equal(t, []string{bootstrapNode}, nodeConfig.LogosStorageConfig.NodeConfig.BootstrapNodes)
+}
+
+func TestOverrideApiConfigIgnoresSocketSettings(t *testing.T) {
+	var apiConfig requests.APIConfig
+	request := `{"apiModules":"connector","connectorEnabled":true,"wsEnabled":true,"wsHost":"127.0.0.1","wsPort":8586}`
+	require.NoError(t, json.Unmarshal([]byte(request), &apiConfig))
+
+	nodeConfig := &params.NodeConfig{}
+	overrideApiConfig(nodeConfig, &apiConfig)
+	require.True(t, nodeConfig.ConnectorConfig.Enabled)
+
+	encoded, err := json.Marshal(nodeConfig)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "8586")
 }

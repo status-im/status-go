@@ -32,9 +32,6 @@ type APIConfig struct {
 	HTTPPort         int    `json:"httpPort"`
 	// Deprecated: HTTPVirtualHosts is deprecated. It was passed and not used, so nothing should be passed instead.
 	HTTPVirtualHosts []string `json:"httpVirtualHosts"`
-	WSEnabled        bool     `json:"wsEnabled"`
-	WSHost           string   `json:"wsHost"`
-	WSPort           int      `json:"wsPort"`
 }
 
 type CreateAccount struct {

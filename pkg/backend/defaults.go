@@ -275,10 +275,6 @@ func overrideApiConfig(nodeConfig *params.NodeConfig, config *requests.APIConfig
 	nodeConfig.HTTPHost = config.HTTPHost
 	nodeConfig.HTTPPort = config.HTTPPort
 	nodeConfig.HTTPVirtualHosts = config.HTTPVirtualHosts
-
-	nodeConfig.WSEnabled = config.WSEnabled
-	nodeConfig.WSHost = config.WSHost
-	nodeConfig.WSPort = config.WSPort
 }
 
 // getMainnetRPCURL returns URL of the first provider with TokenAuth from mainnet network

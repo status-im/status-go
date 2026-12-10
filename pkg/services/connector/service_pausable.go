@@ -10,11 +10,9 @@ func (s *Service) Pause() error {
 	if s.paused {
 		return nil
 	}
-	err := s.stopLocked()
-	if err == nil {
-		s.paused = true
-	}
-	return err
+	s.stopLocked()
+	s.paused = true
+	return nil
 }
 
 func (s *Service) Resume() error {
