@@ -112,8 +112,7 @@ func (c *RequestPermissionsCommand) Execute(ctx context.Context, request RPCRequ
 		}
 	}
 
-	// Auto-share only when the caller identifies with clientId (trusted in-process desktop). Untrusted
-	// HTTP callers never have ClientID (API strips/forbids it); parallel tests may finish eth_requestAccounts
+	// Auto-share only for a request with a clientId. Parallel tests may finish eth_requestAccounts
 	// before we observe pending, so skipping auto-share avoids a second blocking share after reject.
 	autoShared := false
 	if dApp == nil && methodName == "eth_accounts" && !waitedInFlightShare && request.ClientID != "" {

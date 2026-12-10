@@ -1,7 +1,6 @@
 package connector
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -80,6 +79,7 @@ func TestWalletRequestPermissions_ParallelWithEthRequestAccounts(t *testing.T) {
 		{
 			name:            "approve path returns permissions",
 			url:             "https://parallel-wait-perm.test",
+			clientID:        "test-client",
 			acceptShare:     true,
 			expectPerms:     true,
 			expectedPermErr: nil,
@@ -88,6 +88,7 @@ func TestWalletRequestPermissions_ParallelWithEthRequestAccounts(t *testing.T) {
 		{
 			name:            "rejected share returns dapp not found",
 			url:             "https://parallel-reject-perm.test",
+			clientID:        "test-client",
 			acceptShare:     false,
 			expectPerms:     false,
 			expectedPermErr: commands.ErrDAppNotFound,
@@ -102,14 +103,9 @@ func TestWalletRequestPermissions_ParallelWithEthRequestAccounts(t *testing.T) {
 
 			ethReq := requestAccountsReq(tc.url, tc.clientID)
 			permReq := requestPermissionsReq(tc.url, tc.clientID, "eth_accounts")
-			callCtx := state.ctx
-			if tc.clientID != "" {
-				callCtx = WithConnectionType(context.Background(), ConnectionTypeTrusted)
-			}
-
 			ethErrCh := make(chan error, 1)
 			go func() {
-				_, err := state.api.CallRPC(callCtx, ethReq)
+				_, err := state.api.CallRPC(state.ctx, ethReq)
 				ethErrCh <- err
 			}()
 
@@ -118,7 +114,7 @@ func TestWalletRequestPermissions_ParallelWithEthRequestAccounts(t *testing.T) {
 			permErrCh := make(chan error, 1)
 			permResCh := make(chan interface{}, 1)
 			go func() {
-				res, err := state.api.CallRPC(callCtx, permReq)
+				res, err := state.api.CallRPC(state.ctx, permReq)
 				permErrCh <- err
 				permResCh <- res
 			}()
@@ -130,13 +126,13 @@ func TestWalletRequestPermissions_ParallelWithEthRequestAccounts(t *testing.T) {
 			}
 
 			if tc.acceptShare {
-				require.NoError(t, state.api.RequestAccountsAccepted(state.trustedCtx, commands.RequestAccountsAcceptedArgs{
+				require.NoError(t, state.api.RequestAccountsAccepted(state.ctx, commands.RequestAccountsAcceptedArgs{
 					RequestID: rid,
 					Account:   concurrencyTestAccountAddress,
 					ChainID:   1,
 				}))
 			} else {
-				require.NoError(t, state.api.RequestAccountsRejected(state.trustedCtx, commands.RejectedArgs{RequestID: rid}))
+				require.NoError(t, state.api.RequestAccountsRejected(state.ctx, commands.RejectedArgs{RequestID: rid}))
 			}
 
 			if tc.expectedEthErr == nil {
@@ -165,7 +161,7 @@ func TestWalletRequestPermissions_ParallelWithEthRequestAccounts(t *testing.T) {
 func TestWalletRequestPermissions_NoPendingShareAccount_ReturnsDAppNotFoundFast(t *testing.T) {
 	state := setupTests(t)
 	start := time.Now()
-	permReq := requestPermissionsReq("https://no-pending-perm.test", "", "personal_sign")
+	permReq := requestPermissionsReq("https://no-pending-perm.test", "test-client", "personal_sign")
 	_, err := state.api.CallRPC(state.ctx, permReq)
 	require.ErrorIs(t, err, commands.ErrDAppNotFound)
 	require.Less(t, time.Since(start), 500*time.Millisecond)

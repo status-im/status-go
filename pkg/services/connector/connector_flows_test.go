@@ -48,7 +48,7 @@ func TestRequestAccountsSwitchChainAndSendTransactionFlow(t *testing.T) {
 			err := json.Unmarshal(evt.Event, &ev)
 			assert.NoError(t, err)
 
-			err = state.api.RequestAccountsAccepted(state.trustedCtx, commands.RequestAccountsAcceptedArgs{
+			err = state.api.RequestAccountsAccepted(state.ctx, commands.RequestAccountsAcceptedArgs{
 				RequestID: ev.RequestID,
 				Account:   accountAddress,
 				ChainID:   0x1,
@@ -59,7 +59,7 @@ func TestRequestAccountsSwitchChainAndSendTransactionFlow(t *testing.T) {
 			err := json.Unmarshal(evt.Event, &ev)
 			assert.NoError(t, err)
 
-			err = state.api.SendTransactionAccepted(state.trustedCtx, commands.SendTransactionAcceptedArgs{
+			err = state.api.SendTransactionAccepted(state.ctx, commands.SendTransactionAcceptedArgs{
 				RequestID: ev.RequestID,
 				Hash:      expectedHash,
 			})
@@ -69,7 +69,7 @@ func TestRequestAccountsSwitchChainAndSendTransactionFlow(t *testing.T) {
 			err := json.Unmarshal(evt.Event, &ev)
 			assert.NoError(t, err)
 
-			err = state.api.SignAccepted(state.trustedCtx, commands.SignAcceptedArgs{
+			err = state.api.SignAccepted(state.ctx, commands.SignAcceptedArgs{
 				RequestID: ev.RequestID,
 				Signature: expectedSignature,
 			})
@@ -79,7 +79,7 @@ func TestRequestAccountsSwitchChainAndSendTransactionFlow(t *testing.T) {
 	t.Cleanup(signal.ResetHandler)
 
 	// Request accounts, now for real
-	request := "{\"method\": \"eth_requestAccounts\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
+	request := "{\"clientId\": \"test-client\", \"method\": \"eth_requestAccounts\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
 	response, err := state.api.CallRPC(state.ctx, request)
 	assert.NoError(t, err)
 	assert.Equal(t, commands.FormatAccountAddressToResponse(accountAddress), response)
@@ -89,19 +89,19 @@ func TestRequestAccountsSwitchChainAndSendTransactionFlow(t *testing.T) {
 	// Request to switch ethereum chain
 	expectedChainID, err := chainutils.GetHexChainID(walletCommon.ChainID(walletCommon.EthereumMainnet).String())
 	assert.NoError(t, err)
-	request = fmt.Sprintf("{\"method\": \"wallet_switchEthereumChain\", \"params\": [{\"chainId\": \"%s\"}], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }", expectedChainID)
+	request = fmt.Sprintf("{\"clientId\": \"test-client\", \"method\": \"wallet_switchEthereumChain\", \"params\": [{\"chainId\": \"%s\"}], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }", expectedChainID)
 	response, err = state.api.CallRPC(state.ctx, request)
 	assert.NoError(t, err)
 	assert.Equal(t, expectedChainID, response)
 
 	// Check if the chain was switched
-	request = "{\"method\": \"eth_chainId\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
+	request = "{\"clientId\": \"test-client\", \"method\": \"eth_chainId\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
 	response, err = state.api.CallRPC(state.ctx, request)
 	assert.NoError(t, err)
 	assert.Equal(t, expectedChainID, response)
 
 	// Check the account after switching chain
-	request = "{\"method\": \"eth_accounts\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
+	request = "{\"clientId\": \"test-client\", \"method\": \"eth_accounts\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
 	response, err = state.api.CallRPC(state.ctx, request)
 	assert.NoError(t, err)
 	assert.Equal(t, commands.FormatAccountAddressToResponse(accountAddress), response)
@@ -116,25 +116,25 @@ func TestRequestAccountsSwitchChainAndSendTransactionFlow(t *testing.T) {
 			EIP1559Enabled: false,
 		}, false, false, nil)
 
-	request = fmt.Sprintf("{\"method\": \"eth_sendTransaction\", \"params\":[{\"from\":\"%s\",\"to\":\"0x0200000000000000000000000000000000000000\",\"value\":\"0x12345\",\"data\":\"0x307830\"}], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }", accountAddress.Hex())
+	request = fmt.Sprintf("{\"clientId\": \"test-client\", \"method\": \"eth_sendTransaction\", \"params\":[{\"from\":\"%s\",\"to\":\"0x0200000000000000000000000000000000000000\",\"value\":\"0x12345\",\"data\":\"0x307830\"}], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }", accountAddress.Hex())
 	response, err = state.api.CallRPC(state.ctx, request)
 	assert.NoError(t, err)
 	assert.Equal(t, expectedHash.Hex(), response)
 
 	// Personal sign
-	request = "{\"method\": \"personal_sign\", \"params\":[\"0x506c65617365207369676e2074686973206d65737361676520746f20636f6e6669726d20796f7572206964656e746974792e\",\"0x4B0897b0513FdBeEc7C469D9aF4fA6C0752aBea7\"], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
+	request = "{\"clientId\": \"test-client\", \"method\": \"personal_sign\", \"params\":[\"0x506c65617365207369676e2074686973206d65737361676520746f20636f6e6669726d20796f7572206964656e746974792e\",\"0x4B0897b0513FdBeEc7C469D9aF4fA6C0752aBea7\"], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
 	response, err = state.api.CallRPC(state.ctx, request)
 	assert.NoError(t, err)
 	assert.Equal(t, expectedSignature, response)
 
 	// Revoke permissions
-	request = "{\"method\": \"wallet_revokePermissions\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
+	request = "{\"clientId\": \"test-client\", \"method\": \"wallet_revokePermissions\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
 	response, err = state.api.CallRPC(state.ctx, request)
 	assert.NoError(t, err)
 	assert.Empty(t, response)
 
 	// Check if the account was revoked
-	request = fmt.Sprintf("{\"method\": \"eth_sendTransaction\", \"params\":[{\"from\":\"%s\",\"to\":\"0x0200000000000000000000000000000000000000\",\"value\":\"0x12345\",\"data\":\"0x307830\"}], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }", accountAddress.Hex())
+	request = fmt.Sprintf("{\"clientId\": \"test-client\", \"method\": \"eth_sendTransaction\", \"params\":[{\"from\":\"%s\",\"to\":\"0x0200000000000000000000000000000000000000\",\"value\":\"0x12345\",\"data\":\"0x307830\"}], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }", accountAddress.Hex())
 	response, err = state.api.CallRPC(state.ctx, request)
 	assert.Empty(t, response)
 	assert.Error(t, err)
@@ -150,12 +150,13 @@ func TestForwardedRPCs(t *testing.T) {
 	sharedAccount := types.BytesToAddress(types.FromHex("0x3d0ab2a774b74bb1d36f97700315adf962c69fct"))
 
 	testDAppData := signal.ConnectorDApp{
-		URL:     "https://app.test.org",
-		Name:    "testDAppName",
-		IconURL: "https://app.test.icon.org",
+		URL:      "https://app.test.org",
+		Name:     "testDAppName",
+		IconURL:  "https://app.test.icon.org",
+		ClientID: "test-client",
 	}
 
-	requestJson := "{\"method\": \"eth_blockNumber\", \"params\":[],\"url\":\"https://app.test.org\",\"name\":\"testDAppName\",\"iconUrl\":\"http://testDAppIconUrl\"}"
+	requestJson := "{\"clientId\": \"test-client\", \"method\": \"eth_blockNumber\", \"params\":[],\"url\":\"https://app.test.org\",\"name\":\"testDAppName\",\"iconUrl\":\"http://testDAppIconUrl\"}"
 	request, err := commands.RPCRequestFromJSON(requestJson)
 	assert.NoError(t, err)
 	request.ChainID = 291
@@ -210,7 +211,7 @@ func TestRequestAccountsAfterPermissionsRevokeTest(t *testing.T) {
 			err := json.Unmarshal(evt.Event, &ev)
 			assert.NoError(t, err)
 
-			err = state.api.RequestAccountsAccepted(state.trustedCtx, commands.RequestAccountsAcceptedArgs{
+			err = state.api.RequestAccountsAccepted(state.ctx, commands.RequestAccountsAcceptedArgs{
 				RequestID: ev.RequestID,
 				Account:   accountAddress,
 				ChainID:   0x1,
@@ -225,7 +226,7 @@ func TestRequestAccountsAfterPermissionsRevokeTest(t *testing.T) {
 		dAppPermissionGranted = false
 
 		// Request accounts
-		request := "{\"method\": \"eth_requestAccounts\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
+		request := "{\"clientId\": \"test-client\", \"method\": \"eth_requestAccounts\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
 		response, err := state.api.CallRPC(state.ctx, request)
 		assert.NoError(t, err)
 		assert.Equal(t, commands.FormatAccountAddressToResponse(accountAddress), response)
@@ -233,7 +234,7 @@ func TestRequestAccountsAfterPermissionsRevokeTest(t *testing.T) {
 		assert.Equal(t, false, dAppPermissionRevoked)
 
 		// Revoke permissions
-		request = "{\"method\": \"wallet_revokePermissions\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
+		request = "{\"clientId\": \"test-client\", \"method\": \"wallet_revokePermissions\", \"params\": [], \"url\": \"http://testDAppURL123\", \"name\": \"testDAppName\", \"iconUrl\": \"http://testDAppIconUrl\" }"
 		_, err = state.api.CallRPC(state.ctx, request)
 		assert.NoError(t, err)
 		assert.Equal(t, true, dAppPermissionRevoked)

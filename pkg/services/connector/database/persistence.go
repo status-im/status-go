@@ -72,7 +72,6 @@ func UpsertDApp(db *sql.DB, dApp *DApp) error {
 }
 
 func SelectDApp(db *sql.DB, url string, clientID string) (*DApp, error) {
-	// clientID can be empty for backward compatibility with browser extension
 	normalizedURL := NormalizeURL(url)
 	dApp := &DApp{
 		URL:      normalizedURL,
