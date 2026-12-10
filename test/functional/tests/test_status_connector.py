@@ -43,10 +43,7 @@ class TestStatusConnector:
 
     @pytest.fixture
     def connector(self, backend):
-        client = ConnectorClient(backend.connector_ws_url)
-        client.connect()
-        yield client
-        client.disconnect()
+        return ConnectorClient(backend)
 
     @pytest.fixture
     def wallet_account(self, backend):

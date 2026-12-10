@@ -1,10 +1,14 @@
 import json
 import logging
-import requests
+import queue
+import threading
+import uuid
 from typing import Any, Dict
-import websocket
-from websocket import WebSocket
-from websocket import create_connection
+
+from clients.api import ApiResponseError
+from clients.rpc import RpcClient
+
+DAPP_BROWSER_CLIENT_ID = "status-desktop/dapp-browser"
 
 
 class ConnectorApiError(Exception):
@@ -14,37 +18,19 @@ class ConnectorApiError(Exception):
 
 
 class ConnectorClient:
-    def __init__(self, url: str):
-        self.url = url
-        self.ws_conn: WebSocket | None = None
+    """A dApp as the in-app browser presents it: its requests go through connector_callRPC."""
+
+    def __init__(self, rpc_client: RpcClient, client_id: str = DAPP_BROWSER_CLIENT_ID):
+        self.rpc_client = rpc_client
+        self.client_id = client_id
+        self.name = f"status-go-functional-tests-{uuid.uuid4().hex[:8]}"
         self._request_id = 0
-        self.wrapped_request_id = 0
-        self.name = ""
+        self._responses: queue.Queue = queue.Queue()
 
     @property
     def request_id(self) -> int:
         self._request_id += 1
         return self._request_id
-
-    def connect(self):
-        http_url = self.url.replace("ws", "http")
-        logging.debug(f"ConnectorClient: sending initial HEAD request to {http_url}")
-        response = requests.head(http_url, timeout=5)
-        assert response.status_code == 404
-
-        logging.debug(f"ConnectorClient: connecting to {self.url}")
-        origin = "https://www.example.com"  # At the moment all origins are allowed
-        self.ws_conn = create_connection(self.url, origin=origin)
-        assert self.ws_conn is not None
-        assert self.ws_conn.sock is not None
-
-        # Use a random name for dApp name
-        port = self.ws_conn.sock.getsockname()[1]
-        self.name = f"status-go-functional-tests-{port}"
-
-    def disconnect(self):
-        if self.ws_conn is not None:
-            self.ws_conn.close()
 
     def eth_chain_id(self):
         self._send("eth_chainId")
@@ -82,12 +68,10 @@ class ConnectorClient:
     def wallet_revoke_permissions(self):
         self._send("wallet_revokePermissions")
 
-    def eth_chain_id_with_client_id(self, client_id: str):
-        self._send("eth_chainId", client_id=client_id)
+    def eth_chain_id_without_client_id(self):
+        self._send("eth_chainId", client_id="")
 
     def _send(self, method, params=None, client_id=None):
-        assert self.ws_conn is not None
-
         request_id = self.request_id
         request = {
             "jsonrpc": "2.0",
@@ -95,11 +79,10 @@ class ConnectorClient:
             "name": self.name,
             "url": "http://localhost/",
             "method": method,
+            "clientId": self.client_id if client_id is None else client_id,
         }
         if params is not None:
             request["params"] = params
-        if client_id is not None:
-            request["clientId"] = client_id
 
         wrapped_request = {
             "jsonrpc": "2.0",
@@ -108,14 +91,24 @@ class ConnectorClient:
             "params": [json.dumps(request)],
         }
 
-        logging.debug(f"Sending Connector request with data: {json.dumps(wrapped_request, sort_keys=True)}")
-        self.ws_conn.send(json.dumps(wrapped_request), websocket.ABNF.OPCODE_TEXT)
+        # A request that needs the user's answer blocks until it gets one.
+        threading.Thread(target=self._call, args=(wrapped_request,), daemon=True).start()
 
-    def receive(self):
-        assert self.ws_conn is not None
-        response = self.ws_conn.recv()
+    def _call(self, wrapped_request):
+        logging.debug(f"Sending Connector request with data: {json.dumps(wrapped_request, sort_keys=True)}")
+        try:
+            response = self.rpc_client.api_request_json("CallRPC", wrapped_request)
+        except ApiResponseError as error:
+            response = error.payload
+        except Exception as error:
+            response = error
+        self._responses.put(response)
+
+    def receive(self, timeout=60):
+        response = self._responses.get(timeout=timeout)
+        if isinstance(response, Exception):
+            raise response
         logging.debug(f"Got Connector response: {json.dumps(response, sort_keys=True)}")
-        response = json.loads(response)
         error = response.get("error")
         if error is not None:
             raise ConnectorApiError(error["message"], error["code"])
