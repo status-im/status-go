@@ -4876,7 +4876,6 @@ func (s *MessengerCommunitiesSuite) TestAliceDoesNotReceiveMentionWhenSpectating
 // this test simulate the scenario, when we are leaving the community and after the leave
 // receiving outdated COMMUNITY_REQUEST_TO_JOIN_RESPONSE and joining the community again
 func (s *MessengerCommunitiesSuite) TestAliceDidNotProcessOutdatedCommunityRequestToJoinResponse() {
-	s.T().Skip("flaky test, tracked in https://github.com/status-im/status-go/issues/7791")
 
 	community, _ := s.createCommunity()
 
@@ -4903,8 +4902,13 @@ func (s *MessengerCommunitiesSuite) TestAliceDidNotProcessOutdatedCommunityReque
 	descriptionMessage, err := community.ToProtocolMessageBytes()
 	s.Require().NoError(err)
 
+	// Replay the response at the second of Alice's request: the community clock moves on when she leaves.
+	requestToJoin, err := s.alice.communitiesManager.GetRequestToJoin(
+		communities.CalculateRequestID(s.alice.IdentityPublicKeyString(), community.ID()))
+	s.Require().NoError(err)
+
 	requestToJoinResponse := &protobuf.CommunityRequestToJoinResponse{
-		Clock:                               community.Clock(),
+		Clock:                               requestToJoin.Clock * 1000,
 		Accepted:                            true,
 		CommunityId:                         community.ID(),
 		Grant:                               grant,

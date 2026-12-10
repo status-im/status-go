@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 	"go.uber.org/zap"
@@ -1701,7 +1702,6 @@ func (s *MessengerContactRequestSuite) unblockContactAndSync(alice1 *Messenger, 
 }
 
 func (s *MessengerContactRequestSuite) TestBlockedContactSyncing() {
-	s.T().Skip("flaky test, tracked in https://github.com/status-im/status-go/issues/7791")
 
 	// Setup Bob
 	bob := s.newMessenger()
@@ -1776,6 +1776,61 @@ func (s *MessengerContactRequestSuite) TestCannotSendContactRequestToSelf() {
 	pendingRequests, _, err := s.m.PendingContactRequests("", 10)
 	s.Require().NoError(err)
 	s.Require().Len(pendingRequests, 0)
+}
+
+// A paired device whose clock is behind ours blocks and then unblocks a contact.
+// The unblock must win, so the block has to keep that device's clock.
+func (s *MessengerContactRequestSuite) TestSyncInstallationContactV2_UnblockFromDeviceWithSlowerClock() {
+	contactKey, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+	contactID := cryptotypes.EncodeHex(crypto.FromECDSAPub(&contactKey.PublicKey))
+
+	clock := uint64(time.Now().UnixMilli()) - 60_000
+	handle := func(sync *protobuf.SyncInstallationContactV2) {
+		sync.Id = contactID
+		sync.LastUpdated = clock
+		err := s.m.HandleSyncInstallationContactV2(context.Background(), s.m.buildMessageState(), sync, nil)
+		s.Require().NoError(err)
+	}
+
+	handle(&protobuf.SyncInstallationContactV2{
+		Added:                     true,
+		HasAddedUs:                true,
+		ContactRequestLocalState:  int64(contacts.ContactRequestStateSent),
+		ContactRequestLocalClock:  int64(clock),
+		ContactRequestRemoteState: int64(contacts.ContactRequestStateReceived),
+		ContactRequestRemoteClock: int64(clock),
+		LastUpdatedLocally:        clock,
+	})
+
+	clock += 10
+	handle(&protobuf.SyncInstallationContactV2{
+		Blocked:                   true,
+		Removed:                   true,
+		ContactRequestLocalState:  int64(contacts.ContactRequestStateDismissed),
+		ContactRequestLocalClock:  int64(clock),
+		ContactRequestRemoteState: int64(contacts.ContactRequestStateReceived),
+		ContactRequestRemoteClock: int64(clock),
+		LastUpdatedLocally:        clock,
+	})
+	contact, ok := s.m.allContacts.Load(contactID)
+	s.Require().True(ok)
+	s.Require().True(contact.Blocked)
+
+	clock += 10
+	handle(&protobuf.SyncInstallationContactV2{
+		Removed:                   true,
+		ContactRequestLocalState:  int64(contacts.ContactRequestStateNone),
+		ContactRequestLocalClock:  int64(clock),
+		ContactRequestRemoteState: int64(contacts.ContactRequestStateNone),
+		ContactRequestRemoteClock: int64(clock),
+		LastUpdatedLocally:        clock,
+	})
+	contact, ok = s.m.allContacts.Load(contactID)
+	s.Require().True(ok)
+	s.Require().False(contact.Blocked)
+	s.Require().Equal(contacts.ContactRequestStateNone, contact.ContactRequestLocalState)
+	s.Require().Equal(contacts.ContactRequestStateNone, contact.ContactRequestRemoteState)
 }
 
 func (s *MessengerContactRequestSuite) TestSyncInstallationContactV2_IgnoresNonCanonicalSelfID() {
