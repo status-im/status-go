@@ -346,3 +346,31 @@ func (s *EncryptionServiceMultiDeviceSuite) TestMaxDevicesRefreshedBundle() {
 	s.Require().NotNil(payload["alice3"])
 	s.Require().NotNil(payload["alice4"])
 }
+
+// A freshly paired installation has no prekey bundle yet, so nothing can be
+// encrypted for it. The message must not be reported as built, otherwise it
+// is sent as an empty envelope and silently dropped by the receiver.
+func (s *EncryptionServiceMultiDeviceSuite) TestBuildInstallationMessageWithoutBundle() {
+	aliceKey := s.services[aliceUser].key
+	alice1 := s.services[aliceUser].services[0]
+	alice2 := s.services[aliceUser].services[1]
+
+	installation := &multidevice.Installation{ID: "alice2", Version: protocolVersion}
+	payload := []byte("sync-setting")
+
+	// Alice1 only knows about alice2's installation id, not its bundle
+	spec, err := alice1.BuildInstallationMessage(aliceKey, []*multidevice.Installation{installation}, payload)
+	s.Require().Error(err)
+	s.Require().Nil(spec)
+
+	// Once the bundle arrives the same message can be built
+	alice2Bundle, err := alice2.GetBundle(aliceKey)
+	s.Require().NoError(err)
+	_, err = alice1.ProcessPublicBundle(aliceKey, alice2Bundle)
+	s.Require().NoError(err)
+	s.Require().NoError(alice1.EnableInstallation(&aliceKey.PublicKey, "alice2"))
+
+	spec, err = alice1.BuildInstallationMessage(aliceKey, []*multidevice.Installation{installation}, payload)
+	s.Require().NoError(err)
+	s.Require().NotNil(spec.Message.GetEncryptedMessage()["alice2"])
+}

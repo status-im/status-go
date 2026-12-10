@@ -216,7 +216,15 @@ func (p *Protocol) BuildInstallationMessage(identity *ecdsa.PrivateKey, installa
 	if len(installations) == 0 {
 		return nil, ErrDeviceNotFound
 	}
-	return p.buildEncryptedMessage(identity, &identity.PublicKey, installations, payload)
+	spec, err := p.buildEncryptedMessage(identity, &identity.PublicKey, installations, payload)
+	if err != nil {
+		return nil, err
+	}
+	// Without any payload the receiver would silently drop the message
+	if len(spec.Message.GetEncryptedMessage()) == 0 {
+		return nil, ErrNoBundleForInstallation
+	}
+	return spec, nil
 }
 
 func (p *Protocol) buildEncryptedMessage(myIdentityKey *ecdsa.PrivateKey, publicKey *ecdsa.PublicKey, activeInstallations []*multidevice.Installation, payload []byte) (*ProtocolMessageSpec, error) {
