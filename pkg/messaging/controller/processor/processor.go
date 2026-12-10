@@ -370,6 +370,12 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 		m.TransportLayer.Hash,
 	)
 
+	// Bundles are saved before decryption, so they count even if the payload
+	// could not be decrypted (e.g. an empty envelope from a freshly paired device).
+	if id, ok := ownInstallationWithBundle(&protocolMessage, m.SigPubKey(), &r.identity.PublicKey, r.stack.Encryption.GetMultiDevice().InstallationID(), err); ok {
+		r.stack.Reliability.ReportInstallationOnline(id)
+	}
+
 	switch err {
 	case nil:
 		m.EncryptionLayer.Payload = response.DecryptedMessage
@@ -377,14 +383,6 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 		m.EncryptionLayer.HashRatchetGroupID = response.HashRatchetGroupID
 		m.EncryptionLayer.Installations = adapters.FromEncryptionInstallations(response.Installations)
 		m.EncryptionLayer.HashRatchetInfo = adapters.FromEncryptionHashRatchets(response.HashRatchetInfo)
-
-		// A bundle from one of our own installations makes pending sends that
-		// failed for lack of it deliverable, so don't wait for the retry backoff.
-		if installationID := protocolMessage.GetInstallationId(); installationID != "" &&
-			len(protocolMessage.GetBundles()) > 0 &&
-			m.SigPubKey() != nil && m.SigPubKey().Equal(&r.identity.PublicKey) {
-			r.stack.Reliability.ReportInstallationOnline(installationID)
-		}
 
 		err := r.ProcessSharedSecrets(response.SharedSecrets)
 		if err != nil {
@@ -403,6 +401,29 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 	}
 
 	return err
+}
+
+// ownInstallationWithBundle returns the ID of another installation of ours whose
+// prekey bundle was just imported, which makes pending sends to it deliverable.
+// Our own published envelopes are received back and must not count.
+func ownInstallationWithBundle(
+	pm *encryption.ProtocolMessage,
+	sender, identity *ecdsa.PublicKey,
+	localInstallationID string,
+	handleErr error,
+) (string, bool) {
+	id := pm.GetInstallationId()
+	if id == "" || id == localInstallationID || len(pm.GetBundles()) == 0 ||
+		sender == nil || !sender.Equal(identity) {
+		return "", false
+	}
+	// Any other error may mean the bundle was rejected
+	if handleErr != nil &&
+		!errors.Is(handleErr, encryption.ErrNoPayload) &&
+		!errors.Is(handleErr, encryption.ErrNotPairedDevice) {
+		return "", false
+	}
+	return id, true
 }
 
 func (r *Processor) processSDSLayer(msg *messagingtypes.Message) error {
