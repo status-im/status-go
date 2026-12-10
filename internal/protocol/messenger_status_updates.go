@@ -128,6 +128,12 @@ func (m *Messenger) sendCurrentUserStatus(ctx context.Context) {
 }
 
 func (m *Messenger) sendCurrentUserStatusToCommunity(ctx context.Context, community *communities.Community) error {
+	return m.whenStarted(ctx, func(ctx context.Context) error {
+		return m.sendCurrentUserStatusToCommunityNow(ctx, community)
+	})
+}
+
+func (m *Messenger) sendCurrentUserStatusToCommunityNow(ctx context.Context, community *communities.Community) error {
 	logger := m.logger.Named("sendCurrentUserStatusToCommunity")
 
 	ctx, span := m.tracer.Start(ctx, "Messenger.sendCurrentUserStatusToCommunity",
@@ -136,11 +142,6 @@ func (m *Messenger) sendCurrentUserStatusToCommunity(ctx context.Context, commun
 		),
 	)
 	defer span.End()
-
-	// Start broadcasts the status to every joined community.
-	if !m.started {
-		return nil
-	}
 
 	shouldBroadcastUserStatus, err := m.settings.ShouldBroadcastUserStatus()
 	if err != nil {

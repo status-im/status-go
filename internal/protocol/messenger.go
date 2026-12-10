@@ -144,6 +144,9 @@ type Messenger struct {
 	httpServer                 *media.Server
 
 	started           bool
+	sendsMu           sync.Mutex
+	sendsStarted      bool
+	pendingSends      []func(context.Context) error
 	paused            atomic.Bool
 	quit              chan struct{}
 	ctx               context.Context
@@ -796,7 +799,44 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 	if featureflags.EnableSDSPeriodicSync {
 		m.startSDSPeriodicSync()
 	}
+
+	m.startPendingSends()
 	return response, nil
+}
+
+// whenStarted runs send with ctx now if the messenger has started. Otherwise it
+// runs send with the messenger's context once Start completes, and returns nil.
+func (m *Messenger) whenStarted(ctx context.Context, send func(context.Context) error) error {
+	m.sendsMu.Lock()
+	if !m.sendsStarted {
+		m.pendingSends = append(m.pendingSends, send)
+		m.sendsMu.Unlock()
+		return nil
+	}
+	m.sendsMu.Unlock()
+	return send(ctx)
+}
+
+func (m *Messenger) startPendingSends() {
+	m.sendsMu.Lock()
+	m.sendsStarted = true
+	pending := m.pendingSends
+	m.pendingSends = nil
+	m.sendsMu.Unlock()
+
+	if len(pending) == 0 {
+		return
+	}
+	m.shutdownWaitGroup.Add(1)
+	go func() {
+		defer panics.LogOnPanic()
+		defer m.shutdownWaitGroup.Done()
+		for _, send := range pending {
+			if err := send(m.ctx); err != nil {
+				m.logger.Warn("failed to send a message deferred until start", zap.Error(err))
+			}
+		}
+	}()
 }
 
 func (m *Messenger) startHistoryArchivesImportLoop() {
@@ -913,11 +953,12 @@ func (m *Messenger) buildContactCodeAdvertisement() (*protobuf.ContactCodeAdvert
 // publishContactCode sends a public message wrapped in the encryption
 // layer, which will propagate our bundle
 func (m *Messenger) publishContactCode() error {
-	// Published once the messenger, started, goes online.
-	if !m.started {
-		m.shouldPublishContactCode = true
-		return nil
-	}
+	return m.whenStarted(context.Background(), func(context.Context) error {
+		return m.sendContactCode()
+	})
+}
+
+func (m *Messenger) sendContactCode() error {
 	m.logger.Debug("sending contact code")
 
 	ctx, span := m.tracer.Start(context.Background(), "Messenger.publishContactCode")
@@ -1711,6 +1752,9 @@ func (m *Messenger) Shutdown() (err error) {
 		}
 	}
 	m.started = false
+	m.sendsMu.Lock()
+	m.sendsStarted = false
+	m.sendsMu.Unlock()
 	_ = m.logger.Sync()
 	return
 }
@@ -1849,19 +1893,17 @@ func (m *Messenger) HasPairedDevices() bool {
 
 // sendToPairedDevices will check if we have any paired devices and send to them if necessary
 func (m *Messenger) sendToPairedDevices(ctx context.Context, spec common.RawMessage) error {
-	// Before Start, there is no node to send through.
-	if !m.started {
-		return nil
-	}
-	hasPairedDevices := m.hasPairedDevices()
-	// We send a message to any paired device
-	if hasPairedDevices {
-		_, err := m.sender.SendPrivate(ctx, &m.identity.PublicKey, &spec)
-		if err != nil {
-			return err
+	return m.whenStarted(ctx, func(ctx context.Context) error {
+		hasPairedDevices := m.hasPairedDevices()
+		// We send a message to any paired device
+		if hasPairedDevices {
+			_, err := m.sender.SendPrivate(ctx, &m.identity.PublicKey, &spec)
+			if err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func (m *Messenger) dispatchPairInstallationMessage(ctx context.Context, spec common.RawMessage) (common.RawMessage, error) {
