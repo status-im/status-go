@@ -15,11 +15,6 @@ import (
 	persistence "github.com/status-im/status-go/pkg/services/connector/database"
 )
 
-// The API methods a caller outside the process may reach.
-var methodsOpenToUntrustedCallers = map[string]bool{
-	"CallRPC": true,
-}
-
 func TestAPIRejectsUntrustedCallers(t *testing.T) {
 	state := setupTests(t)
 	contextType := reflect.TypeOf((*context.Context)(nil)).Elem()
@@ -27,9 +22,6 @@ func TestAPIRejectsUntrustedCallers(t *testing.T) {
 	api := reflect.ValueOf(state.api)
 	for i := 0; i < api.NumMethod(); i++ {
 		name := api.Type().Method(i).Name
-		if methodsOpenToUntrustedCallers[name] {
-			continue
-		}
 		method := api.Method(i)
 
 		t.Run(name, func(t *testing.T) {
@@ -38,7 +30,7 @@ func TestAPIRejectsUntrustedCallers(t *testing.T) {
 				"the method takes no context, so it cannot tell who calls it")
 
 			args := make([]reflect.Value, signature.NumIn())
-			args[0] = reflect.ValueOf(state.ctx)
+			args[0] = reflect.ValueOf(state.untrustedCtx)
 			for j := 1; j < signature.NumIn(); j++ {
 				args[j] = reflect.Zero(signature.In(j))
 			}
@@ -67,7 +59,7 @@ func TestGetWCActiveSessionsOmitsSessionKey(t *testing.T) {
 	err = persistence.UpsertWCSession(state.walletDb, "topic", "{}", now+3600, "pairing-topic", "https://dapp.test", symKey, now)
 	require.NoError(t, err)
 
-	sessions, err := state.api.GetWCActiveSessions(state.trustedCtx, now)
+	sessions, err := state.api.GetWCActiveSessions(state.ctx, now)
 	require.NoError(t, err)
 	require.Len(t, sessions, 1)
 

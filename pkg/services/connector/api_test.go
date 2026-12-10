@@ -14,7 +14,7 @@ import (
 	"github.com/status-im/status-go/pkg/services/networks"
 )
 
-func TestCallRPC_UntrustedConnection(t *testing.T) {
+func TestCallRPC_RequestWithoutDAppData(t *testing.T) {
 	state := setupTests(t)
 
 	tests := []struct {
@@ -22,42 +22,30 @@ func TestCallRPC_UntrustedConnection(t *testing.T) {
 		expectError error
 	}{
 		{
-			request:     "{\"method\": \"eth_chainId\", \"params\": []}",
+			request:     "{\"clientId\": \"test-client\", \"method\": \"eth_chainId\", \"params\": []}",
 			expectError: commands.ErrRequestMissingDAppData,
 		},
 		{
-			request:     "{\"method\": \"eth_accounts\", \"params\": []}",
+			request:     "{\"clientId\": \"test-client\", \"method\": \"eth_accounts\", \"params\": []}",
 			expectError: commands.ErrRequestMissingDAppData,
 		},
 		{
-			request:     "{\"method\": \"eth_requestAccounts\", \"params\": []}",
+			request:     "{\"clientId\": \"test-client\", \"method\": \"eth_requestAccounts\", \"params\": []}",
 			expectError: commands.ErrRequestMissingDAppData,
 		},
 		{
-			request:     "{\"method\": \"eth_sendTransaction\", \"params\": []}",
+			request:     "{\"clientId\": \"test-client\", \"method\": \"eth_sendTransaction\", \"params\": []}",
 			expectError: commands.ErrRequestMissingDAppData,
 		},
 		{
-			request:     "{\"method\": \"wallet_switchEthereumChain\", \"params\": []}",
+			request:     "{\"clientId\": \"test-client\", \"method\": \"wallet_switchEthereumChain\", \"params\": []}",
 			expectError: commands.ErrRequestMissingDAppData,
-		},
-		{
-			request: `{
-				"method": "eth_chainId",
-				"params": [],
-				"url": "https://example.com",
-				"name": "Example DApp",
-				"iconUrl": "https://example.com/icon.png",
-				"clientId": "wallet-connect"
-			}`,
-			expectError: ErrCannotOverrideClientIDForUntrustedConnection,
 		},
 	}
 
-	ctx := WithConnectionType(context.Background(), ConnectionTypeUntrusted)
 	for _, tt := range tests {
 		t.Run(tt.request, func(t *testing.T) {
-			_, err := state.api.CallRPC(ctx, tt.request)
+			_, err := state.api.CallRPC(state.ctx, tt.request)
 			require.Error(t, err)
 			require.Equal(t, tt.expectError, err)
 		})
@@ -131,26 +119,10 @@ func TestCallRPC_WalletGetCapabilities(t *testing.T) {
 	require.Contains(t, err.Error(), "not allowed")
 }
 
-func TestChangeAccount_UntrustedConnection(t *testing.T) {
-	state := setupTests(t)
-
-	// Test untrusted connection (HTTP)
-	ctx := WithConnectionType(context.Background(), ConnectionTypeUntrusted)
-
-	args := commands.ChangeAccountArgs{
-		URL:      "https://example.com",
-		ClientID: "test-client",
-	}
-
-	err := state.api.ChangeAccount(ctx, args)
-	require.Error(t, err)
-	require.Equal(t, ErrNotAllowedForUntrustedConnection, err)
-}
-
 func TestCallRPC_MethodNotAllowed(t *testing.T) {
 	state := setupTests(t)
 
-	ctx := WithConnectionType(context.Background(), ConnectionTypeUntrusted)
+	ctx := WithConnectionType(context.Background(), ConnectionTypeTrusted)
 
 	// Test a method that's not in the allowed list
 	request := `{
@@ -158,7 +130,8 @@ func TestCallRPC_MethodNotAllowed(t *testing.T) {
 		"params": [],
 		"url": "https://example.com",
 		"name": "Example DApp",
-		"iconUrl": "https://example.com/icon.png"
+		"iconUrl": "https://example.com/icon.png",
+		"clientId": "test-client"
 	}`
 
 	result, err := state.api.CallRPC(ctx, request)
@@ -170,7 +143,7 @@ func TestCallRPC_MethodNotAllowed(t *testing.T) {
 func TestCallRPC_InvalidJSON(t *testing.T) {
 	state := setupTests(t)
 
-	ctx := WithConnectionType(context.Background(), ConnectionTypeUntrusted)
+	ctx := WithConnectionType(context.Background(), ConnectionTypeTrusted)
 
 	request := `invalid json`
 
@@ -182,7 +155,7 @@ func TestCallRPC_InvalidJSON(t *testing.T) {
 func TestRecallDAppPermission_Deprecated(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.RecallDAppPermission(state.trustedCtx, "https://example.com")
+	err := state.api.RecallDAppPermission(state.ctx, "https://example.com")
 	// Error is expected when dApp doesn't exist
 	require.Error(t, err)
 }
@@ -190,7 +163,7 @@ func TestRecallDAppPermission_Deprecated(t *testing.T) {
 func TestGetPermittedDAppsList(t *testing.T) {
 	state := setupTests(t)
 
-	dapps, err := state.api.GetPermittedDAppsList(state.trustedCtx)
+	dapps, err := state.api.GetPermittedDAppsList(state.ctx)
 	require.NoError(t, err)
 	require.Empty(t, dapps)
 }
@@ -229,20 +202,11 @@ func TestDeleteEphemeralDApps(t *testing.T) {
 	require.Nil(t, gotEphemeral)
 }
 
-func TestDeleteEphemeralDApps_UntrustedConnection(t *testing.T) {
-	state := setupTests(t)
-
-	ctx := WithConnectionType(context.Background(), ConnectionTypeUntrusted)
-	err := state.api.DeleteEphemeralDApps(ctx)
-	require.Error(t, err)
-	require.Equal(t, ErrNotAllowedForUntrustedConnection, err)
-}
-
 func TestGetWCActiveSessions(t *testing.T) {
 	state := setupTests(t)
 
 	// Empty initially
-	sessions, err := state.api.GetWCActiveSessions(state.trustedCtx, 0)
+	sessions, err := state.api.GetWCActiveSessions(state.ctx, 0)
 	require.NoError(t, err)
 	require.Empty(t, sessions)
 
@@ -255,7 +219,7 @@ func TestGetWCActiveSessions(t *testing.T) {
 	require.NoError(t, persistence.UpsertWCSession(state.walletDb, "topic1", `{"session":"data"}`, 9999999999, "pairing1", dappURL, "symkey", 100))
 
 	// Now should return the session
-	sessions, err = state.api.GetWCActiveSessions(state.trustedCtx, 0)
+	sessions, err = state.api.GetWCActiveSessions(state.ctx, 0)
 	require.NoError(t, err)
 	require.Len(t, sessions, 1)
 	require.Equal(t, "topic1", sessions[0].Topic)
@@ -265,7 +229,7 @@ func TestDisconnectWCSession(t *testing.T) {
 	state := setupTests(t)
 
 	// Disconnect non-existent session is idempotent
-	err := state.api.DisconnectWCSession(state.trustedCtx, "non-existent-topic")
+	err := state.api.DisconnectWCSession(state.ctx, "non-existent-topic")
 	require.NoError(t, err)
 
 	// Insert WC session and DApp
@@ -280,7 +244,7 @@ func TestDisconnectWCSession(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, session)
 
-	err = state.api.DisconnectWCSession(state.trustedCtx, "topic-disconnect")
+	err = state.api.DisconnectWCSession(state.ctx, "topic-disconnect")
 	require.NoError(t, err)
 
 	session, err = persistence.SelectWCSession(state.walletDb, "topic-disconnect")
@@ -291,7 +255,7 @@ func TestDisconnectWCSession(t *testing.T) {
 func TestUpdateWCSessionChains_EmptyChains(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.UpdateWCSessionChains(state.trustedCtx, "some-topic", "0x1234", []uint64{})
+	err := state.api.UpdateWCSessionChains(state.ctx, "some-topic", "0x1234", []uint64{})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "chains must not be empty")
 }
@@ -299,7 +263,7 @@ func TestUpdateWCSessionChains_EmptyChains(t *testing.T) {
 func TestUpdateWCSessionChains_SessionNotFound(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.UpdateWCSessionChains(state.trustedCtx, "non-existent-topic", "0x1234", []uint64{1})
+	err := state.api.UpdateWCSessionChains(state.ctx, "non-existent-topic", "0x1234", []uint64{1})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "session not found")
 }
@@ -315,7 +279,7 @@ func TestUpdateWCSessionChains_InvalidSessionJSON(t *testing.T) {
 	// Store invalid JSON as session data
 	require.NoError(t, persistence.UpsertWCSession(state.walletDb, "topic-update-invalid", `not-valid-json`, 9999999999, "pairing1", dappURL, "symkey", 100))
 
-	err := state.api.UpdateWCSessionChains(state.trustedCtx, "topic-update-invalid", "0x1234", []uint64{1})
+	err := state.api.UpdateWCSessionChains(state.ctx, "topic-update-invalid", "0x1234", []uint64{1})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "failed to parse session")
 }
@@ -323,7 +287,7 @@ func TestUpdateWCSessionChains_InvalidSessionJSON(t *testing.T) {
 func TestEmitWCSessionEvent_InvalidDataJSON(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.EmitWCSessionEvent(state.trustedCtx, "some-topic", "accountsChanged", "invalid-json", "eip155:1")
+	err := state.api.EmitWCSessionEvent(state.ctx, "some-topic", "accountsChanged", "invalid-json", "eip155:1")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "invalid dataJSON")
 }
@@ -332,7 +296,7 @@ func TestEmitWCSessionEvent_EmptyDataJSON(t *testing.T) {
 	state := setupTests(t)
 
 	// Empty dataJSON should not fail on JSON parsing, but session won't be found
-	err := state.api.EmitWCSessionEvent(state.trustedCtx, "non-existent-topic", "accountsChanged", "", "eip155:1")
+	err := state.api.EmitWCSessionEvent(state.ctx, "non-existent-topic", "accountsChanged", "", "eip155:1")
 	require.Error(t, err)
 	require.ErrorIs(t, err, walletconnect.ErrSessionNotFound)
 }
@@ -340,7 +304,7 @@ func TestEmitWCSessionEvent_EmptyDataJSON(t *testing.T) {
 func TestEmitWCSessionEvent_SessionNotFound(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.EmitWCSessionEvent(state.trustedCtx, "non-existent-topic", "chainChanged", `{"chainId":"0x1"}`, "eip155:1")
+	err := state.api.EmitWCSessionEvent(state.ctx, "non-existent-topic", "chainChanged", `{"chainId":"0x1"}`, "eip155:1")
 	require.Error(t, err)
 	require.ErrorIs(t, err, walletconnect.ErrSessionNotFound)
 }
@@ -348,7 +312,7 @@ func TestEmitWCSessionEvent_SessionNotFound(t *testing.T) {
 func TestApproveWCSession_InvalidAccount(t *testing.T) {
 	state := setupTests(t)
 
-	_, err := state.api.ApproveWCSession(state.trustedCtx, "proposal1", "not-an-address", "https://dapp.com", "DApp", "", []uint64{1})
+	_, err := state.api.ApproveWCSession(state.ctx, "proposal1", "not-an-address", "https://dapp.com", "DApp", "", []uint64{1})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "invalid account address")
 }
@@ -356,7 +320,7 @@ func TestApproveWCSession_InvalidAccount(t *testing.T) {
 func TestApproveWCSession_EmptyChains(t *testing.T) {
 	state := setupTests(t)
 
-	_, err := state.api.ApproveWCSession(state.trustedCtx, "proposal1", "0x1234567890abcdef1234567890abcdef12345678", "https://dapp.com", "DApp", "", []uint64{})
+	_, err := state.api.ApproveWCSession(state.ctx, "proposal1", "0x1234567890abcdef1234567890abcdef12345678", "https://dapp.com", "DApp", "", []uint64{})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "supportedChains must not be empty")
 }
@@ -364,7 +328,7 @@ func TestApproveWCSession_EmptyChains(t *testing.T) {
 func TestApproveWCSession_ProposalNotFound(t *testing.T) {
 	state := setupTests(t)
 
-	_, err := state.api.ApproveWCSession(state.trustedCtx, "non-existent-proposal", "0x1234567890abcdef1234567890abcdef12345678", "https://dapp.com", "DApp", "", []uint64{1})
+	_, err := state.api.ApproveWCSession(state.ctx, "non-existent-proposal", "0x1234567890abcdef1234567890abcdef12345678", "https://dapp.com", "DApp", "", []uint64{1})
 	require.Error(t, err)
 	require.ErrorIs(t, err, walletconnect.ErrProposalNotFound)
 }
@@ -372,7 +336,7 @@ func TestApproveWCSession_ProposalNotFound(t *testing.T) {
 func TestRejectWCSession_ProposalNotFound(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.RejectWCSession(state.trustedCtx, "non-existent-proposal")
+	err := state.api.RejectWCSession(state.ctx, "non-existent-proposal")
 	require.Error(t, err)
 	require.ErrorIs(t, err, walletconnect.ErrProposalNotFound)
 }
@@ -380,7 +344,7 @@ func TestRejectWCSession_ProposalNotFound(t *testing.T) {
 func TestApproveWCSessionRequest_InvalidRequestID(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.ApproveWCSessionRequest(state.trustedCtx, "some-topic", "not-a-number", "0xsignature")
+	err := state.api.ApproveWCSessionRequest(state.ctx, "some-topic", "not-a-number", "0xsignature")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "invalid request ID")
 }
@@ -388,7 +352,7 @@ func TestApproveWCSessionRequest_InvalidRequestID(t *testing.T) {
 func TestApproveWCSessionRequest_SessionNotFound(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.ApproveWCSessionRequest(state.trustedCtx, "non-existent-topic", "12345", "0xsignature")
+	err := state.api.ApproveWCSessionRequest(state.ctx, "non-existent-topic", "12345", "0xsignature")
 	require.Error(t, err)
 	require.ErrorIs(t, err, walletconnect.ErrSessionNotFound)
 }
@@ -396,7 +360,7 @@ func TestApproveWCSessionRequest_SessionNotFound(t *testing.T) {
 func TestRejectWCSessionRequest_InvalidRequestID(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.RejectWCSessionRequest(state.trustedCtx, "some-topic", "not-a-number", 4001, "User rejected")
+	err := state.api.RejectWCSessionRequest(state.ctx, "some-topic", "not-a-number", 4001, "User rejected")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "invalid request ID")
 }
@@ -404,7 +368,7 @@ func TestRejectWCSessionRequest_InvalidRequestID(t *testing.T) {
 func TestRejectWCSessionRequest_SessionNotFound(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.RejectWCSessionRequest(state.trustedCtx, "non-existent-topic", "12345", 4001, "User rejected")
+	err := state.api.RejectWCSessionRequest(state.ctx, "non-existent-topic", "12345", 4001, "User rejected")
 	require.Error(t, err)
 	require.ErrorIs(t, err, walletconnect.ErrSessionNotFound)
 }
@@ -412,7 +376,7 @@ func TestRejectWCSessionRequest_SessionNotFound(t *testing.T) {
 func TestPairWalletConnect_InvalidURI(t *testing.T) {
 	state := setupTests(t)
 
-	err := state.api.PairWalletConnect(state.trustedCtx, "not-a-valid-wc-uri")
+	err := state.api.PairWalletConnect(state.ctx, "not-a-valid-wc-uri")
 	require.Error(t, err)
 }
 
@@ -420,7 +384,7 @@ func TestUpdateWCSessionChains_NilClient(t *testing.T) {
 	state := setupTests(t)
 	state.service.wcClient.Store(nil)
 
-	err := state.api.UpdateWCSessionChains(state.trustedCtx, "some-topic", "0x1234", []uint64{1})
+	err := state.api.UpdateWCSessionChains(state.ctx, "some-topic", "0x1234", []uint64{1})
 	require.Error(t, err)
 	require.ErrorIs(t, err, commands.ErrWCClientNotInitialized)
 }
@@ -429,7 +393,7 @@ func TestEmitWCSessionEvent_NilClient(t *testing.T) {
 	state := setupTests(t)
 	state.service.wcClient.Store(nil)
 
-	err := state.api.EmitWCSessionEvent(state.trustedCtx, "some-topic", "accountsChanged", "", "eip155:1")
+	err := state.api.EmitWCSessionEvent(state.ctx, "some-topic", "accountsChanged", "", "eip155:1")
 	require.Error(t, err)
 	require.ErrorIs(t, err, commands.ErrWCClientNotInitialized)
 }

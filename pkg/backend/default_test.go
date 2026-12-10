@@ -76,7 +76,7 @@ func TestDefaultNodeConfigSetsLogosStorageDefaults(t *testing.T) {
 	require.Equal(t, []string{bootstrapNode}, nodeConfig.LogosStorageConfig.NodeConfig.BootstrapNodes)
 }
 
-func TestOverrideApiConfigIgnoresServerSettings(t *testing.T) {
+func TestOverrideApiConfigAcceptsRemovedServerSettings(t *testing.T) {
 	var apiConfig requests.APIConfig
 	request := `{"apiModules":"connector","connectorEnabled":true,` +
 		`"httpEnabled":true,"httpHost":"127.0.0.1","httpPort":8545,"httpVirtualHosts":["localhost"],` +
@@ -85,10 +85,6 @@ func TestOverrideApiConfigIgnoresServerSettings(t *testing.T) {
 
 	nodeConfig := &params.NodeConfig{}
 	overrideApiConfig(nodeConfig, &apiConfig)
+	require.Equal(t, "connector", nodeConfig.APIModules)
 	require.True(t, nodeConfig.ConnectorConfig.Enabled)
-
-	encoded, err := json.Marshal(nodeConfig)
-	require.NoError(t, err)
-	require.NotContains(t, string(encoded), "WS")
-	require.NotContains(t, string(encoded), "HTTP")
 }

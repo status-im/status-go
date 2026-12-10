@@ -26,6 +26,7 @@ class ConnectorClient:
         self.name = f"status-go-functional-tests-{uuid.uuid4().hex[:8]}"
         self._request_id = 0
         self._responses: queue.Queue = queue.Queue()
+        self._last_method = None
 
     @property
     def request_id(self) -> int:
@@ -91,6 +92,7 @@ class ConnectorClient:
             "params": [json.dumps(request)],
         }
 
+        self._last_method = method
         # A request that needs the user's answer blocks until it gets one.
         threading.Thread(target=self._call, args=(wrapped_request,), daemon=True).start()
 
@@ -105,7 +107,10 @@ class ConnectorClient:
         self._responses.put(response)
 
     def receive(self, timeout=60):
-        response = self._responses.get(timeout=timeout)
+        try:
+            response = self._responses.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError(f"no connector response to {self._last_method} in {timeout} s") from None
         if isinstance(response, Exception):
             raise response
         logging.debug(f"Got Connector response: {json.dumps(response, sort_keys=True)}")

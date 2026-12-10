@@ -10,8 +10,8 @@ import (
 type ConnectionType string
 
 const (
-	ConnectionTypeTrusted   ConnectionType = "trusted"   // IPC or explicitly set as trusted
-	ConnectionTypeUntrusted ConnectionType = "untrusted" // HTTP, WebSocket, or unknown
+	ConnectionTypeTrusted   ConnectionType = "trusted"   // a call inside the process, or explicitly set as trusted
+	ConnectionTypeUntrusted ConnectionType = "untrusted" // anything else
 )
 
 // ContextKey is a type used for keys in connector Context.
