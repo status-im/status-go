@@ -20,8 +20,8 @@ class TestNodeConfig:
     def test_check_node_config_params(self, config):
         cfg = config.settings_service.get_node_config()
         boot_api = config.get_boot_api_config()
-        assert cfg["HTTPEnabled"] == boot_api["httpEnabled"]
-        assert cfg["HTTPPort"] == boot_api["httpPort"]
+        assert cfg["APIModules"] == boot_api["apiModules"]
+        assert cfg["ConnectorConfig"]["Enabled"] == boot_api["connectorEnabled"]
 
     def test_verify_node_config_enforce(self, backend_new_profile):
         forced_network_id = 4242

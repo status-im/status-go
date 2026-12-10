@@ -357,9 +357,6 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
             "apiConfig": {
                 "apiModules": "connector",
                 "connectorEnabled": kwargs.get("connector_enabled", False),
-                "httpEnabled": False,
-                "httpHost": "0.0.0.0",
-                "httpPort": 0,
             },
             "logosStorageConfigEnabled": kwargs.get("logos_storage_config_enabled", False),
             "logosStorageConfigBootstrapNode": kwargs.get("logos_storage_config_bootstrap_node", None),

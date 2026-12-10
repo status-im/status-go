@@ -13,21 +13,13 @@ import (
 
 func setupConfigs() (*params.NodeConfig, *requests.APIConfig) {
 	newNodeConfig := &params.NodeConfig{
-		APIModules:       "test, eth, wakuv2",
-		ConnectorConfig:  params.ConnectorConfig{Enabled: true},
-		HTTPEnabled:      true,
-		HTTPHost:         "0.0.0.0",
-		HTTPPort:         8545,
-		HTTPVirtualHosts: []string{"status-go"},
+		APIModules:      "test, eth, wakuv2",
+		ConnectorConfig: params.ConnectorConfig{Enabled: true},
 	}
 
 	apiConfig := &requests.APIConfig{
 		APIModules:       "connector",
 		ConnectorEnabled: false,
-		HTTPEnabled:      false,
-		HTTPHost:         "127.0.0.1",
-		HTTPPort:         8080,
-		HTTPVirtualHosts: []string{"*"},
 	}
 
 	return newNodeConfig, apiConfig
@@ -39,10 +31,6 @@ func TestOverrideApiConfig(t *testing.T) {
 
 	require.Equal(t, apiConfig.APIModules, newNodeConfig.APIModules)
 	require.Equal(t, apiConfig.ConnectorEnabled, newNodeConfig.ConnectorConfig.Enabled)
-	require.Equal(t, apiConfig.HTTPEnabled, newNodeConfig.HTTPEnabled)
-	require.Equal(t, apiConfig.HTTPHost, newNodeConfig.HTTPHost)
-	require.Equal(t, apiConfig.HTTPPort, newNodeConfig.HTTPPort)
-	require.Equal(t, apiConfig.HTTPVirtualHosts, newNodeConfig.HTTPVirtualHosts)
 }
 
 func TestDefaultNodeConfig_AllowForceCommunityMembersReevaluation(t *testing.T) {
@@ -88,9 +76,11 @@ func TestDefaultNodeConfigSetsLogosStorageDefaults(t *testing.T) {
 	require.Equal(t, []string{bootstrapNode}, nodeConfig.LogosStorageConfig.NodeConfig.BootstrapNodes)
 }
 
-func TestOverrideApiConfigIgnoresSocketSettings(t *testing.T) {
+func TestOverrideApiConfigIgnoresServerSettings(t *testing.T) {
 	var apiConfig requests.APIConfig
-	request := `{"apiModules":"connector","connectorEnabled":true,"wsEnabled":true,"wsHost":"127.0.0.1","wsPort":8586}`
+	request := `{"apiModules":"connector","connectorEnabled":true,` +
+		`"httpEnabled":true,"httpHost":"127.0.0.1","httpPort":8545,"httpVirtualHosts":["localhost"],` +
+		`"wsEnabled":true,"wsHost":"127.0.0.1","wsPort":8586}`
 	require.NoError(t, json.Unmarshal([]byte(request), &apiConfig))
 
 	nodeConfig := &params.NodeConfig{}
@@ -99,5 +89,6 @@ func TestOverrideApiConfigIgnoresSocketSettings(t *testing.T) {
 
 	encoded, err := json.Marshal(nodeConfig)
 	require.NoError(t, err)
-	require.NotContains(t, string(encoded), "8586")
+	require.NotContains(t, string(encoded), "WS")
+	require.NotContains(t, string(encoded), "HTTP")
 }
