@@ -220,9 +220,15 @@ func (p *Protocol) BuildInstallationMessage(identity *ecdsa.PrivateKey, installa
 	if err != nil {
 		return nil, err
 	}
-	// Without any payload the receiver would silently drop the message
-	if len(spec.Message.GetEncryptedMessage()) == 0 {
-		return nil, ErrNoBundleForInstallation
+	// A device without a payload would silently never get the message, and
+	// an ACK from another device could still mark it delivered for all.
+	for _, installation := range installations {
+		if installation.ID == p.encryptor.config.InstallationID {
+			continue
+		}
+		if spec.Message.GetEncryptedMessage()[installation.ID] == nil {
+			return nil, fmt.Errorf("%w: %s", ErrNoBundleForInstallation, installation.ID)
+		}
 	}
 	return spec, nil
 }
