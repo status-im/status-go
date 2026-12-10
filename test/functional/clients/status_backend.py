@@ -50,7 +50,6 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
     _login_signal_mark = 0
     _logins_issued = 0
     _media_server_port_gen = itertools.count(constants.STATUS_MEDIA_SERVER_PORT, 1)
-    _connector_ws_port_gen = itertools.count(constants.STATUS_CONNECTOR_WS_PORT, 1)
 
     def __init__(self, privileged=False, ipv6=USE_IPV6, **kwargs):
         self.temp_dir = None
@@ -67,16 +66,12 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
             assert url != "", "not enough status-backend urls provided"
             self.temp_dir = tempfile.TemporaryDirectory()
             self.data_dir = self.temp_dir.name
-            if kwargs.get("connector_enabled", False):
-                self.connector_ws_url = f"ws://localhost:{next(StatusBackend._connector_ws_port_gen)}"
             self.media_server_port = next(StatusBackend._media_server_port_gen)
         else:
             self.container = StatusBackendContainer(privileged, self.ipv6, **kwargs)
             self.temp_dir = None
             self.data_dir = self.container.data_dir()
             url = self.container.url
-            if kwargs.get("connector_enabled", False):
-                self.connector_ws_url = self.container.connector_ws_url
             self.media_server_port = self.container.ports.media_server.host_port
 
         assert self.data_dir != ""
@@ -365,9 +360,6 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
                 "httpEnabled": False,
                 "httpHost": "0.0.0.0",
                 "httpPort": 0,
-                "wsEnabled": True,
-                "wsHost": "0.0.0.0",
-                "wsPort": constants.STATUS_CONNECTOR_WS_PORT,
             },
             "logosStorageConfigEnabled": kwargs.get("logos_storage_config_enabled", False),
             "logosStorageConfigBootstrapNode": kwargs.get("logos_storage_config_bootstrap_node", None),

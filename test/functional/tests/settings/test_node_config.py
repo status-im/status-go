@@ -20,9 +20,6 @@ class TestNodeConfig:
     def test_check_node_config_params(self, config):
         cfg = config.settings_service.get_node_config()
         boot_api = config.get_boot_api_config()
-        assert cfg["WSEnabled"] == boot_api["wsEnabled"]
-        assert cfg["WSHost"] == boot_api["wsHost"]
-        assert cfg["WSPort"] == boot_api["wsPort"]
         assert cfg["HTTPEnabled"] == boot_api["httpEnabled"]
         assert cfg["HTTPPort"] == boot_api["httpPort"]
 

@@ -346,16 +346,12 @@ class PortsMapping:
 
 
 class StatusPortsMappings:
-    def __init__(self, backend_port: int, media_server_port: int = 0, connector_port: int | None = None):
+    def __init__(self, backend_port: int, media_server_port: int = 0):
         self.backend = PortsMapping(backend_port)
         self.media_server = PortsMapping(media_server_port)
-        self.connector = PortsMapping(connector_port) if connector_port else None
 
     def _published(self):
-        mappings = [self.backend, self.media_server]
-        if self.connector:
-            mappings.append(self.connector)
-        return mappings
+        return [self.backend, self.media_server]
 
     def ipv6_ports(self):
         return {f"{m.container_port}/tcp": ("::", None) for m in self._published()}
@@ -399,14 +395,12 @@ class PushNotificationServerContainer(StatusGoContainer):
 
 class StatusBackendContainer(StatusGoContainer):
     def __init__(self, privileged=False, ipv6=False, **kwargs):
-        connector_enabled = kwargs.get("connector_enabled", False)
         image = kwargs.get("image")
 
         self.ipv6 = ipv6
         self.ports = StatusPortsMappings(
             backend_port=3333,
             media_server_port=constants.STATUS_MEDIA_SERVER_PORT,
-            connector_port=(constants.STATUS_CONNECTOR_WS_PORT if connector_enabled else None),
         )
 
         entrypoint = [
@@ -443,7 +437,6 @@ class StatusBackendContainer(StatusGoContainer):
             raise
 
         self.url = f"http://{_localhost(ipv6)}:{self.ports.backend.host_port}"
-        self.connector_ws_url = f"ws://{_localhost(ipv6)}:{self.ports.connector.host_port}" if self.ports.connector else ""
 
     def _change_ip(self, new_ipv4=None, new_ipv6=None):
         if not self.container:
