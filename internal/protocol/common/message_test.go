@@ -108,6 +108,13 @@ func TestPrepareContentMentionsFollowedByText(t *testing.T) {
 		{"everyone + letter", "@" + EveryoneMentionTag + "s", "", EveryoneMentionTag},
 	}
 
+	// "everyone" is the only system tag: other short ids are plain text
+	message := NewMessage()
+	message.Text = "hi (@0x12345) @0x00002"
+	require.NoError(t, message.PrepareContent(""))
+	require.Empty(t, message.Mentions)
+	require.False(t, message.Mentioned)
+
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			message := NewMessage()
