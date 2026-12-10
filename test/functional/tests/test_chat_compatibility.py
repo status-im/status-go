@@ -21,10 +21,6 @@ def _peer_label(image: str) -> str:
     return image.split(":")[-1].removeprefix("statusgo-peer-") or "peer"
 
 
-class CommunityDiscoveryTimeout(TimeoutError):
-    pass
-
-
 def _wait_for_community_discovery(member, community_id):
     # A nonblocking fetch returns the local snapshot if it exists, or starts a Store fetch.
     deadline = time.monotonic() + 60
@@ -36,7 +32,7 @@ def _wait_for_community_discovery(member, community_id):
         if community and community.get("id") == community_id:
             return
         time.sleep(1)
-    raise CommunityDiscoveryTimeout(f"Build under test did not discover community {community_id} through Store before joining")
+    raise TimeoutError(f"Build under test did not discover community {community_id} through Store before joining")
 
 
 def _wait_for_live_chat(sender, receiver, chat_id):
@@ -141,18 +137,11 @@ class TestChatCompatibility:
 
         messenger.leave_the_community(peer, community_id)
 
-    def test_fresh_community_join_receives_live_updates(self, vut, peer, peer_image):
+    def test_fresh_community_join_receives_live_updates(self, vut, peer):
         # The Store request manager test controls the fetch/spectate overlap.
         # Here the current build joins without the pre-spectate workaround.
         community_id = messenger.create_community(peer)
-        try:
-            _wait_for_community_discovery(vut, community_id)
-        except CommunityDiscoveryTimeout:
-            if peer_image != Config.docker_image and _peer_label(peer_image) == "v10.35.5":
-                # Both the base and #8176 reject the v10.35.5 description envelopes during SDS processing.
-                # Remove this expected failure when https://github.com/status-im/status-go/issues/8187 is fixed.
-                pytest.xfail("Store discovery can time out when SDS rejects v10.35.5 community descriptions")
-            raise
+        _wait_for_community_discovery(vut, community_id)
         chat_id = messenger.join_community(member=vut, admin=peer, community_id=community_id, prejoin_warmup=False)
         _wait_for_live_chat(peer, vut, chat_id)
         messenger.community_messages(chat_id, 1, sender=peer, receiver=vut)

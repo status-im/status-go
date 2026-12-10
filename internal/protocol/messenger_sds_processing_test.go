@@ -536,6 +536,58 @@ func (s *MessengerSDSProcessingSuite) TestSDSWrappedLegacyControlsBypassSDSState
 	}
 }
 
+func (s *MessengerSDSProcessingSuite) TestSDSWrappedLegacyCommunityDescriptionIsDiscovered() {
+	owner := s.newMessenger()
+	response, err := owner.CreateCommunity(&requests.CreateCommunity{
+		Membership: protobuf.CommunityPermissions_AUTO_ACCEPT,
+		Name:       "Legacy SDS community", Color: "#ffffff", Description: "v10.35.5 description",
+	}, true)
+	s.Require().NoError(err)
+	s.Require().Len(response.Communities(), 1)
+	community := response.Communities()[0]
+	description, err := community.ToProtocolMessageBytes()
+	s.Require().NoError(err)
+	peer, err := sds.NewReliabilityManager(zap.NewNop(), nil)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(peer.Cleanup()) })
+	store := reliability.NewSQLitePersistence(s.m.database)
+	messageID := cryptotypes.EncodeHex(crypto.Keccak256(description))
+
+	for _, tc := range []struct {
+		channelID  string
+		discovered bool
+	}{
+		{community.IDString() + ":" + community.UniversalChatID(), false},
+		// v10.35.5 wraps every public community payload on the community channel.
+		{reliability.BuildChannelID(community.IDString()), true},
+	} {
+		s.Run(tc.channelID, func() {
+			wrapped, err := peer.WrapOutgoingMessage(description, sds.MessageID(messageID), tc.channelID)
+			s.Require().NoError(err)
+			hash := crypto.Keccak256(wrapped)
+			_, err = s.m.handleRetrievedMessages(map[messagingtypes.ChatFilter][]*messagingtypes.ReceivedMessage{
+				{}: {{Sig: crypto.FromECDSAPub(&community.PrivateKey().PublicKey), Hash: hash, Payload: wrapped}},
+			}, false, false)
+			s.Require().NoError(err)
+
+			discovered, err := s.m.communitiesManager.GetByID(community.ID())
+			if tc.discovered {
+				s.Require().NoError(err)
+				s.Require().Equal(community.IDString(), discovered.IDString())
+			} else {
+				s.Require().ErrorIs(err, communities.ErrOrgNotFound)
+			}
+			state, err := store.LoadChannel(tc.channelID)
+			s.Require().NoError(err)
+			s.Require().Empty(state.Meta)
+			s.Require().Empty(state.MessageHistory)
+			received, err := store.IsSDSMessageReceived(tc.channelID, messageID)
+			s.Require().NoError(err)
+			s.Require().False(received)
+		})
+	}
+}
+
 func (s *MessengerSDSProcessingSuite) TestSDSCommunityControlMessagesSkipHistory() {
 	community, _ := s.sdsCommunity()
 	body, err := proto.Marshal(&protobuf.CommunityRequestToJoin{})
