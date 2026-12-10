@@ -850,15 +850,6 @@ func (m *Messenger) FillGaps(chatID string, messageIDs []string) error {
 	return m.persistence.DeleteMessages(messageIDs)
 }
 
-func (m *Messenger) ToggleUseMailservers(value bool) error {
-	err := m.settings.SetUseMailservers(value)
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
 func (m *Messenger) RemoveFilters(filters []*messagingtypes.ChatFilter) error {
 	return m.messaging.RemoveFilters(filters)
 }

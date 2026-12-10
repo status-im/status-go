@@ -98,8 +98,6 @@ const processedSDSMessageRetention = 30 * 24 * time.Hour
 // layers.
 // It needs to expose an interface to manage installations
 // because installations are managed by the user.
-// Similarly, it needs to expose an interface to manage
-// mailservers because they can also be managed by the user.
 type Messenger struct {
 	// The backend session the messenger runs in; its signals are sent in it.
 	signalSession             signal.Session
@@ -1715,26 +1713,6 @@ func (m *Messenger) Shutdown() (err error) {
 	m.started = false
 	_ = m.logger.Sync()
 	return
-}
-
-// NOT IMPLEMENTED
-func (m *Messenger) SelectMailserver(id string) error {
-	return ErrNotImplemented
-}
-
-// NOT IMPLEMENTED
-func (m *Messenger) AddMailserver(enode string) error {
-	return ErrNotImplemented
-}
-
-// NOT IMPLEMENTED
-func (m *Messenger) RemoveMailserver(id string) error {
-	return ErrNotImplemented
-}
-
-// NOT IMPLEMENTED
-func (m *Messenger) Mailservers() ([]string, error) {
-	return nil, ErrNotImplemented
 }
 
 func (m *Messenger) initChatsFirstMessageTimestamp(communityCache map[string]*communities.Community, chats []*Chat) {
