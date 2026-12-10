@@ -147,32 +147,6 @@ func TestNodeConfigValidate(t *testing.T) {
 			Error: "PFSEnabled is true, but InstallationID is empty",
 		},
 		{
-			Name: "Default HTTP virtual hosts is localhost and CORS is empty",
-			Config: `{
-				"NetworkId": 1,
-				"DataDir": "/some/dir",
-				"KeycardPairingDataFile": "/some/dir/keycard/pairings.json"
-			}`,
-			CheckFunc: func(t *testing.T, config *params.NodeConfig) {
-				require.Equal(t, []string{"localhost"}, config.HTTPVirtualHosts)
-				require.Nil(t, config.HTTPCors)
-			},
-		},
-		{
-			Name: "Set HTTP virtual hosts and CORS",
-			Config: `{
-				"NetworkId": 1,
-				"RootDataDir": "/some/dir",
-				"KeycardPairingDataFile": "/some/dir/keycard/pairings.json",
-				"HTTPVirtualHosts": ["my.domain.com"],
-				"HTTPCors": ["http://my.domain.com:8080"]
-			}`,
-			CheckFunc: func(t *testing.T, config *params.NodeConfig) {
-				require.Equal(t, []string{"my.domain.com"}, config.HTTPVirtualHosts)
-				require.Equal(t, []string{"http://my.domain.com:8080"}, config.HTTPCors)
-			},
-		},
-		{
 			Name: "ShhextConfig is not required",
 			Config: `{
 				"NetworkId": 1,

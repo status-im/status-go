@@ -111,32 +111,8 @@ type NodeConfig struct {
 	// remote peer identification as well as network traffic encryption.
 	NodeKey string
 
-	// Deprecated: APIModules is a comma-separated list of API modules exposed via *any* (HTTP/WS/IPC) RPC interface.
+	// Deprecated: APIModules is a comma-separated list of API modules exposed via the RPC interface.
 	APIModules string `validate:"required"`
-
-	// HTTPEnabled specifies whether the http RPC server is to be enabled by default.
-	HTTPEnabled bool
-
-	// HTTPHost is the host interface on which to start the HTTP RPC server.
-	// Pass empty string if no HTTP RPC interface needs to be started.
-	HTTPHost string
-
-	// HTTPPort is the TCP port number on which to start the Geth's HTTP RPC server.
-	HTTPPort int
-
-	// Deprecated: HTTPVirtualHosts is the list of virtual hostnames which are allowed on incoming requests.
-	// This is by default {'localhost'}. Using this prevents attacks like
-	// DNS rebinding, which bypasses SOP by simply masquerading as being within the same
-	// origin. These attacks do not utilize CORS, since they are not cross-domain.
-	// By explicitly checking the Host-header, the server will not allow requests
-	// made against the server with a malicious host domain.
-	// Requests using an IP address directly are not affected.
-	HTTPVirtualHosts []string
-
-	// Deprecated: HTTPCors is the Cross-Origin Resource Sharing header to send to requesting
-	// clients. Please be aware that CORS is a browser enforced security, it's fully
-	// useless for custom HTTP clients.
-	HTTPCors []string
 
 	// LogEnabled enables the logger
 	LogEnabled bool `json:"LogEnabled"`
@@ -420,9 +396,6 @@ func NewNodeConfig(dataDir string, networkID uint64) (*NodeConfig, error) {
 		NetworkID:              networkID,
 		RootDataDir:            dataDir,
 		KeycardPairingDataFile: keycardPairingDataFile,
-		HTTPHost:               "localhost",
-		HTTPPort:               8545,
-		HTTPVirtualHosts:       []string{"localhost"},
 		APIModules:             "eth,net,web3,peer,wallet",
 		LogFile:                "",
 		LogLevel:               "ERROR",
