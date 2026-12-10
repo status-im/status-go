@@ -709,6 +709,17 @@ func TestRefixTwemojiHTMLInAccountEmoji(t *testing.T) {
 		},
 		{address: "0x02", stored: "🐟", expected: "🐟"},
 		{address: "0x03", stored: "", expected: ""},
+		{address: "0x04", stored: `<img src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: "👛"},
+		{address: "0x05", stored: `<img alt="" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: "👛"},
+		{address: "0x06", stored: `<img alt="🐟" src="https://example.com/x.svg">`, expected: "🐟"},
+		{address: "0x07", stored: `<img alt="1️⃣" src="qrc:/assets/twemoji/svg/31-20e3.svg">`, expected: "1️⃣"},
+		{address: "0x08", stored: `<img alt="👨‍👩‍👧‍👦" src="qrc:/assets/twemoji/svg/1f468-200d-1f469-200d-1f467-200d-1f466.svg">`, expected: "👨‍👩‍👧‍👦"},
+		{address: "0x09", stored: `<img alt="fish" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: "👛"},
+		{address: "0x0a", stored: `<img alt="&#x1f41f;" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: "👛"},
+		{address: "0x0b", stored: `<img alt="123" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: "👛"},
+		{address: "0x0c", stored: `<img alt="🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: "👛"},
+		{address: "0x0d", stored: `<img alt="🐟`, expected: "👛"},
+		{address: "0x0e", stored: "fish", expected: "fish"},
 	}
 
 	for _, account := range accounts {

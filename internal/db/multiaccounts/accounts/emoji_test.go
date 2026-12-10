@@ -37,9 +37,17 @@ func TestNormalizeAccountEmoji(t *testing.T) {
 		},
 		{name: "plain emoji", emoji: "🐟", expected: "🐟"},
 		{name: "empty", emoji: "", expected: ""},
-		{name: "markup without alt", emoji: `<img src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: `<img src="qrc:/assets/twemoji/svg/1f41f.svg">`},
-		{name: "markup with an empty alt", emoji: `<img alt="" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: `<img alt="" src="qrc:/assets/twemoji/svg/1f41f.svg">`},
-		{name: "not twemoji", emoji: `<img alt="x" src="https://example.com/x.svg">`, expected: `<img alt="x" src="https://example.com/x.svg">`},
+		{name: "markup without alt", emoji: `<img src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: fallbackAccountEmoji},
+		{name: "markup with an empty alt", emoji: `<img alt="" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: fallbackAccountEmoji},
+		{name: "markup with an unterminated alt", emoji: `<img alt="🐟`, expected: fallbackAccountEmoji},
+		{name: "markup without twemoji", emoji: `<img alt="🐟" src="https://example.com/x.svg">`, expected: "🐟"},
+		{name: "keycap emoji", emoji: `<img alt="1️⃣" src="qrc:/assets/twemoji/svg/31-20e3.svg">`, expected: "1️⃣"},
+		{name: "family emoji", emoji: `<img alt="👨‍👩‍👧‍👦" src="qrc:/assets/twemoji/svg/1f468-200d-1f469-200d-1f467-200d-1f466.svg">`, expected: "👨‍👩‍👧‍👦"},
+		{name: "text alt", emoji: `<img alt="fish" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: fallbackAccountEmoji},
+		{name: "entity alt", emoji: `<img alt="&#x1f41f;" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: fallbackAccountEmoji},
+		{name: "digits alt", emoji: `<img alt="123" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: fallbackAccountEmoji},
+		{name: "too long alt", emoji: `<img alt="🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟🐟" src="qrc:/assets/twemoji/svg/1f41f.svg">`, expected: fallbackAccountEmoji},
+		{name: "plain text emoji is not markup", emoji: "fish", expected: "fish"},
 	}
 
 	for _, c := range cases {
