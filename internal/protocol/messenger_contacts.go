@@ -193,7 +193,7 @@ func (m *Messenger) AcceptContactRequest(ctx context.Context, request *requests.
 	return response, nil
 }
 
-func (m *Messenger) declineContactRequest(requestID, contactID string) (*MessengerResponse, error) {
+func (m *Messenger) declineContactRequest(requestID, contactID string, replaying bool) (*MessengerResponse, error) {
 	m.logger.Info("declineContactRequest")
 	contact, err := m.BuildContact(&requests.BuildContact{PublicKey: contactID})
 	if err != nil {
@@ -240,7 +240,11 @@ func (m *Messenger) declineContactRequest(requestID, contactID string) (*Messeng
 		notification.Dismissed = true
 		notification.UpdatedAt = m.GetCurrentTimeInMillis()
 
-		err = m.addActivityCenterNotification(response, notification, m.syncActivityCenterDismissedByIDs)
+		syncAction := m.syncActivityCenterDismissedByIDs
+		if replaying {
+			syncAction = nil
+		}
+		err = m.addActivityCenterNotification(response, notification, syncAction)
 		if err != nil {
 			m.logger.Error("failed to save notification", zap.Error(err))
 			return nil, err
@@ -255,7 +259,7 @@ func (m *Messenger) DeclineContactRequest(ctx context.Context, request *requests
 		return nil, err
 	}
 
-	response, err := m.declineContactRequest(request.ID.String(), request.ContactID)
+	response, err := m.declineContactRequest(request.ID.String(), request.ContactID, false)
 	if err != nil {
 		return nil, err
 	}

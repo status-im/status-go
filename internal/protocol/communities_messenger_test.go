@@ -202,7 +202,7 @@ func (s *MessengerCommunitiesSuite) TestSDSSyncSkipsCommunityAfterLeavingOrKick(
 	).Scan(&historyRows))
 	s.Require().Positive(historyRows)
 
-	_, err = s.alice.leaveCommunity(communityID)
+	_, err = s.alice.leaveCommunity(communityID, false)
 	s.Require().NoError(err)
 	_, err = s.bob.kickedOutOfCommunity(communityID, false)
 	s.Require().NoError(err)

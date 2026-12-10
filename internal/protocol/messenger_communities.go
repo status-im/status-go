@@ -2261,7 +2261,7 @@ func (m *Messenger) LeaveCommunity(communityID cryptotypes.HexBytes) (*Messenger
 		return nil, err
 	}
 
-	mr, err := m.leaveCommunity(communityID)
+	mr, err := m.leaveCommunity(communityID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2332,7 +2332,7 @@ func (m *Messenger) removeCommunitySDSChannel(communityID string) {
 	}
 }
 
-func (m *Messenger) leaveCommunity(communityID cryptotypes.HexBytes) (*MessengerResponse, error) {
+func (m *Messenger) leaveCommunity(communityID cryptotypes.HexBytes, replaying bool) (*MessengerResponse, error) {
 	response := &MessengerResponse{}
 
 	community, err := m.communitiesManager.LeaveCommunity(communityID)
@@ -2355,7 +2355,11 @@ func (m *Messenger) leaveCommunity(communityID cryptotypes.HexBytes) (*Messenger
 		}
 	}
 
-	err = m.DeleteProfileShowcaseCommunity(community)
+	if replaying {
+		_, err = m.persistence.DeleteProfileShowcaseCommunityPreference(community.IDString())
+	} else {
+		err = m.DeleteProfileShowcaseCommunity(community)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -3700,7 +3704,7 @@ func (m *Messenger) handleSyncInstallationCommunity(ctx context.Context, message
 				return err
 			}
 		} else {
-			mr, err = m.leaveCommunity(syncCommunity.Id)
+			mr, err = m.leaveCommunity(syncCommunity.Id, messageState.replaying)
 			if err != nil && err != communities.ErrNotPartOfCommunity {
 				logger.Debug("m.leaveCommunity error", zap.Error(err))
 				return err
@@ -4732,7 +4736,7 @@ func (m *Messenger) processCommunityChanges(messageState *ReceivedMessageState) 
 	pending := messageState.Response.CommunityChanges[processed:]
 	for _, changes := range pending {
 		if changes.ShouldMemberJoin {
-			response, err := m.joinCommunity(context.TODO(), changes.Community.ID(), false, messageState.replaying)
+			response, err := m.joinCommunity(context.TODO(), changes.Community.ID(), false, false)
 			if err != nil {
 				m.logger.Error("cannot join community", zap.Error(err))
 				continue
