@@ -2,7 +2,9 @@ import time
 from uuid import uuid4
 
 import pytest
+from requests.exceptions import Timeout as RequestTimeout
 
+from clients.signals import SignalType
 from steps import messenger
 from utils.config import Config
 
@@ -17,6 +19,34 @@ def _mode(is_light: bool) -> str:
 
 def _peer_label(image: str) -> str:
     return image.split(":")[-1].removeprefix("statusgo-peer-") or "peer"
+
+
+def _wait_for_community_discovery(member, community_id):
+    # A nonblocking fetch returns the local snapshot if it exists, or starts a Store fetch.
+    deadline = time.monotonic() + 60
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            community = messenger.fetch_community(member, community_id, wait_for_response=False, try_database=True, timeout=min(5, remaining))
+        except RequestTimeout:
+            community = None
+        if community and community.get("id") == community_id:
+            return
+        time.sleep(1)
+    raise TimeoutError(f"Build under test did not discover community {community_id} through Store before joining")
+
+
+def _wait_for_live_chat(sender, receiver, chat_id):
+    # Each probe is a new message so a previously received signal cannot satisfy it.
+    deadline = time.monotonic() + 45
+    while (remaining := deadline - time.monotonic()) > 0:
+        probe = f"subscription-probe-{uuid4()}"
+        try:
+            with receiver.expect_signal(SignalType.MESSAGES_NEW, pattern=probe, timeout=min(5, remaining)):
+                sender.wakuext_service.send_chat_message(chat_id, probe)
+            return
+        except TimeoutError:
+            continue
+    raise TimeoutError(f"Build under test did not receive a live readiness probe for chat {chat_id} after joining")
 
 
 def pytest_generate_tests(metafunc):
@@ -111,7 +141,9 @@ class TestChatCompatibility:
         # The Store request manager test controls the fetch/spectate overlap.
         # Here the current build joins without the pre-spectate workaround.
         community_id = messenger.create_community(peer)
+        _wait_for_community_discovery(vut, community_id)
         chat_id = messenger.join_community(member=vut, admin=peer, community_id=community_id, prejoin_warmup=False)
+        _wait_for_live_chat(peer, vut, chat_id)
         messenger.community_messages(chat_id, 1, sender=peer, receiver=vut)
 
         channel_name = f"joined_{uuid4()}"
