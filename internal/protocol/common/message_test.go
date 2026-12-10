@@ -88,6 +88,37 @@ func TestPrepareContentMentions(t *testing.T) {
 	require.True(t, message.Mentioned)
 }
 
+// Clients send a mention as "@" + id glued to whatever the user typed next,
+// e.g. "(@alice)" or "@alice's"; it must still be detected.
+func TestPrepareContentMentionsFollowedByText(t *testing.T) {
+	pk, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	pkString := types.EncodeHex(crypto.FromECDSAPub(&pk.PublicKey))
+
+	testCases := []struct {
+		name     string
+		text     string
+		identity string
+		mention  string
+	}{
+		{"closing paren", "hi (@" + pkString + ")", pkString, pkString},
+		{"apostrophe", "@" + pkString + "'s reply", pkString, pkString},
+		{"letters", "@" + pkString + "xyz", pkString, pkString},
+		{"everyone + paren", "(@" + EveryoneMentionTag + ")", "", EveryoneMentionTag},
+		{"everyone + letter", "@" + EveryoneMentionTag + "s", "", EveryoneMentionTag},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			message := NewMessage()
+			message.Text = tc.text
+			require.NoError(t, message.PrepareContent(tc.identity))
+			require.Equal(t, []string{tc.mention}, message.Mentions)
+			require.True(t, message.Mentioned)
+		})
+	}
+}
+
 func TestPrepareContentLinks(t *testing.T) {
 	message := NewMessage()
 
