@@ -378,6 +378,14 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 		m.EncryptionLayer.Installations = adapters.FromEncryptionInstallations(response.Installations)
 		m.EncryptionLayer.HashRatchetInfo = adapters.FromEncryptionHashRatchets(response.HashRatchetInfo)
 
+		// A bundle from one of our own installations makes pending sends that
+		// failed for lack of it deliverable, so don't wait for the retry backoff.
+		if installationID := protocolMessage.GetInstallationId(); installationID != "" &&
+			len(protocolMessage.GetBundles()) > 0 &&
+			m.SigPubKey() != nil && m.SigPubKey().Equal(&r.identity.PublicKey) {
+			r.stack.Reliability.ReportInstallationOnline(installationID)
+		}
+
 		err := r.ProcessSharedSecrets(response.SharedSecrets)
 		if err != nil {
 			logger.Error("failed to process shared secrets", zap.Error(err))
