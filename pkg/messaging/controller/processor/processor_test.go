@@ -17,6 +17,7 @@ import (
 	mvdsnode "github.com/status-im/mvds/node"
 	mvdsmigrations "github.com/status-im/mvds/persistenceutil"
 	mvdsproto "github.com/status-im/mvds/protobuf"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"github.com/waku-org/sds-go-bindings/sds"
 	"go.uber.org/zap"
@@ -1256,4 +1257,38 @@ func (s *ProcessorSuite) TestSDSMissingDependencyTriggersFetchHintsAndRecoversPa
 
 	s.Require().True(recovered["old"], "old payload should be recoverable after dependency handling")
 	s.Require().True(recovered["new"], "new payload should be recoverable after dependency handling")
+}
+
+func TestOwnInstallationWithBundle(t *testing.T) {
+	identity, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	other, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	withBundle := &encryption.ProtocolMessage{InstallationId: "remote", Bundles: []*encryption.Bundle{{}}}
+	noBundle := &encryption.ProtocolMessage{InstallationId: "remote"}
+	local := &encryption.ProtocolMessage{InstallationId: "local", Bundles: []*encryption.Bundle{{}}}
+
+	for name, tc := range map[string]struct {
+		pm     *encryption.ProtocolMessage
+		sender *ecdsa.PublicKey
+		err    error
+		want   bool
+	}{
+		"own installation":          {withBundle, &identity.PublicKey, nil, true},
+		"empty envelope":            {withBundle, &identity.PublicKey, encryption.ErrNoPayload, true},
+		"addressed to third device": {withBundle, &identity.PublicKey, encryption.ErrNotPairedDevice, true},
+		"local echo":                {local, &identity.PublicKey, nil, false},
+		"no bundle":                 {noBundle, &identity.PublicKey, nil, false},
+		"other profile":             {withBundle, &other.PublicKey, nil, false},
+		"rejected bundle":           {withBundle, &identity.PublicKey, errors.New("invalid bundle"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, ok := ownInstallationWithBundle(tc.pm, tc.sender, &identity.PublicKey, "local", tc.err)
+			require.Equal(t, tc.want, ok)
+			if tc.want {
+				require.Equal(t, "remote", id)
+			}
+		})
+	}
 }
