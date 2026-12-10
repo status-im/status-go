@@ -5,7 +5,9 @@ import (
 	"crypto/ecdsa"
 	"database/sql"
 	"errors"
+	"time"
 
+	mvdsnode "github.com/status-im/mvds/node"
 	mvdsproto "github.com/status-im/mvds/protobuf"
 	"github.com/status-im/mvds/state"
 	"github.com/status-im/mvds/store"
@@ -147,6 +149,24 @@ func (r *Reliability) ProcessInstallationPayload(local, remote string, encoded [
 		}
 	}
 	return scoped, legacy, nil
+}
+
+// ReportInstallationOnline brings forward pending retries for one of our own
+// installations, e.g. when its prekey bundle arrives after sends failed for lack of it.
+func (r *Reliability) ReportInstallationOnline(installation string) {
+	eventTime := uint64(time.Now().Unix())
+	for _, peer := range []state.PeerID{
+		InstallationPeerID(&r.identity.PublicKey, installation),
+		datasyncpeer.PublicKeyToPeerID(r.identity.PublicKey),
+	} {
+		select {
+		case r.mvdsStatusChangeEvent <- mvdsnode.PeerStatusChangeEvent{
+			PeerID: peer, Status: mvdsnode.OnlineStatus, EventTime: eventTime,
+		}:
+		default:
+			r.logger.Debug("mvdsStatusChangeEvent channel is full")
+		}
+	}
 }
 
 // DropInstallationMessages removes pending retries when a device is disabled
