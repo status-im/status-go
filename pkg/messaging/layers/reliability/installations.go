@@ -153,12 +153,16 @@ func (r *Reliability) ProcessInstallationPayload(local, remote string, encoded [
 
 // ReportInstallationOnline brings forward pending retries for one of our own
 // installations, e.g. when its prekey bundle arrives after sends failed for lack of it.
-func (r *Reliability) ReportInstallationOnline(installation string) {
+// The profile-wide peer holds the legacy self-sends, so it is only reset when
+// the installation is a target of that route; otherwise retries toward other
+// (possibly offline) legacy devices would be spent for nothing.
+func (r *Reliability) ReportInstallationOnline(installation string, includeLegacyPeer bool) {
 	eventTime := uint64(time.Now().Unix())
-	for _, peer := range []state.PeerID{
-		InstallationPeerID(&r.identity.PublicKey, installation),
-		datasyncpeer.PublicKeyToPeerID(r.identity.PublicKey),
-	} {
+	peers := []state.PeerID{InstallationPeerID(&r.identity.PublicKey, installation)}
+	if includeLegacyPeer {
+		peers = append(peers, datasyncpeer.PublicKeyToPeerID(r.identity.PublicKey))
+	}
+	for _, peer := range peers {
 		select {
 		case r.mvdsStatusChangeEvent <- mvdsnode.PeerStatusChangeEvent{
 			PeerID: peer, Status: mvdsnode.OnlineStatus, EventTime: eventTime,
