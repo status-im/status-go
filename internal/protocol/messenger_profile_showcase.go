@@ -379,7 +379,11 @@ func (m *Messenger) fromProfileShowcaseSocialLinkProto(messages []*protobuf.Prof
 func (m *Messenger) SetProfileShowcasePreferences(preferences *identity.ProfileShowcasePreferences, sync bool) error {
 	clock, _ := m.getLastClockWithRelatedChat()
 	preferences.Clock = clock
-	return m.setProfileShowcasePreferences(preferences, sync, false)
+	err := m.setProfileShowcasePreferences(preferences, sync, false)
+	if err != nil {
+		return err
+	}
+	return m.DispatchProfileShowcase()
 }
 
 func (m *Messenger) setProfileShowcasePreferences(preferences *identity.ProfileShowcasePreferences, sync, onlyNewer bool) error {
@@ -405,7 +409,7 @@ func (m *Messenger) setProfileShowcasePreferences(preferences *identity.ProfileS
 		}
 	}
 
-	return m.DispatchProfileShowcase()
+	return nil
 }
 
 func (m *Messenger) DispatchProfileShowcase() error {
@@ -744,7 +748,7 @@ func (m *Messenger) DeleteProfileShowcaseCommunity(community *communities.Commun
 	return nil
 }
 
-func (m *Messenger) saveProfileShowcasePreferencesProto(p *protobuf.SyncProfileShowcasePreferences, shouldSync bool) (*identity.ProfileShowcasePreferences, error) {
+func (m *Messenger) saveProfileShowcasePreferencesProto(p *protobuf.SyncProfileShowcasePreferences, shouldSync, replaying bool) (*identity.ProfileShowcasePreferences, error) {
 	if p == nil {
 		return nil, nil
 	}
@@ -752,6 +756,12 @@ func (m *Messenger) saveProfileShowcasePreferencesProto(p *protobuf.SyncProfileS
 	err := m.setProfileShowcasePreferences(preferences, shouldSync, true)
 	if errors.Is(err, errStaleProfileShowcasePreferences) {
 		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !replaying {
+		err = m.DispatchProfileShowcase()
 	}
 	return preferences, err
 }

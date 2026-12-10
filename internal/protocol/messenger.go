@@ -913,11 +913,6 @@ func (m *Messenger) buildContactCodeAdvertisement() (*protobuf.ContactCodeAdvert
 // publishContactCode sends a public message wrapped in the encryption
 // layer, which will propagate our bundle
 func (m *Messenger) publishContactCode() error {
-	// Published once the messenger, started, goes online.
-	if !m.started {
-		m.shouldPublishContactCode = true
-		return nil
-	}
 	m.logger.Debug("sending contact code")
 
 	ctx, span := m.tracer.Start(context.Background(), "Messenger.publishContactCode")
@@ -1849,10 +1844,6 @@ func (m *Messenger) HasPairedDevices() bool {
 
 // sendToPairedDevices will check if we have any paired devices and send to them if necessary
 func (m *Messenger) sendToPairedDevices(ctx context.Context, spec common.RawMessage) error {
-	// Before Start, there is no node to send through.
-	if !m.started {
-		return nil
-	}
 	hasPairedDevices := m.hasPairedDevices()
 	// We send a message to any paired device
 	if hasPairedDevices {
@@ -3050,6 +3041,9 @@ type ReceivedMessageState struct {
 	// processedCommunityChanges counts the Response.CommunityChanges already
 	// handled by processCommunityChanges
 	processedCommunityChanges int
+	// replaying is set while applying data transferred by pairing. That data
+	// was already announced by the device it came from, so nothing is sent.
+	replaying bool
 }
 
 // addNewMessageNotification takes a common.Message and generates a new NotificationBody and appends it to the

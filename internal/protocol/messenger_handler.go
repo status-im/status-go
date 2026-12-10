@@ -3994,6 +3994,6 @@ func (m *Messenger) addNewKeypairAddedOnPairedDeviceACNotification(keyUID string
 }
 
 func (m *Messenger) HandleSyncProfileShowcasePreferences(ctx context.Context, state *ReceivedMessageState, p *protobuf.SyncProfileShowcasePreferences, statusMessage *common.StatusMessage) error {
-	_, err := m.saveProfileShowcasePreferencesProto(p, false)
+	_, err := m.saveProfileShowcasePreferencesProto(p, false, false)
 	return err
 }
