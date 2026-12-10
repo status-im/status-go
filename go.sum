@@ -2365,8 +2365,8 @@ github.com/status-im/go-wallet-sdk v0.0.0-20261027195616-2b8382a7fa11 h1:edBVnF/
 github.com/status-im/go-wallet-sdk v0.0.0-20261027195616-2b8382a7fa11/go.mod h1:E4E1D0mflc2pcjsutZpvMYSjI+a231uBHQf8UjdT1Ug=
 github.com/status-im/goroutine-defer-guard v0.3.1 h1:cZhcJ3gO6OgMYBOfEaAAUZaZgKZeSzMlGNEjMyejuRo=
 github.com/status-im/goroutine-defer-guard v0.3.1/go.mod h1:HwUfqi1wF8tg8OEEEYKlJuJwsgNNlu5Kq5SzE1DNe3k=
-github.com/status-im/markdown v0.0.0-20261210155622-f1bfe0844adc h1:hPBmwZvEOTXqROCP9tNHmI1/3+nKMW/IsK8lidv4YHo=
-github.com/status-im/markdown v0.0.0-20261210155622-f1bfe0844adc/go.mod h1:i31M0FhtYMUeAzWqJafla0Q4+LCGJyorLRCH3EorAWQ=
+github.com/status-im/markdown v0.0.0-20261210161832-fbde61418a05 h1:0nNipjZYmuSWhNM/24cs7Os5CWnm8XH6HIKf4Wva+Hs=
+github.com/status-im/markdown v0.0.0-20261210161832-fbde61418a05/go.mod h1:i31M0FhtYMUeAzWqJafla0Q4+LCGJyorLRCH3EorAWQ=
 github.com/status-im/migrate/v4 v4.6.2-status.3 h1:Khwjb59NzniloUr5i9s9AtkEyqBbQFt1lkoAu66sAu0=
 github.com/status-im/migrate/v4 v4.6.2-status.3/go.mod h1:c/kc90n47GZu/58nnz1OMLTf7uE4Da4gZP5qmU+A/v8=
 github.com/status-im/mvds v0.0.27-0.20251219201002-7226facd5aaf h1:CKUQmbtf0fodAQRwAcORa8Fk2Ej6x6PMn/yKipK14Es=
