@@ -9,6 +9,8 @@ import (
 	mvdsproto "github.com/status-im/mvds/protobuf"
 	mvdsstate "github.com/status-im/mvds/state"
 	"github.com/stretchr/testify/require"
+
+	datasyncpeer "github.com/status-im/status-go/pkg/messaging/layers/reliability/datasync/peer"
 )
 
 func TestInstallationPayloadSeparatesLegacyAndScopedACKs(t *testing.T) {
@@ -70,6 +72,27 @@ func TestReportInstallationOnlineResetsPendingRetry(t *testing.T) {
 	backedOff := sendEpoch()
 
 	// A bundle arriving from the installation must bring the retry forward
-	r.ReportInstallationOnline("remote")
+	r.ReportInstallationOnline("remote", false)
 	require.Eventually(t, func() bool { return sendEpoch() < backedOff }, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestReportInstallationOnlineLegacyPeer(t *testing.T) {
+	r := newTestReliability(t)
+	legacy := datasyncpeer.PublicKeyToPeerID(r.identity.PublicKey)
+	drain := func() (peers []mvdsstate.PeerID) {
+		for {
+			select {
+			case e := <-r.mvdsStatusChangeEvent:
+				peers = append(peers, e.PeerID)
+			default:
+				return peers
+			}
+		}
+	}
+
+	r.ReportInstallationOnline("remote", false)
+	require.Equal(t, []mvdsstate.PeerID{InstallationPeerID(&r.identity.PublicKey, "remote")}, drain())
+
+	r.ReportInstallationOnline("remote", true)
+	require.Equal(t, []mvdsstate.PeerID{InstallationPeerID(&r.identity.PublicKey, "remote"), legacy}, drain())
 }

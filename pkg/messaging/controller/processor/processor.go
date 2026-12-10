@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/hex"
+	"slices"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/pkg/errors"
@@ -21,6 +22,7 @@ import (
 	common "github.com/status-im/status-go/pkg/messaging/common"
 	"github.com/status-im/status-go/pkg/messaging/controller/utils"
 	encryption "github.com/status-im/status-go/pkg/messaging/layers/encryption"
+	"github.com/status-im/status-go/pkg/messaging/layers/encryption/multidevice"
 	"github.com/status-im/status-go/pkg/messaging/layers/encryption/sharedsecret"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability"
 	"github.com/status-im/status-go/pkg/messaging/layers/segmentation"
@@ -373,7 +375,7 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 	// Bundles are saved before decryption, so they count even if the payload
 	// could not be decrypted (e.g. an empty envelope from a freshly paired device).
 	if id, ok := ownInstallationWithBundle(&protocolMessage, m.SigPubKey(), &r.identity.PublicKey, r.stack.Encryption.GetMultiDevice().InstallationID(), err); ok {
-		r.stack.Reliability.ReportInstallationOnline(id)
+		r.reportInstallationOnline(id)
 	}
 
 	switch err {
@@ -401,6 +403,35 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 	}
 
 	return err
+}
+
+// reportInstallationOnline brings forward pending retries towards one of our installations.
+func (r *Processor) reportInstallationOnline(installationID string) {
+	installations, err := r.stack.Encryption.GetMultiDevice().GetOurInstallations(&r.identity.PublicKey)
+	if err != nil {
+		r.logger.Warn("failed to get our installations", zap.Error(err))
+	}
+	r.stack.Reliability.ReportInstallationOnline(installationID, isLegacySelfSendTarget(installations, installationID))
+}
+
+// isLegacySelfSendTarget mirrors the targets of the legacy self-send route: the
+// enabled legacy installations, or every enabled one when none is legacy.
+func isLegacySelfSendTarget(installations []*multidevice.Installation, installationID string) bool {
+	var legacyIDs, enabledIDs []string
+	for _, i := range installations {
+		if !i.Enabled {
+			continue
+		}
+		enabledIDs = append(enabledIDs, i.ID)
+		if i.Version < encryption.InstallationMVDSVersion {
+			legacyIDs = append(legacyIDs, i.ID)
+		}
+	}
+	targets := legacyIDs
+	if len(targets) == 0 {
+		targets = enabledIDs
+	}
+	return slices.Contains(targets, installationID)
 }
 
 // ownInstallationWithBundle returns the ID of another installation of ours whose

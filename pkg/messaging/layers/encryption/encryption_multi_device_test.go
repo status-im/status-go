@@ -374,3 +374,38 @@ func (s *EncryptionServiceMultiDeviceSuite) TestBuildInstallationMessageWithoutB
 	s.Require().NoError(err)
 	s.Require().NotNil(spec.Message.GetEncryptedMessage()["alice2"])
 }
+
+// The legacy self-send path queues a single message for several devices, and
+// one ACK marks it delivered for all of them. A build that omits a device
+// would therefore lose the message for it.
+func (s *EncryptionServiceMultiDeviceSuite) TestBuildInstallationMessagePartialBundles() {
+	aliceKey := s.services[aliceUser].key
+	alice1 := s.services[aliceUser].services[0]
+
+	installations := []*multidevice.Installation{
+		{ID: "alice2", Version: protocolVersion},
+		{ID: "alice3", Version: protocolVersion},
+	}
+	payload := []byte("sync-setting")
+
+	receiveBundle := func(i int, id string) {
+		bundle, err := s.services[aliceUser].services[i].GetBundle(aliceKey)
+		s.Require().NoError(err)
+		_, err = alice1.ProcessPublicBundle(aliceKey, bundle)
+		s.Require().NoError(err)
+		s.Require().NoError(alice1.EnableInstallation(&aliceKey.PublicKey, id))
+	}
+
+	receiveBundle(1, "alice2")
+
+	spec, err := alice1.BuildInstallationMessage(aliceKey, installations, payload)
+	s.Require().ErrorIs(err, ErrNoBundleForInstallation)
+	s.Require().Nil(spec)
+
+	receiveBundle(2, "alice3")
+
+	spec, err = alice1.BuildInstallationMessage(aliceKey, installations, payload)
+	s.Require().NoError(err)
+	s.Require().NotNil(spec.Message.GetEncryptedMessage()["alice2"])
+	s.Require().NotNil(spec.Message.GetEncryptedMessage()["alice3"])
+}

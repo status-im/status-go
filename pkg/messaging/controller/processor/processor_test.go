@@ -31,6 +31,7 @@ import (
 	commonmigrations "github.com/status-im/status-go/pkg/messaging/common/migrations"
 	encryption "github.com/status-im/status-go/pkg/messaging/layers/encryption"
 	encryptionmigrations "github.com/status-im/status-go/pkg/messaging/layers/encryption/migrations"
+	"github.com/status-im/status-go/pkg/messaging/layers/encryption/multidevice"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability"
 	reliabilitymigrations "github.com/status-im/status-go/pkg/messaging/layers/reliability/migrations"
 	reliabilitypb "github.com/status-im/status-go/pkg/messaging/layers/reliability/protobuf"
@@ -1289,6 +1290,30 @@ func TestOwnInstallationWithBundle(t *testing.T) {
 			if tc.want {
 				require.Equal(t, "remote", id)
 			}
+		})
+	}
+}
+
+func TestIsLegacySelfSendTarget(t *testing.T) {
+	legacy := &multidevice.Installation{ID: "legacy", Version: encryption.InstallationMVDSVersion - 1, Enabled: true}
+	legacyDisabled := &multidevice.Installation{ID: "legacy-off", Version: encryption.InstallationMVDSVersion - 1}
+	upgraded := &multidevice.Installation{ID: "upgraded", Version: encryption.InstallationMVDSVersion, Enabled: true}
+	other := &multidevice.Installation{ID: "other", Version: encryption.InstallationMVDSVersion, Enabled: true}
+
+	for name, tc := range map[string]struct {
+		installations []*multidevice.Installation
+		id            string
+		want          bool
+	}{
+		"legacy device":                   {[]*multidevice.Installation{legacy, upgraded}, "legacy", true},
+		"upgraded with legacy peers":      {[]*multidevice.Installation{legacy, upgraded}, "upgraded", false},
+		"upgraded without legacy peers":   {[]*multidevice.Installation{upgraded, other}, "upgraded", true},
+		"disabled legacy is not a target": {[]*multidevice.Installation{legacyDisabled, upgraded}, "upgraded", true},
+		"disabled installation":           {[]*multidevice.Installation{legacyDisabled, upgraded}, "legacy-off", false},
+		"unknown installation":            {[]*multidevice.Installation{upgraded}, "missing", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, isLegacySelfSendTarget(tc.installations, tc.id))
 		})
 	}
 }
