@@ -15,6 +15,7 @@ var ErrStartThreadFromNewMessageInvalidResponseTo = errors.New("start-thread-fro
 type StartThreadFromNewMessage struct {
 	Message    *common.Message `json:"message"`
 	ThreadName string          `json:"threadName,omitempty"`
+	ImagePaths []string        `json:"imagePaths,omitempty"`
 }
 
 func (c *StartThreadFromNewMessage) Validate() error {

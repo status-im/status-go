@@ -265,6 +265,7 @@ func (m *Message) MarshalJSON() ([]byte, error) {
 		PinnedBy                 string                           `json:"pinnedBy,omitempty"`
 		ThreadID                 string                           `json:"threadId,omitempty"`
 		HasThread                *bool                            `json:"hasThread,omitempty"`
+		StartsThread             bool                             `json:"startsThread,omitempty"`
 	}
 	item := MessageStructType{
 		ID:                       m.ID,
@@ -310,6 +311,7 @@ func (m *Message) MarshalJSON() ([]byte, error) {
 		PinnedBy:                 m.PinnedBy,
 		ThreadID:                 m.GetThreadId(),
 		HasThread:                m.HasThread,
+		StartsThread:             m.GetStartsThread(),
 	}
 
 	if sticker := m.GetSticker(); sticker != nil {
@@ -365,6 +367,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		DisplayName        string                           `json:"displayName"`
 		ChatID             string                           `json:"chatId"`
 		ThreadID           string                           `json:"threadId"`
+		StartsThread       bool                             `json:"startsThread"`
 		Sticker            *protobuf.StickerMessage         `json:"sticker"`
 		AudioDurationMs    uint64                           `json:"audioDurationMs"`
 		ParsedText         json.RawMessage                  `json:"parsedText"`
@@ -415,6 +418,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	m.DiscordMessage = aux.DiscordMessage
 	m.PaymentRequests = aux.PaymentRequestList
 	m.ResponseTo = aux.ResponseTo
+	m.StartsThread = aux.StartsThread
 	m.EnsName = aux.EnsName
 	m.DisplayName = aux.DisplayName
 	m.ChatId = aux.ChatID
