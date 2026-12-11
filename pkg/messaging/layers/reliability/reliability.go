@@ -61,6 +61,7 @@ type Reliability struct {
 	retrievalHintStore    SDSRetrievalHintPersistence
 	mvdsStatusChangeEvent chan mvdsnode.PeerStatusChangeEvent
 	peerActivity          peerActivity
+	legacyTargetActivity  peerActivity
 	sdsManager            *sds.ReliabilityManager
 	sdsAuthorizer         sds.Authorizer
 	legacyControl         atomic.Pointer[sds.AuthorizationMessage]
