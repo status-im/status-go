@@ -75,7 +75,7 @@ func (m *Messenger) ChatMessagesPage(chatID, threadID, cursor string, limit int)
 		return nil, nil, "", err
 	}
 
-	rootMessages, err = m.messageWithAlbumByID(thread.ParentMessageID)
+	rootMessages, err = m.messageWithAlbumByID(chatID, thread.ParentMessageID)
 	if errors.Is(err, common.ErrRecordNotFound) || errors.Is(err, sql.ErrNoRows) {
 		return messages, nil, nextCursor, nil
 	}
