@@ -398,6 +398,11 @@ func (s *EncryptionServiceMultiDeviceSuite) TestBuildInstallationMessagePartialB
 
 	receiveBundle(1, "alice2")
 
+	first, err := alice1.BuildInstallationMessage(aliceKey, installations[:1], payload)
+	s.Require().NoError(err)
+	firstHeader := first.Message.GetEncryptedMessage()["alice2"].GetDRHeader()
+	s.Require().NotNil(firstHeader)
+
 	spec, err := alice1.BuildInstallationMessage(aliceKey, installations, payload)
 	s.Require().ErrorIs(err, ErrNoBundleForInstallation)
 	s.Require().Nil(spec)
@@ -406,6 +411,8 @@ func (s *EncryptionServiceMultiDeviceSuite) TestBuildInstallationMessagePartialB
 
 	spec, err = alice1.BuildInstallationMessage(aliceKey, installations, payload)
 	s.Require().NoError(err)
-	s.Require().NotNil(spec.Message.GetEncryptedMessage()["alice2"])
+	nextHeader := spec.Message.GetEncryptedMessage()["alice2"].GetDRHeader()
+	s.Require().NotNil(nextHeader)
+	s.Require().Equal(firstHeader.GetN()+1, nextHeader.GetN(), "failed build must not advance the send ratchet")
 	s.Require().NotNil(spec.Message.GetEncryptedMessage()["alice3"])
 }
