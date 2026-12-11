@@ -1225,6 +1225,97 @@ func (t *testOwnerVerifier) SafeGetSignerPubKey(ctx context.Context, chainID uin
 	return t.ownersMap[communityID], nil
 }
 
+type ownerVerifierFunc func() (string, error)
+
+func (verify ownerVerifierFunc) SafeGetSignerPubKey(context.Context, uint64, string) (string, error) {
+	return verify()
+}
+
+func (s *ManagerSuite) TestCommunityQueueKeepsLatestDescription() {
+	for _, test := range []struct {
+		name                    string
+		newerDuringVerification bool
+	}{
+		{name: "older description arrives last"},
+		{name: "newer description arrives during verification", newerDuringVerification: true},
+	} {
+		s.Run(test.name, func() {
+			owner, err := crypto.GenerateKey()
+			s.Require().NoError(err)
+			var duringVerification func()
+			verifier := ownerVerifierFunc(func() (string, error) {
+				if duringVerification != nil {
+					duringVerification()
+				}
+				return crypto.PubkeyToHex(&owner.PublicKey), nil
+			})
+
+			// Call validation explicitly to control when it reads the queue.
+			m, err := NewManager(s.manager.identity, "", s.manager.persistence.db, s.manager.logger,
+				nil, verifier, nil, &TimeSourceStub{}, nil, nil)
+			s.Require().NoError(err)
+			defer m.cancel()
+
+			community, err := m.CreateCommunity(&requests.CreateCommunity{
+				Name:        "Original name",
+				Description: "Original description",
+				Membership:  protobuf.CommunityPermissions_AUTO_ACCEPT,
+			}, false)
+			s.Require().NoError(err)
+			description := proto.CloneOf(community.Description())
+			description.Clock++
+			description.TokenPermissions = map[string]*protobuf.CommunityTokenPermission{
+				"owner": {
+					Id:   "owner",
+					Type: protobuf.CommunityTokenPermission_BECOME_TOKEN_OWNER,
+					TokenCriteria: []*protobuf.TokenCriteria{
+						{ContractAddresses: map[uint64]string{1: "0x1"}},
+					},
+				},
+			}
+			edit := proto.CloneOf(description)
+			edit.Clock++
+			edit.Identity.DisplayName = "Edited name"
+			edit.Identity.Description = "Edited description"
+
+			receive := func(desc *protobuf.CommunityDescription) {
+				payload, err := proto.Marshal(desc)
+				s.Require().NoError(err)
+				payload, err = v.WrapIntoAppLayerMessage(payload, protobuf.ApplicationMetadataMessage_COMMUNITY_DESCRIPTION, owner)
+				s.Require().NoError(err)
+				response, err := m.HandleCommunityDescriptionMessage(&owner.PublicKey, desc, payload, nil)
+				s.Require().NoError(err)
+				s.Require().Nil(response)
+			}
+			validate := func(expected *protobuf.CommunityDescription) {
+				response, err := m.ValidateCommunityByID(community.ID())
+				s.Require().NoError(err)
+				s.Require().NotNil(response)
+				stored, err := m.GetByID(community.ID())
+				s.Require().NoError(err)
+				s.Require().Equal(expected.Clock, stored.Clock())
+				s.Require().Equal(expected.Identity.DisplayName, stored.Name())
+				s.Require().Equal(expected.Identity.Description, stored.DescriptionText())
+			}
+
+			if test.newerDuringVerification {
+				receive(description)
+				duringVerification = func() { receive(edit) }
+				validate(description)
+				duringVerification = nil
+			} else {
+				receive(edit)
+				receive(description)
+			}
+			validate(edit)
+
+			queued, err := m.persistence.getCommunityToValidateByID(community.ID())
+			s.Require().NoError(err)
+			s.Require().Empty(queued)
+		})
+	}
+}
+
 func (s *ManagerSuite) TestCommunityQueue() {
 
 	owner, err := crypto.GenerateKey()
