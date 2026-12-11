@@ -43,6 +43,9 @@ const (
 
 	// EventEnvelopeAvailable fires when envelop is available for filters
 	EventEnvelopeAvailable EventType = "envelope.available"
+	// EventReceiveBarrier carries a FlushReceived token; it follows every
+	// envelope sent on the feed before it.
+	EventReceiveBarrier EventType = "receive.barrier"
 )
 
 // EnvelopeEvent represents an envelope event.

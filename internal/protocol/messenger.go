@@ -105,6 +105,8 @@ type Messenger struct {
 	identity                  *ecdsa.PrivateKey
 	signer                    communities.MessageSigner
 	messaging                 *messaging.API
+	retrieveAllMutex          sync.Mutex
+	retrieveFailures          atomic.Uint64
 	sender                    *common.MessageSender
 	persistence               *sqlitePersistence
 	ensVerifier               *ens.Verifier
@@ -2927,12 +2929,23 @@ func (m *Messenger) SyncVerificationRequest(ctx context.Context, vr *verificatio
 // RetrieveAll retrieves messages from all filters, processes them and returns a
 // MessengerResponse to the client
 func (m *Messenger) RetrieveAll() (*MessengerResponse, error) {
+	// One drain at a time: a caller that returns knows no earlier drain is
+	// still being processed.
+	m.retrieveAllMutex.Lock()
+	defer m.retrieveAllMutex.Unlock()
+
 	chatWithMessages, err := m.messaging.RetrieveRawAll()
 	if err != nil {
+		m.retrieveFailures.Add(1)
 		return nil, err
 	}
 
-	return m.handleRetrievedMessages(chatWithMessages, true, false)
+	response, err := m.handleRetrievedMessages(chatWithMessages, true, false)
+	if err != nil {
+		m.retrieveFailures.Add(1)
+		return nil, err
+	}
+	return response, nil
 }
 
 func (m *Messenger) StartRetrieveMessagesLoop(_ time.Duration, cancel <-chan struct{}) {

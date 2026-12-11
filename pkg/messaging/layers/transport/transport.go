@@ -56,6 +56,11 @@ type Transport struct {
 	receivedMu sync.Mutex
 	received   map[string]map[string]*wakutypes.Message
 
+	// barriers holds the tokens FlushReceived is waiting on, so receiveLoop
+	// closes only its own: transports sharing a backend all see every token.
+	barriersMu sync.Mutex
+	barriers   map[chan struct{}]struct{}
+
 	// matchedPublisher notifies subscribers (the messenger's retrieve loop)
 	// whenever a received message matched at least one listening filter.
 	// Non-blocking, coalescing — the buffer above holds the actual data.
@@ -173,7 +178,11 @@ func NewTransport(
 	// Consume the adapter's push stream of received messages: decode, route by
 	// content topic, match against our filters, and buffer for RetrieveRawAll.
 	if t.api != nil {
-		go t.receiveLoop()
+		// Subscribe before returning: a barrier posted later must find the
+		// subscription in place.
+		events := make(chan wakutypes.EnvelopeEvent, 100)
+		sub := t.api.SubscribeEnvelopeEvents(events)
+		go t.receiveLoop(events, sub)
 	}
 
 	return t, nil
@@ -184,11 +193,8 @@ func NewTransport(
 // multiple transports sharing one backend (as in tests) each see every event and
 // route it against their own filters. The events channel is amply buffered so
 // the backend's producer is never blocked.
-func (t *Transport) receiveLoop() {
+func (t *Transport) receiveLoop(events chan wakutypes.EnvelopeEvent, sub wakutypes.Subscription) {
 	defer panics.LogOnPanic()
-
-	events := make(chan wakutypes.EnvelopeEvent, 100)
-	sub := t.api.SubscribeEnvelopeEvents(events)
 	defer sub.Unsubscribe()
 
 	for {
@@ -196,6 +202,12 @@ func (t *Transport) receiveLoop() {
 		case <-t.quit:
 			return
 		case event := <-events:
+			if event.Event == wakutypes.EventReceiveBarrier {
+				if token, ok := event.Data.(chan struct{}); ok {
+					t.releaseBarrier(token)
+				}
+				continue
+			}
 			if event.Event != wakutypes.EventEnvelopeAvailable {
 				continue
 			}
@@ -565,6 +577,7 @@ func (t *Transport) RetrieveRawAll() (map[Filter][]*wakutypes.Message, error) {
 		hits, err := t.cache.Hits(ids)
 		if err != nil {
 			logger.Error("failed to check messages exists", zap.Error(err))
+			t.restoreDrained(drained)
 			return nil, err
 		}
 
@@ -580,6 +593,68 @@ func (t *Transport) RetrieveRawAll() (map[Filter][]*wakutypes.Message, error) {
 	}
 
 	return result, nil
+}
+
+// FlushReceived returns once every envelope the backend sent on its event feed
+// before the call is in the receive buffer. A backend without barriers makes it
+// a no-op.
+func (t *Transport) FlushReceived(ctx context.Context) error {
+	poster, ok := t.api.(ReceiveBarrier)
+	if !ok {
+		return nil
+	}
+
+	token := make(chan struct{})
+	t.barriersMu.Lock()
+	if t.barriers == nil {
+		t.barriers = make(map[chan struct{}]struct{})
+	}
+	t.barriers[token] = struct{}{}
+	t.barriersMu.Unlock()
+	defer func() {
+		t.barriersMu.Lock()
+		delete(t.barriers, token)
+		t.barriersMu.Unlock()
+	}()
+
+	poster.PostReceiveBarrier(token)
+
+	select {
+	case <-token:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.quit:
+		return errors.New("transport stopped")
+	}
+}
+
+func (t *Transport) releaseBarrier(token chan struct{}) {
+	t.barriersMu.Lock()
+	defer t.barriersMu.Unlock()
+	if _, ok := t.barriers[token]; ok {
+		close(token)
+		delete(t.barriers, token)
+	}
+}
+
+// restoreDrained puts a failed drain back into the receive buffer so the next
+// drain retries it. Messages buffered since the drain are kept.
+func (t *Transport) restoreDrained(drained map[string]map[string]*wakutypes.Message) {
+	t.receivedMu.Lock()
+	defer t.receivedMu.Unlock()
+	for filterID, byHash := range drained {
+		current := t.received[filterID]
+		if current == nil {
+			t.received[filterID] = byHash
+			continue
+		}
+		for hash, message := range byHash {
+			if _, ok := current[hash]; !ok {
+				current[hash] = message
+			}
+		}
+	}
 }
 
 // SendPublic sends a new message using the Whisper service.

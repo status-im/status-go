@@ -1532,6 +1532,15 @@ func (w *Waku) processMessage(e *common.ReceivedMessage) {
 	})
 }
 
+// PostReceiveBarrier sends token on the envelope feed. Each subscriber gets it
+// after every envelope sent on the feed before this call.
+func (w *Waku) PostReceiveBarrier(token chan struct{}) {
+	w.envelopeFeed.Send(common.EnvelopeEvent{
+		Event: common.EventReceiveBarrier,
+		Data:  token,
+	})
+}
+
 func (w *Waku) Peers() types.PeerStats {
 	return FormatPeerStats(w.node)
 }

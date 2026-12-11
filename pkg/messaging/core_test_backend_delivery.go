@@ -161,6 +161,10 @@ func (b *deliveryTestBackend) Stop() error {
 	return errors.Join(b.Adapter.Stop(), b.peer.Stop(), os.RemoveAll(b.dataDir))
 }
 
+func (b *deliveryTestBackend) injectStored(SentEnvelope) error {
+	return errors.New("injecting store results is not supported on logos-delivery")
+}
+
 func (b *deliveryTestBackend) SkipPublishToTopic(value bool) {
 	b.skip.Store(value)
 }

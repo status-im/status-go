@@ -1,6 +1,7 @@
 package messaging
 
 import (
+	"context"
 	"crypto/ecdsa"
 
 	"github.com/waku-org/sds-go-bindings/sds"
@@ -24,6 +25,12 @@ func (a *API) RetrieveRawAll() (map[types.ChatFilter][]*types.ReceivedMessage, e
 		chatFilters[*adapters.FromTransportFilter(&k)] = adapters.FromWakuMessages(v)
 	}
 	return chatFilters, nil
+}
+
+// FlushReceived returns once every envelope already handed to the receive path
+// is in the receive buffer.
+func (a *API) FlushReceived(ctx context.Context) error {
+	return a.core.stack.Transport.FlushReceived(ctx)
 }
 
 func (a *API) HandleReceivedMessages(msg *types.ReceivedMessage) (*types.HandleMessageResponse, error) {
