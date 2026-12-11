@@ -932,6 +932,27 @@ func (db sqlitePersistence) visibleMessageByID(chatID, id string) (*common.Messa
 	return getMessageFromScanRows(db, rows)
 }
 
+func (db sqlitePersistence) visibleThreadRootsByAlbumIDs(chatID string, albumIDs []string) ([]*common.Message, error) {
+	if len(albumIDs) == 0 {
+		return nil, nil
+	}
+	args := make([]interface{}, 0, len(albumIDs)+1)
+	args = append(args, chatID)
+	for _, albumID := range albumIDs {
+		args = append(args, albumID)
+	}
+	where := sqlutil.In(`WHERE m1.local_chat_id = ? AND m1.album_id IN (%s)
+		AND m1.starts_thread AND NOT(m1.hide) AND NOT(m1.deleted) AND NOT(m1.deleted_for_me)
+		AND COALESCE(m1.thread_id, '') = ''
+		AND EXISTS (SELECT 1 FROM threads t WHERE t.chat_id = m1.local_chat_id AND t.parent_message_id = m1.id)`, len(albumIDs))
+	rows, err := db.db.Query(db.buildMessagesQuery(where), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return getMessagesFromScanRows(db, rows, false)
+}
+
 func (db sqlitePersistence) albumMessages(chatID, albumID string) ([]*common.Message, error) {
 	return db.queryAlbumMessages(chatID, albumID, false)
 }

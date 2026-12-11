@@ -27,7 +27,7 @@ type MessagePageWithThreadSummaries struct {
 	ThreadSummariesError string            `json:"threadSummariesError,omitempty"`
 }
 
-// MessagesWithThreadSummaries keeps summary work bounded to the returned page.
+// MessagesWithThreadSummaries includes composer-created thread roots for albums on the page.
 // Summary failures must not prevent the message page from loading.
 func (m *Messenger) MessagesWithThreadSummaries(chatID, cursor string, limit, participantPreviewLimit int) (*MessagePageWithThreadSummaries, error) {
 	messages, nextCursor, err := m.MessageByChatID(chatID, "", cursor, limit)
@@ -43,10 +43,39 @@ func (m *Messenger) MessagesWithThreadSummaries(chatID, cursor string, limit, pa
 		return page, nil
 	}
 	parentIDs := make([]string, 0, len(messages))
+	pageIDs := make(map[string]struct{}, len(messages))
+	seenAlbums := make(map[string]struct{})
+	var albumIDs []string
 	for _, message := range messages {
+		pageIDs[message.ID] = struct{}{}
 		if message.HasThread == nil || *message.HasThread {
 			parentIDs = append(parentIDs, message.ID)
 		}
+		if albumID := message.GetImage().GetAlbumId(); albumID != "" {
+			if _, seen := seenAlbums[albumID]; !seen {
+				seenAlbums[albumID] = struct{}{}
+				albumIDs = append(albumIDs, albumID)
+			}
+		}
+	}
+
+	roots, err := m.persistence.visibleThreadRootsByAlbumIDs(chatID, albumIDs)
+	if err != nil {
+		page.ThreadSummariesError = err.Error()
+		return page, nil
+	}
+	// Only the original page contributes to the cursor. Extra roots let the
+	// client group sibling images and request the canonical root's reactions.
+	for _, root := range roots {
+		if _, onPage := pageIDs[root.ID]; onPage {
+			continue
+		}
+		if err := m.prepareMessage(root, m.httpServer); err != nil {
+			page.ThreadSummariesError = err.Error()
+			return page, nil
+		}
+		page.Messages = append(page.Messages, root)
+		parentIDs = append(parentIDs, root.ID)
 	}
 	if len(parentIDs) == 0 {
 		return page, nil

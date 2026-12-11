@@ -945,6 +945,62 @@ func (s *MessengerThreadsSuite) TestMessagesWithThreadSummariesMatchesPaginatedR
 	s.Require().Equal(5, seen)
 }
 
+func (s *MessengerThreadsSuite) TestMessagesWithThreadSummariesIncludesAlbumRootAcrossPages() {
+	chat := CreateOneToOneChat("album-history", &s.m.identity.PublicKey, s.m.getTimesource())
+	s.Require().NoError(s.m.SaveChat(chat))
+
+	saveImage := func(id, albumID string, clock uint64, startsThread bool) {
+		message := buildTestMessage(*chat)
+		message.ID = id
+		message.Clock = clock
+		message.ContentType = protobuf.ChatMessage_IMAGE
+		message.StartsThread = startsThread
+		message.Payload = &protobuf.ChatMessage_Image{Image: &protobuf.ImageMessage{AlbumId: albumID, AlbumImagesCount: 2}}
+		s.Require().NoError(s.m.SaveMessages([]*common.Message{message}))
+	}
+	saveImage("root", "thread-album", 1, true)
+	saveImage("sibling", "thread-album", 2, false)
+	s.Require().NoError(s.m.persistence.UpsertThread("root", chat.ID, "root", "Photos"))
+
+	messages, cursor, err := s.m.MessageByChatID(chat.ID, "", "", 1)
+	s.Require().NoError(err)
+	s.Require().Len(messages, 1)
+	s.Require().NotEmpty(cursor)
+	page, err := s.m.MessagesWithThreadSummaries(chat.ID, "", 1, 6)
+	s.Require().NoError(err)
+	s.Require().Empty(page.ThreadSummariesError)
+	s.Require().Equal(cursor, page.Cursor)
+	s.Require().Len(page.Messages, 2)
+	s.Require().Equal("sibling", page.Messages[0].ID)
+	s.Require().Equal("root", page.Messages[1].ID)
+	s.Require().True(page.Messages[1].GetStartsThread())
+	s.Require().Len(page.Threads, 1)
+	s.Require().Equal("Photos", page.Threads[0].Name)
+	s.Require().Equal("root", page.Threads[0].ParentMessageID)
+
+	next, err := s.m.MessagesWithThreadSummaries(chat.ID, cursor, 1, 6)
+	s.Require().NoError(err)
+	s.Require().Len(next.Messages, 1)
+	s.Require().Equal("root", next.Messages[0].ID)
+	s.Require().Empty(next.Cursor)
+	s.Require().Len(next.Threads, 1)
+
+	s.Require().NoError(s.m.persistence.HideMessage("root"))
+	hidden, err := s.m.MessagesWithThreadSummaries(chat.ID, "", 1, 6)
+	s.Require().NoError(err)
+	s.Require().Len(hidden.Messages, 1)
+	s.Require().Equal("sibling", hidden.Messages[0].ID)
+	s.Require().Empty(hidden.Threads)
+
+	saveImage("ordinary-first", "ordinary-album", 3, false)
+	saveImage("ordinary-second", "ordinary-album", 4, false)
+	ordinary, err := s.m.MessagesWithThreadSummaries(chat.ID, "", 1, 6)
+	s.Require().NoError(err)
+	s.Require().Len(ordinary.Messages, 1)
+	s.Require().Equal("ordinary-second", ordinary.Messages[0].ID)
+	s.Require().Empty(ordinary.Threads)
+}
+
 func (s *MessengerThreadsSuite) TestMessagesWithThreadSummariesEmptyAndDisabled() {
 	chat := CreateOneToOneChat("test-user", &s.m.identity.PublicKey, s.m.getTimesource())
 	s.Require().NoError(s.m.SaveChat(chat))
