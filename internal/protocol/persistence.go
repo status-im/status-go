@@ -219,7 +219,7 @@ func (db sqlitePersistence) DeleteChat(chatID string) (err error) {
 		_ = tx.Rollback()
 	}()
 
-	_, err = tx.Exec("DELETE FROM chats WHERE id = ?", chatID)
+	err = deleteChatRecord(tx, chatID)
 	if err != nil {
 		return
 	}
@@ -231,6 +231,14 @@ func (db sqlitePersistence) DeleteChat(chatID string) (err error) {
 
 	_, err = tx.Exec(`DELETE FROM pending_thread_metadata WHERE chat_id = ?`, chatID)
 	return
+}
+
+func deleteChatRecord(tx *sql.Tx, chatID string) error {
+	if _, err := tx.Exec("DELETE FROM chats_with_collapsed_threads WHERE chat_id = ?", chatID); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM chats WHERE id = ?", chatID)
+	return err
 }
 
 func (db sqlitePersistence) MuteChat(chatID string, mutedTill time.Time) error {

@@ -4310,7 +4310,7 @@ func (db sqlitePersistence) BlockContact(contact *contacts.Contact, isDesktopFun
 
 	if !isDesktopFunc {
 		// Delete one-to-one chat
-		_, err = tx.Exec("DELETE FROM chats WHERE id = ?", contact.ID)
+		err = deleteChatRecord(tx, contact.ID)
 		if err != nil {
 			return nil, err
 		}
