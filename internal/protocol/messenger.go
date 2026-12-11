@@ -4220,6 +4220,37 @@ func (m *Messenger) MessageByID(id string) (*common.Message, error) {
 	return msg, nil
 }
 
+// messageWithAlbumByID returns the requested message first, followed by the
+// other visible images in its album, if any.
+func (m *Messenger) messageWithAlbumByID(chatID, id string) ([]*common.Message, error) {
+	message, err := m.persistence.visibleMessageByID(chatID, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.prepareMessage(message, m.httpServer); err != nil {
+		return nil, err
+	}
+	messages := []*common.Message{message}
+	albumID := message.GetImage().GetAlbumId()
+	if albumID == "" || message.Deleted || message.DeletedForMe {
+		return messages, nil
+	}
+	album, err := m.persistence.queryAlbumMessages(chatID, albumID, true)
+	if err != nil {
+		return nil, err
+	}
+	for _, image := range album {
+		if image.ID == id || image.Deleted || image.DeletedForMe {
+			continue
+		}
+		if err := m.prepareMessage(image, m.httpServer); err != nil {
+			return nil, err
+		}
+		messages = append(messages, image)
+	}
+	return messages, nil
+}
+
 func (m *Messenger) MessagesExist(ids []string) (map[string]bool, error) {
 	return m.persistence.MessagesExist(ids)
 }

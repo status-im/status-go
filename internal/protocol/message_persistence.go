@@ -324,7 +324,8 @@ const userMessagesAllFields = `id,
 		replied,
     	discord_message_id,
 		payment_requests,
-		thread_id`
+		thread_id,
+		starts_thread`
 
 const userMessagesProtobufFields = `
 			m1.id,
@@ -334,6 +335,7 @@ const userMessagesProtobufFields = `
     		m1.source,
 			m1.response_to,
 			COALESCE(m1.thread_id, ''),
+			m1.starts_thread,
     		m1.local_chat_id,
     		m1.message_type,
     		m1.content_type,
@@ -410,6 +412,7 @@ func (db sqlitePersistence) tableUserMessagesAllFieldsJoin() string {
 		m1.replied,
 		COALESCE(m1.discord_message_id, ""),
 		m1.thread_id,
+		m1.starts_thread,
     COALESCE(dm.author_id, ""),
     COALESCE(dm.type, ""),
     COALESCE(dm.timestamp, ""),
@@ -560,6 +563,7 @@ func (db sqlitePersistence) tableUserMessagesScanAllFields(row scanner, message 
 		&message.Replied,
 		&discordMessage.Id,
 		&threadID,
+		&message.StartsThread,
 		&discordMessage.Author.Id,
 		&discordMessage.Type,
 		&discordMessage.Timestamp,
@@ -888,6 +892,7 @@ func (db sqlitePersistence) tableUserMessagesAllValues(message *common.Message) 
 		discordMessage.Id,
 		serializedPaymentRequests,
 		serializedThreadID,
+		message.GetStartsThread(),
 	}, nil
 }
 
@@ -917,11 +922,50 @@ func (db sqlitePersistence) messageByID(tx *sql.Tx, id string) (*common.Message,
 	return getMessageFromScanRows(db, rows)
 }
 
+func (db sqlitePersistence) visibleMessageByID(chatID, id string) (*common.Message, error) {
+	query := db.buildMessagesQuery("WHERE m1.id = ? AND m1.local_chat_id = ? AND NOT(m1.hide)")
+	rows, err := db.db.Query(query, id, chatID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return getMessageFromScanRows(db, rows)
+}
+
+func (db sqlitePersistence) visibleThreadRootsByAlbumIDs(chatID string, albumIDs []string) ([]*common.Message, error) {
+	if len(albumIDs) == 0 {
+		return nil, nil
+	}
+	args := make([]interface{}, 0, len(albumIDs)+1)
+	args = append(args, chatID)
+	for _, albumID := range albumIDs {
+		args = append(args, albumID)
+	}
+	where := sqlutil.In(`WHERE m1.local_chat_id = ? AND m1.album_id IN (%s)
+		AND m1.starts_thread AND NOT(m1.hide) AND NOT(m1.deleted) AND NOT(m1.deleted_for_me)
+		AND COALESCE(m1.thread_id, '') = ''
+		AND EXISTS (SELECT 1 FROM threads t WHERE t.chat_id = m1.local_chat_id AND t.parent_message_id = m1.id)`, len(albumIDs))
+	rows, err := db.db.Query(db.buildMessagesQuery(where), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return getMessagesFromScanRows(db, rows, false)
+}
+
 func (db sqlitePersistence) albumMessages(chatID, albumID string) ([]*common.Message, error) {
+	return db.queryAlbumMessages(chatID, albumID, false)
+}
+
+func (db sqlitePersistence) queryAlbumMessages(chatID, albumID string, visibleOnly bool) ([]*common.Message, error) {
 	if albumID == "" {
 		return nil, nil
 	}
-	query := db.buildMessagesQuery("WHERE m1.album_id = ? and m1.local_chat_id = ?")
+	where := "WHERE m1.album_id = ? AND m1.local_chat_id = ?"
+	if visibleOnly {
+		where += " AND NOT(m1.hide)"
+	}
+	query := db.buildMessagesQuery(where)
 	rows, err := db.db.Query(query, albumID, chatID)
 	if err != nil {
 		return nil, err
@@ -2606,6 +2650,7 @@ func (db sqlitePersistence) AllMessagesForBackup() ([]*protobuf.BackedUpMessage,
 			msgType                                   int64
 			msgResponseTo                             string
 			msgThreadID                               string
+			msgStartsThread                           bool
 			pinnedBy                                  sql.NullString
 			// reaction fields (nullable)
 			rClock                        sql.NullInt64
@@ -2629,6 +2674,7 @@ func (db sqlitePersistence) AllMessagesForBackup() ([]*protobuf.BackedUpMessage,
 			&msgSource,
 			&msgResponseTo,
 			&msgThreadID,
+			&msgStartsThread,
 			&msgLocalChatID,
 			&msgType,
 			&msgContentType,
@@ -2661,16 +2707,17 @@ func (db sqlitePersistence) AllMessagesForBackup() ([]*protobuf.BackedUpMessage,
 		bm, ok := messages[msgID]
 		if !ok {
 			bm = &protobuf.BackedUpMessage{
-				Id:          msgID,
-				Timestamp:   msgTimestamp,
-				Clock:       msgClockValue,
-				Text:        msgText,
-				From:        msgSource,
-				ResponseTo:  msgResponseTo,
-				ThreadId:    msgThreadID,
-				ChatId:      msgLocalChatID,
-				MessageType: protobuf.MessageType(msgType),
-				ContentType: msgContentType,
+				Id:           msgID,
+				Timestamp:    msgTimestamp,
+				Clock:        msgClockValue,
+				Text:         msgText,
+				From:         msgSource,
+				ResponseTo:   msgResponseTo,
+				ThreadId:     msgThreadID,
+				StartsThread: msgStartsThread,
+				ChatId:       msgLocalChatID,
+				MessageType:  protobuf.MessageType(msgType),
+				ContentType:  msgContentType,
 			}
 			if serializedUnfurledLinks != nil {
 				err = json.Unmarshal(serializedUnfurledLinks, &bm.UnfurledLinks)
@@ -3016,6 +3063,7 @@ func (db sqlitePersistence) backedUpMessageToUserMessageValues(message *protobuf
 		"",                            // discord_message_id
 		serializedPaymentRequests,     // payment_requests
 		message.GetThreadId(),         // thread_id
+		message.GetStartsThread(),     // starts_thread
 	}, nil
 }
 

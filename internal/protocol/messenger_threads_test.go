@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -353,6 +354,174 @@ func (s *MessengerThreadsSuite) TestStartThreadFromNewMessageWithExplicitName() 
 	s.Require().NoError(err)
 	s.Require().Empty(cursor)
 	s.Require().Empty(threadMessages)
+}
+
+func (s *MessengerThreadsSuite) TestStartThreadFromNewMessageWithAlbum() {
+	sender, receiver := s.m, s.newMessenger()
+	receiver.featureFlags.Threads = true
+	senderChat := CreateOneToOneChat("album receiver", &receiver.identity.PublicKey, sender.getTimesource())
+	receiverChat := CreateOneToOneChat("album sender", &sender.identity.PublicKey, receiver.getTimesource())
+	s.Require().NoError(sender.SaveChat(senderChat))
+	s.Require().NoError(receiver.SaveChat(receiverChat))
+	_, err := sender.Join(senderChat)
+	s.Require().NoError(err)
+	_, err = receiver.Join(receiverChat)
+	s.Require().NoError(err)
+
+	message := buildTestMessage(*senderChat)
+	message.Text = "Album caption"
+
+	paths := []string{"../images/testdata/status.png", "../images/testdata/elephant.jpg", "../images/testdata/2x1.png"}
+	response, err := s.m.StartThreadFromNewMessage(context.Background(), &requests.StartThreadFromNewMessage{
+		Message: message, ImagePaths: paths,
+	})
+	s.Require().NoError(err)
+	s.Require().Len(response.Threads(), 1)
+	s.Require().Len(response.Messages(), len(paths))
+
+	thread := response.Threads()[0]
+	s.Require().Equal("Album caption", thread.Name)
+	s.Require().Equal(uint(1), thread.MessagesCount)
+	root, err := s.m.persistence.MessageByID(thread.ParentMessageID)
+	s.Require().NoError(err)
+	s.Require().True(root.GetStartsThread())
+	s.Require().Equal(thread.ThreadID, root.ID)
+	s.Require().Equal("Album caption", root.Text)
+	s.Require().NotEmpty(root.GetImage().GetAlbumId())
+	s.Require().NotEmpty(root.GetImage().GetPayload())
+	for _, image := range response.Messages() {
+		s.Require().Empty(image.GetThreadId())
+		s.Require().Equal(root.GetImage().GetAlbumId(), image.GetImage().GetAlbumId())
+		s.Require().Equal(uint32(len(paths)), image.GetImage().GetAlbumImagesCount())
+	}
+	replies, _, err := sender.MessageByChatID(senderChat.ID, thread.ThreadID, "", 10)
+	s.Require().NoError(err)
+	s.Require().Empty(replies)
+
+	receivedImages := make(map[string]bool)
+	var receivedThread bool
+	_, err = WaitOnMessengerResponse(receiver, func(response *MessengerResponse) bool {
+		for _, image := range response.Messages() {
+			if image.GetImage().GetAlbumId() == root.GetImage().GetAlbumId() {
+				s.Require().Empty(image.GetThreadId())
+				receivedImages[image.ID] = true
+			}
+		}
+		for _, received := range response.Threads() {
+			if received.ThreadID == thread.ThreadID && received.MessagesCount == 1 {
+				s.Require().Equal("Album caption", received.Name)
+				receivedThread = true
+			}
+		}
+		return len(receivedImages) == len(paths) && receivedImages[thread.ThreadID] && receivedThread
+	}, "thread root album and metadata not received")
+	s.Require().NoError(err)
+	for _, messenger := range []*Messenger{sender, receiver} {
+		chat := senderChat
+		if messenger == receiver {
+			chat = receiverChat
+		}
+		replies, rootAlbum, cursor, err := messenger.ChatMessagesPage(chat.ID, thread.ThreadID, "", 1)
+		s.Require().NoError(err)
+		s.Require().Empty(replies)
+		s.Require().Empty(cursor)
+		s.Require().Len(rootAlbum, len(paths))
+		s.Require().Equal(thread.ThreadID, rootAlbum[0].ID)
+		s.Require().True(rootAlbum[0].GetStartsThread())
+		s.Require().False(rootAlbum[1].GetStartsThread())
+		for _, image := range rootAlbum {
+			s.Require().NotEmpty(image.GetImage().GetPayload())
+		}
+	}
+
+	for _, text := range []string{"First reply", "Second reply"} {
+		reply := buildTestMessage(*senderChat)
+		reply.Text = text
+		reply.ThreadId = &thread.ThreadID
+		_, err := sender.SendChatMessage(context.Background(), reply)
+		s.Require().NoError(err)
+	}
+	first, rootAlbum, cursor, err := sender.ChatMessagesPage(senderChat.ID, thread.ThreadID, "", 1)
+	s.Require().NoError(err)
+	s.Require().Len(first, 1)
+	s.Require().Len(rootAlbum, len(paths))
+	s.Require().NotEmpty(cursor)
+	second, rootAlbum, nextCursor, err := sender.ChatMessagesPage(senderChat.ID, thread.ThreadID, cursor, 1)
+	s.Require().NoError(err)
+	s.Require().Len(second, 1)
+	s.Require().NotEqual(first[0].ID, second[0].ID)
+	s.Require().Empty(rootAlbum)
+	s.Require().Empty(nextCursor)
+
+	s.Run("root outside the requested chat", func() {
+		otherChat := CreatePublicChat("unrelated chat", sender.getTimesource())
+		s.Require().NoError(sender.SaveChat(otherChat))
+		const otherThreadID = "thread-with-unavailable-root"
+		s.Require().NoError(sender.persistence.UpsertThread(otherThreadID, otherChat.ID, thread.ParentMessageID, "Pending root"))
+		_, missingRoot, _, err := sender.ChatMessagesPage(otherChat.ID, otherThreadID, "", 1)
+		s.Require().NoError(err)
+		s.Require().Empty(missingRoot)
+	})
+
+	s.Run("hidden root and album member", func() {
+		_, album, _, err := sender.ChatMessagesPage(senderChat.ID, thread.ThreadID, "", 1)
+		s.Require().NoError(err)
+		s.Require().Len(album, len(paths))
+		s.Require().NoError(sender.persistence.HideMessage(album[1].ID))
+
+		replies, visibleAlbum, visibleCursor, err := sender.ChatMessagesPage(senderChat.ID, thread.ThreadID, "", 1)
+		s.Require().NoError(err)
+		s.Require().Len(visibleAlbum, 2)
+		s.Require().Equal(album[0].ID, visibleAlbum[0].ID)
+		s.Require().Equal(album[2].ID, visibleAlbum[1].ID)
+		s.Require().Equal(first[0].ID, replies[0].ID)
+		s.Require().Equal(cursor, visibleCursor)
+		unfiltered, err := sender.persistence.albumMessages(senderChat.ID, root.GetImage().GetAlbumId())
+		s.Require().NoError(err)
+		s.Require().Len(unfiltered, len(paths))
+
+		s.Require().NoError(sender.persistence.HideMessage(album[0].ID))
+		replies, visibleAlbum, visibleCursor, err = sender.ChatMessagesPage(senderChat.ID, thread.ThreadID, "", 1)
+		s.Require().NoError(err)
+		s.Require().Empty(visibleAlbum)
+		s.Require().Len(replies, 1)
+		s.Require().Equal(first[0].ID, replies[0].ID)
+		s.Require().Equal(cursor, visibleCursor)
+	})
+}
+
+func (s *MessengerThreadsSuite) TestStartThreadFromNewMessageWithNamedSingleImage() {
+	chat := s.createJoinedOneToOneThreadChat()
+	message := buildTestMessage(*chat)
+	message.Text = ""
+	response, err := s.m.StartThreadFromNewMessage(context.Background(), &requests.StartThreadFromNewMessage{
+		Message: message, ThreadName: "Photo", ImagePaths: []string{"../images/testdata/status.png"},
+	})
+	s.Require().NoError(err)
+	s.Require().Len(response.Threads(), 1)
+	s.Require().Len(response.Messages(), 1)
+	s.Require().Equal("Photo", response.Threads()[0].Name)
+	root := response.Messages()[0]
+	s.Require().Equal(response.Threads()[0].ThreadID, root.ID)
+	s.Require().Equal(protobuf.ChatMessage_IMAGE, root.ContentType)
+	s.Require().Empty(root.GetImage().GetAlbumId())
+}
+
+func (s *MessengerThreadsSuite) TestStartThreadFromNewMessageRejectsInvalidAlbumBeforeSending() {
+	chat := s.createJoinedOneToOneThreadChat()
+	message := buildTestMessage(*chat)
+	_, err := s.m.StartThreadFromNewMessage(context.Background(), &requests.StartThreadFromNewMessage{
+		Message: message, ThreadName: "Album", ImagePaths: []string{
+			"../images/testdata/status.png", filepath.Join(s.T().TempDir(), "missing.png"),
+		},
+	})
+	s.Require().Error(err)
+	messages, _, err := s.m.MessageByChatID(chat.ID, "", "", 10)
+	s.Require().NoError(err)
+	s.Require().Empty(messages)
+	threads, err := s.m.ThreadsByChatID(chat.ID)
+	s.Require().NoError(err)
+	s.Require().Empty(threads)
 }
 
 func (s *MessengerThreadsSuite) TestStartThreadFromNewMessageKeepsFullTextWhenNameOmitted() {
@@ -774,6 +943,62 @@ func (s *MessengerThreadsSuite) TestMessagesWithThreadSummariesMatchesPaginatedR
 		cursor = nextCursor
 	}
 	s.Require().Equal(5, seen)
+}
+
+func (s *MessengerThreadsSuite) TestMessagesWithThreadSummariesIncludesAlbumRootAcrossPages() {
+	chat := CreateOneToOneChat("album-history", &s.m.identity.PublicKey, s.m.getTimesource())
+	s.Require().NoError(s.m.SaveChat(chat))
+
+	saveImage := func(id, albumID string, clock uint64, startsThread bool) {
+		message := buildTestMessage(*chat)
+		message.ID = id
+		message.Clock = clock
+		message.ContentType = protobuf.ChatMessage_IMAGE
+		message.StartsThread = startsThread
+		message.Payload = &protobuf.ChatMessage_Image{Image: &protobuf.ImageMessage{AlbumId: albumID, AlbumImagesCount: 2}}
+		s.Require().NoError(s.m.SaveMessages([]*common.Message{message}))
+	}
+	saveImage("root", "thread-album", 1, true)
+	saveImage("sibling", "thread-album", 2, false)
+	s.Require().NoError(s.m.persistence.UpsertThread("root", chat.ID, "root", "Photos"))
+
+	messages, cursor, err := s.m.MessageByChatID(chat.ID, "", "", 1)
+	s.Require().NoError(err)
+	s.Require().Len(messages, 1)
+	s.Require().NotEmpty(cursor)
+	page, err := s.m.MessagesWithThreadSummaries(chat.ID, "", 1, 6)
+	s.Require().NoError(err)
+	s.Require().Empty(page.ThreadSummariesError)
+	s.Require().Equal(cursor, page.Cursor)
+	s.Require().Len(page.Messages, 2)
+	s.Require().Equal("sibling", page.Messages[0].ID)
+	s.Require().Equal("root", page.Messages[1].ID)
+	s.Require().True(page.Messages[1].GetStartsThread())
+	s.Require().Len(page.Threads, 1)
+	s.Require().Equal("Photos", page.Threads[0].Name)
+	s.Require().Equal("root", page.Threads[0].ParentMessageID)
+
+	next, err := s.m.MessagesWithThreadSummaries(chat.ID, cursor, 1, 6)
+	s.Require().NoError(err)
+	s.Require().Len(next.Messages, 1)
+	s.Require().Equal("root", next.Messages[0].ID)
+	s.Require().Empty(next.Cursor)
+	s.Require().Len(next.Threads, 1)
+
+	s.Require().NoError(s.m.persistence.HideMessage("root"))
+	hidden, err := s.m.MessagesWithThreadSummaries(chat.ID, "", 1, 6)
+	s.Require().NoError(err)
+	s.Require().Len(hidden.Messages, 1)
+	s.Require().Equal("sibling", hidden.Messages[0].ID)
+	s.Require().Empty(hidden.Threads)
+
+	saveImage("ordinary-first", "ordinary-album", 3, false)
+	saveImage("ordinary-second", "ordinary-album", 4, false)
+	ordinary, err := s.m.MessagesWithThreadSummaries(chat.ID, "", 1, 6)
+	s.Require().NoError(err)
+	s.Require().Len(ordinary.Messages, 1)
+	s.Require().Equal("ordinary-second", ordinary.Messages[0].ID)
+	s.Require().Empty(ordinary.Threads)
 }
 
 func (s *MessengerThreadsSuite) TestMessagesWithThreadSummariesEmptyAndDisabled() {
