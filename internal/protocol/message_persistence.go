@@ -922,11 +922,29 @@ func (db sqlitePersistence) messageByID(tx *sql.Tx, id string) (*common.Message,
 	return getMessageFromScanRows(db, rows)
 }
 
+func (db sqlitePersistence) visibleMessageByID(chatID, id string) (*common.Message, error) {
+	query := db.buildMessagesQuery("WHERE m1.id = ? AND m1.local_chat_id = ? AND NOT(m1.hide)")
+	rows, err := db.db.Query(query, id, chatID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return getMessageFromScanRows(db, rows)
+}
+
 func (db sqlitePersistence) albumMessages(chatID, albumID string) ([]*common.Message, error) {
+	return db.queryAlbumMessages(chatID, albumID, false)
+}
+
+func (db sqlitePersistence) queryAlbumMessages(chatID, albumID string, visibleOnly bool) ([]*common.Message, error) {
 	if albumID == "" {
 		return nil, nil
 	}
-	query := db.buildMessagesQuery("WHERE m1.album_id = ? and m1.local_chat_id = ?")
+	where := "WHERE m1.album_id = ? AND m1.local_chat_id = ?"
+	if visibleOnly {
+		where += " AND NOT(m1.hide)"
+	}
+	query := db.buildMessagesQuery(where)
 	rows, err := db.db.Query(query, albumID, chatID)
 	if err != nil {
 		return nil, err

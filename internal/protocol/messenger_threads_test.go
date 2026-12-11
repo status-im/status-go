@@ -371,7 +371,7 @@ func (s *MessengerThreadsSuite) TestStartThreadFromNewMessageWithAlbum() {
 	message := buildTestMessage(*senderChat)
 	message.Text = "Album caption"
 
-	paths := []string{"../images/testdata/status.png", "../images/testdata/elephant.jpg"}
+	paths := []string{"../images/testdata/status.png", "../images/testdata/elephant.jpg", "../images/testdata/2x1.png"}
 	response, err := s.m.StartThreadFromNewMessage(context.Background(), &requests.StartThreadFromNewMessage{
 		Message: message, ImagePaths: paths,
 	})
@@ -425,7 +425,7 @@ func (s *MessengerThreadsSuite) TestStartThreadFromNewMessageWithAlbum() {
 		s.Require().NoError(err)
 		s.Require().Empty(replies)
 		s.Require().Empty(cursor)
-		s.Require().Len(rootAlbum, 2)
+		s.Require().Len(rootAlbum, len(paths))
 		s.Require().Equal(thread.ThreadID, rootAlbum[0].ID)
 		s.Require().True(rootAlbum[0].GetStartsThread())
 		s.Require().False(rootAlbum[1].GetStartsThread())
@@ -444,7 +444,7 @@ func (s *MessengerThreadsSuite) TestStartThreadFromNewMessageWithAlbum() {
 	first, rootAlbum, cursor, err := sender.ChatMessagesPage(senderChat.ID, thread.ThreadID, "", 1)
 	s.Require().NoError(err)
 	s.Require().Len(first, 1)
-	s.Require().Len(rootAlbum, 2)
+	s.Require().Len(rootAlbum, len(paths))
 	s.Require().NotEmpty(cursor)
 	second, rootAlbum, nextCursor, err := sender.ChatMessagesPage(senderChat.ID, thread.ThreadID, cursor, 1)
 	s.Require().NoError(err)
@@ -452,6 +452,42 @@ func (s *MessengerThreadsSuite) TestStartThreadFromNewMessageWithAlbum() {
 	s.Require().NotEqual(first[0].ID, second[0].ID)
 	s.Require().Empty(rootAlbum)
 	s.Require().Empty(nextCursor)
+
+	s.Run("root outside the requested chat", func() {
+		otherChat := CreatePublicChat("unrelated chat", sender.getTimesource())
+		s.Require().NoError(sender.SaveChat(otherChat))
+		const otherThreadID = "thread-with-unavailable-root"
+		s.Require().NoError(sender.persistence.UpsertThread(otherThreadID, otherChat.ID, thread.ParentMessageID, "Pending root"))
+		_, missingRoot, _, err := sender.ChatMessagesPage(otherChat.ID, otherThreadID, "", 1)
+		s.Require().NoError(err)
+		s.Require().Empty(missingRoot)
+	})
+
+	s.Run("hidden root and album member", func() {
+		_, album, _, err := sender.ChatMessagesPage(senderChat.ID, thread.ThreadID, "", 1)
+		s.Require().NoError(err)
+		s.Require().Len(album, len(paths))
+		s.Require().NoError(sender.persistence.HideMessage(album[1].ID))
+
+		replies, visibleAlbum, visibleCursor, err := sender.ChatMessagesPage(senderChat.ID, thread.ThreadID, "", 1)
+		s.Require().NoError(err)
+		s.Require().Len(visibleAlbum, 2)
+		s.Require().Equal(album[0].ID, visibleAlbum[0].ID)
+		s.Require().Equal(album[2].ID, visibleAlbum[1].ID)
+		s.Require().Equal(first[0].ID, replies[0].ID)
+		s.Require().Equal(cursor, visibleCursor)
+		unfiltered, err := sender.persistence.albumMessages(senderChat.ID, root.GetImage().GetAlbumId())
+		s.Require().NoError(err)
+		s.Require().Len(unfiltered, len(paths))
+
+		s.Require().NoError(sender.persistence.HideMessage(album[0].ID))
+		replies, visibleAlbum, visibleCursor, err = sender.ChatMessagesPage(senderChat.ID, thread.ThreadID, "", 1)
+		s.Require().NoError(err)
+		s.Require().Empty(visibleAlbum)
+		s.Require().Len(replies, 1)
+		s.Require().Equal(first[0].ID, replies[0].ID)
+		s.Require().Equal(cursor, visibleCursor)
+	})
 }
 
 func (s *MessengerThreadsSuite) TestStartThreadFromNewMessageWithNamedSingleImage() {
