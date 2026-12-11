@@ -102,8 +102,7 @@ func (db sqlitePersistence) SaveContacts(contacts []*contacts.Contact) error {
 	return nil
 }
 
-func (db sqlitePersistence) saveChat(tx *sql.Tx, chat Chat) error {
-	var err error
+func (db sqlitePersistence) saveChat(tx *sql.Tx, chat Chat) (err error) {
 	if tx == nil {
 		tx, err = db.db.BeginTx(context.Background(), &sql.TxOptions{})
 		if err != nil {
@@ -195,8 +194,10 @@ func (db sqlitePersistence) saveChat(tx *sql.Tx, chat Chat) error {
 	if err != nil {
 		return err
 	}
-
-	return err
+	if !chat.Active {
+		return clearChatThreadsCollapsed(tx, chat.ID)
+	}
+	return nil
 }
 
 func (db sqlitePersistence) SetSyncTimestamps(syncedFrom, syncedTo uint32, chatID string) error {
@@ -219,18 +220,21 @@ func (db sqlitePersistence) DeleteChat(chatID string) (err error) {
 		_ = tx.Rollback()
 	}()
 
-	_, err = tx.Exec("DELETE FROM chats WHERE id = ?", chatID)
-	if err != nil {
-		return
-	}
+	return deleteChatRecord(tx, chatID)
+}
 
-	_, err = tx.Exec(`DELETE FROM user_messages WHERE local_chat_id = ?`, chatID)
-	if err != nil {
-		return
+func deleteChatRecord(tx *sql.Tx, chatID string) error {
+	if err := clearChatThreadsCollapsed(tx, chatID); err != nil {
+		return err
 	}
-
-	_, err = tx.Exec(`DELETE FROM pending_thread_metadata WHERE chat_id = ?`, chatID)
-	return
+	if _, err := tx.Exec("DELETE FROM chats WHERE id = ?", chatID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM user_messages WHERE local_chat_id = ?", chatID); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM pending_thread_metadata WHERE chat_id = ?", chatID)
+	return err
 }
 
 func (db sqlitePersistence) MuteChat(chatID string, mutedTill time.Time) error {
