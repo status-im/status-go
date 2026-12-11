@@ -324,7 +324,8 @@ const userMessagesAllFields = `id,
 		replied,
     	discord_message_id,
 		payment_requests,
-		thread_id`
+		thread_id,
+		starts_thread`
 
 const userMessagesProtobufFields = `
 			m1.id,
@@ -334,6 +335,7 @@ const userMessagesProtobufFields = `
     		m1.source,
 			m1.response_to,
 			COALESCE(m1.thread_id, ''),
+			m1.starts_thread,
     		m1.local_chat_id,
     		m1.message_type,
     		m1.content_type,
@@ -410,6 +412,7 @@ func (db sqlitePersistence) tableUserMessagesAllFieldsJoin() string {
 		m1.replied,
 		COALESCE(m1.discord_message_id, ""),
 		m1.thread_id,
+		m1.starts_thread,
     COALESCE(dm.author_id, ""),
     COALESCE(dm.type, ""),
     COALESCE(dm.timestamp, ""),
@@ -560,6 +563,7 @@ func (db sqlitePersistence) tableUserMessagesScanAllFields(row scanner, message 
 		&message.Replied,
 		&discordMessage.Id,
 		&threadID,
+		&message.StartsThread,
 		&discordMessage.Author.Id,
 		&discordMessage.Type,
 		&discordMessage.Timestamp,
@@ -888,6 +892,7 @@ func (db sqlitePersistence) tableUserMessagesAllValues(message *common.Message) 
 		discordMessage.Id,
 		serializedPaymentRequests,
 		serializedThreadID,
+		message.GetStartsThread(),
 	}, nil
 }
 
@@ -2606,6 +2611,7 @@ func (db sqlitePersistence) AllMessagesForBackup() ([]*protobuf.BackedUpMessage,
 			msgType                                   int64
 			msgResponseTo                             string
 			msgThreadID                               string
+			msgStartsThread                           bool
 			pinnedBy                                  sql.NullString
 			// reaction fields (nullable)
 			rClock                        sql.NullInt64
@@ -2629,6 +2635,7 @@ func (db sqlitePersistence) AllMessagesForBackup() ([]*protobuf.BackedUpMessage,
 			&msgSource,
 			&msgResponseTo,
 			&msgThreadID,
+			&msgStartsThread,
 			&msgLocalChatID,
 			&msgType,
 			&msgContentType,
@@ -2661,16 +2668,17 @@ func (db sqlitePersistence) AllMessagesForBackup() ([]*protobuf.BackedUpMessage,
 		bm, ok := messages[msgID]
 		if !ok {
 			bm = &protobuf.BackedUpMessage{
-				Id:          msgID,
-				Timestamp:   msgTimestamp,
-				Clock:       msgClockValue,
-				Text:        msgText,
-				From:        msgSource,
-				ResponseTo:  msgResponseTo,
-				ThreadId:    msgThreadID,
-				ChatId:      msgLocalChatID,
-				MessageType: protobuf.MessageType(msgType),
-				ContentType: msgContentType,
+				Id:           msgID,
+				Timestamp:    msgTimestamp,
+				Clock:        msgClockValue,
+				Text:         msgText,
+				From:         msgSource,
+				ResponseTo:   msgResponseTo,
+				ThreadId:     msgThreadID,
+				StartsThread: msgStartsThread,
+				ChatId:       msgLocalChatID,
+				MessageType:  protobuf.MessageType(msgType),
+				ContentType:  msgContentType,
 			}
 			if serializedUnfurledLinks != nil {
 				err = json.Unmarshal(serializedUnfurledLinks, &bm.UnfurledLinks)
@@ -3016,6 +3024,7 @@ func (db sqlitePersistence) backedUpMessageToUserMessageValues(message *protobuf
 		"",                            // discord_message_id
 		serializedPaymentRequests,     // payment_requests
 		message.GetThreadId(),         // thread_id
+		message.GetStartsThread(),     // starts_thread
 	}, nil
 }
 

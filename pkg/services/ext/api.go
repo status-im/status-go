@@ -536,8 +536,9 @@ func (api *PublicAPI) PromoteSelfToControlNode(communityID cryptotypes.HexBytes)
 }
 
 type ApplicationMessagesResponse struct {
-	Messages []*common.Message `json:"messages"`
-	Cursor   string            `json:"cursor"`
+	RootMessages []*common.Message `json:"rootMessages,omitempty"`
+	Messages     []*common.Message `json:"messages"`
+	Cursor       string            `json:"cursor"`
 }
 
 type ApplicationThreadsResponse struct {
@@ -572,14 +573,15 @@ func (api *PublicAPI) ChatMessages(chatID, cursor string, limit int) (*Applicati
 }
 
 func (api *PublicAPI) ChatMessagesV2(chatID, threadID, cursor string, limit int) (*ApplicationMessagesResponse, error) {
-	messages, cursor, err := api.service.messenger.MessageByChatID(chatID, threadID, cursor, limit)
+	messages, rootMessages, cursor, err := api.service.messenger.ChatMessagesPage(chatID, threadID, cursor, limit)
 	if err != nil {
 		return nil, err
 	}
 
 	return &ApplicationMessagesResponse{
-		Messages: messages,
-		Cursor:   cursor,
+		Messages:     messages,
+		RootMessages: rootMessages,
+		Cursor:       cursor,
 	}, nil
 }
 

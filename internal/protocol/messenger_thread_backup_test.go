@@ -25,7 +25,7 @@ func seedThreadBackup(t *testing.T, m *Messenger) []*protobuf.BackedUpThread {
 	require.NoError(t, m.SaveMessages([]*common.Message{
 		{
 			ID: "backed-up-parent", LocalChatID: chat.ID, From: m.selfContact.ID,
-			ChatMessage: &protobuf.ChatMessage{ChatId: chat.ID, Text: "Parent", Clock: 10, ContentType: protobuf.ChatMessage_TEXT_PLAIN, MessageType: protobuf.MessageType_ONE_TO_ONE},
+			ChatMessage: &protobuf.ChatMessage{ChatId: chat.ID, Text: "Parent", Clock: 10, ContentType: protobuf.ChatMessage_TEXT_PLAIN, MessageType: protobuf.MessageType_ONE_TO_ONE, StartsThread: true},
 		},
 		{
 			ID: "backed-up-reply", LocalChatID: chat.ID, From: m.selfContact.ID,
@@ -53,6 +53,7 @@ func assertThreadBackupRestored(t *testing.T, m *Messenger, expected []*protobuf
 	parent, err := m.persistence.MessageByID("backed-up-parent")
 	require.NoError(t, err)
 	require.Empty(t, parent.GetThreadId())
+	require.True(t, parent.GetStartsThread())
 }
 
 func (s *MessengerLocalBackupSuite) TestLocalBackupThreads() {

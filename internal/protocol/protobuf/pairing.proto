@@ -511,6 +511,8 @@ message BackedUpMessage {
   repeated BackedUpEmojiReaction emoji_reactions = 16;
 
   string thread_id = 17;
+
+  bool starts_thread = 18;
 }
 
 message BackedUpThread {
