@@ -215,6 +215,7 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 			TimeSource:     params.TimeSource,
 			DataDir:        filepath.Join(dataDir, "logos-delivery", params.Account.KeyUID),
 			LogFile:        deliveryLogFile(s.config),
+			LogLevel:       s.config.LogLevel,
 		},
 		messaging.WithSQLitePersistence(params.AppDB),
 		messaging.WithLogger(s.logger),
