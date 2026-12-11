@@ -1,0 +1,1 @@
+ALTER TABLE user_messages ADD COLUMN starts_thread BOOLEAN NOT NULL DEFAULT FALSE;

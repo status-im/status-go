@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/status-im/status-go/internal/crypto"
@@ -57,6 +58,28 @@ func (m *Messenger) MessagesWithThreadSummaries(chatID, cursor string, limit, pa
 		page.Threads = threads
 	}
 	return page, nil
+}
+
+// ChatMessagesPage keeps the root album separate from the paginated replies.
+func (m *Messenger) ChatMessagesPage(chatID, threadID, cursor string, limit int) (messages, rootMessages []*common.Message, nextCursor string, err error) {
+	messages, nextCursor, err = m.MessageByChatID(chatID, threadID, cursor, limit)
+	if err != nil || !m.featureFlags.Threads || threadID == "" || cursor != "" {
+		return
+	}
+
+	thread, err := m.ThreadByID(chatID, threadID)
+	if errors.Is(err, common.ErrRecordNotFound) || errors.Is(err, sql.ErrNoRows) {
+		return messages, nil, nextCursor, nil
+	}
+	if err != nil {
+		return nil, nil, "", err
+	}
+
+	rootMessages, err = m.messageWithAlbumByID(thread.ParentMessageID)
+	if errors.Is(err, common.ErrRecordNotFound) || errors.Is(err, sql.ErrNoRows) {
+		return messages, nil, nextCursor, nil
+	}
+	return messages, rootMessages, nextCursor, err
 }
 
 func (m *Messenger) ThreadsByChatID(chatID string) ([]*Thread, error) {
@@ -467,7 +490,7 @@ func (m *Messenger) EditThread(ctx context.Context, request *requests.EditThread
 	return response, nil
 }
 
-// StartThreadFromNewMessage sends the supplied message as the thread root.
+// StartThreadFromNewMessage sends the supplied message or image album as the thread root.
 func (m *Messenger) StartThreadFromNewMessage(ctx context.Context, request *requests.StartThreadFromNewMessage) (*MessengerResponse, error) {
 	if err := request.Validate(); err != nil {
 		return nil, err
@@ -499,6 +522,16 @@ func (m *Messenger) StartThreadFromNewMessage(ctx context.Context, request *requ
 		return nil, errors.New("thread name or message text is required")
 	}
 
+	var album []*common.Message
+	if len(request.ImagePaths) != 0 {
+		album, err = prepareThreadRootAlbum(message, request.ImagePaths)
+		if err != nil {
+			return nil, err
+		}
+		message = album[0]
+		album = album[1:]
+	}
+
 	message.StartsThread = true
 	rootResponse, err := m.SendChatMessage(ctx, message)
 	if err != nil {
@@ -523,7 +556,58 @@ func (m *Messenger) StartThreadFromNewMessage(ctx context.Context, request *requ
 	if err := response.Merge(threadResponse); err != nil {
 		return nil, err
 	}
+	// The other images are part of the parent-chat album. Only the first
+	// image is the thread parent, and none of the other images are replies.
+	for _, image := range album {
+		imageResponse, err := m.SendChatMessage(ctx, image)
+		if err != nil {
+			return nil, err
+		}
+		if err := response.Merge(imageResponse); err != nil {
+			return nil, err
+		}
+	}
 	return response, nil
+}
+
+func prepareThreadRootAlbum(template *common.Message, paths []string) ([]*common.Message, error) {
+	albumID := ""
+	if len(paths) > 1 {
+		id, err := uuid.NewRandom()
+		if err != nil {
+			return nil, err
+		}
+		albumID = id.String()
+	}
+	album := make([]*common.Message, 0, len(paths))
+	for _, path := range paths {
+		if path == "" {
+			return nil, errors.New("thread root image path is empty")
+		}
+		image := common.NewMessage()
+		image.ChatId = template.ChatId
+		image.ContentType = protobuf.ChatMessage_IMAGE
+		image.Text = template.Text
+		image.EnsName = template.EnsName
+		image.PaymentRequests = template.PaymentRequests
+		image.LinkPreviews = template.LinkPreviews
+		image.StatusLinkPreviews = template.StatusLinkPreviews
+		image.Payload = &protobuf.ChatMessage_Image{Image: &protobuf.ImageMessage{}}
+		if albumID != "" {
+			if err := image.SetAlbumIDAndImagesCount(albumID, uint32(len(paths))); err != nil {
+				return nil, err
+			}
+		}
+		// Load all images before publishing the root, so an invalid image
+		// cannot leave the thread with an incomplete album.
+		image.ImagePath = path
+		if err := image.LoadImage(); err != nil {
+			return nil, err
+		}
+		image.ImagePath = ""
+		album = append(album, image)
+	}
+	return album, nil
 }
 
 func (m *Messenger) addThreadsToResponse(response *MessengerResponse, messages []*common.Message) error {
