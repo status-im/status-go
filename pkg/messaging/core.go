@@ -106,7 +106,8 @@ type CoreParams struct {
 
 	// LogLevel is the level a logos-delivery backend logs at, one of status-go's
 	// log level names. Empty, or another name, keeps logos-delivery's default.
-	// It is fixed for the backend's lifetime too.
+	// logos-delivery takes it only when the node is created, and process wide:
+	// the last node created sets it for all.
 	LogLevel string
 }
 
