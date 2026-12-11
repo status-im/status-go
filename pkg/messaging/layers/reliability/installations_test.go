@@ -94,5 +94,28 @@ func TestReportInstallationOnlineLegacyPeer(t *testing.T) {
 	require.Equal(t, []mvdsstate.PeerID{InstallationPeerID(&r.identity.PublicKey, "remote")}, drain())
 
 	r.ReportInstallationOnline("remote", true)
-	require.Equal(t, []mvdsstate.PeerID{InstallationPeerID(&r.identity.PublicKey, "remote"), legacy}, drain())
+	require.Equal(t, []mvdsstate.PeerID{legacy}, drain())
+
+	r.ReportInstallationOnline("remote", true)
+	require.Empty(t, drain())
+}
+
+func TestReportInstallationOnlineDeduplicatesRepeatedMessages(t *testing.T) {
+	r := newTestReliability(t)
+	peer := InstallationPeerID(&r.identity.PublicKey, "remote")
+
+	r.ReportInstallationOnline("remote", false)
+	r.ReportInstallationOnline("remote", false)
+
+	select {
+	case event := <-r.mvdsStatusChangeEvent:
+		require.Equal(t, peer, event.PeerID)
+	default:
+		t.Fatal("first notification was not queued")
+	}
+	select {
+	case <-r.mvdsStatusChangeEvent:
+		t.Fatal("duplicate notification was queued")
+	default:
+	}
 }

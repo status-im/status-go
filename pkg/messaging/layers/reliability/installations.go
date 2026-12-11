@@ -157,17 +157,24 @@ func (r *Reliability) ProcessInstallationPayload(local, remote string, encoded [
 // the installation is a target of that route; otherwise retries toward other
 // (possibly offline) legacy devices would be spent for nothing.
 func (r *Reliability) ReportInstallationOnline(installation string, includeLegacyPeer bool) {
-	eventTime := uint64(time.Now().Unix())
+	now := time.Now()
+	eventTime := uint64(now.Unix())
 	peers := []state.PeerID{InstallationPeerID(&r.identity.PublicKey, installation)}
 	if includeLegacyPeer {
 		peers = append(peers, datasyncpeer.PublicKeyToPeerID(r.identity.PublicKey))
 	}
 	for _, peer := range peers {
-		select {
-		case r.mvdsStatusChangeEvent <- mvdsnode.PeerStatusChangeEvent{
-			PeerID: peer, Status: mvdsnode.OnlineStatus, EventTime: eventTime,
-		}:
-		default:
+		reason := r.peerActivity.reportOnline(peer, now, func() bool {
+			select {
+			case r.mvdsStatusChangeEvent <- mvdsnode.PeerStatusChangeEvent{
+				PeerID: peer, Status: mvdsnode.OnlineStatus, EventTime: eventTime,
+			}:
+				return true
+			default:
+				return false
+			}
+		})
+		if reason == "queue_full" {
 			r.logger.Debug("mvdsStatusChangeEvent channel is full")
 		}
 	}
