@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/hex"
+	"slices"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/pkg/errors"
@@ -21,6 +22,7 @@ import (
 	common "github.com/status-im/status-go/pkg/messaging/common"
 	"github.com/status-im/status-go/pkg/messaging/controller/utils"
 	encryption "github.com/status-im/status-go/pkg/messaging/layers/encryption"
+	"github.com/status-im/status-go/pkg/messaging/layers/encryption/multidevice"
 	"github.com/status-im/status-go/pkg/messaging/layers/encryption/sharedsecret"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability"
 	"github.com/status-im/status-go/pkg/messaging/layers/segmentation"
@@ -370,6 +372,12 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 		m.TransportLayer.Hash,
 	)
 
+	// Bundles are saved before decryption, so they count even if the payload
+	// could not be decrypted (e.g. an empty envelope from a freshly paired device).
+	if id, ok := ownInstallationWithBundle(&protocolMessage, m.SigPubKey(), &r.identity.PublicKey, r.stack.Encryption.GetMultiDevice().InstallationID(), err); ok {
+		r.reportInstallationOnline(id)
+	}
+
 	switch err {
 	case nil:
 		m.EncryptionLayer.Payload = response.DecryptedMessage
@@ -395,6 +403,58 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 	}
 
 	return err
+}
+
+// reportInstallationOnline brings forward pending retries towards one of our installations.
+func (r *Processor) reportInstallationOnline(installationID string) {
+	installations, err := r.stack.Encryption.GetMultiDevice().GetOurInstallations(&r.identity.PublicKey)
+	if err != nil {
+		r.logger.Warn("failed to get our installations", zap.Error(err))
+	}
+	r.stack.Reliability.ReportInstallationOnline(installationID, isLegacySelfSendTarget(installations, installationID))
+}
+
+// isLegacySelfSendTarget mirrors the targets of the legacy self-send route: the
+// enabled legacy installations, or every enabled one when none is legacy.
+func isLegacySelfSendTarget(installations []*multidevice.Installation, installationID string) bool {
+	var legacyIDs, enabledIDs []string
+	for _, i := range installations {
+		if !i.Enabled {
+			continue
+		}
+		enabledIDs = append(enabledIDs, i.ID)
+		if i.Version < encryption.InstallationMVDSVersion {
+			legacyIDs = append(legacyIDs, i.ID)
+		}
+	}
+	targets := legacyIDs
+	if len(targets) == 0 {
+		targets = enabledIDs
+	}
+	return slices.Contains(targets, installationID)
+}
+
+// ownInstallationWithBundle returns the ID of another installation of ours whose
+// prekey bundle was just imported, which makes pending sends to it deliverable.
+// Our own published envelopes are received back and must not count.
+func ownInstallationWithBundle(
+	pm *encryption.ProtocolMessage,
+	sender, identity *ecdsa.PublicKey,
+	localInstallationID string,
+	handleErr error,
+) (string, bool) {
+	id := pm.GetInstallationId()
+	if id == "" || id == localInstallationID || len(pm.GetBundles()) == 0 ||
+		sender == nil || !sender.Equal(identity) {
+		return "", false
+	}
+	// Any other error may mean the bundle was rejected
+	if handleErr != nil &&
+		!errors.Is(handleErr, encryption.ErrNoPayload) &&
+		!errors.Is(handleErr, encryption.ErrNotPairedDevice) {
+		return "", false
+	}
+	return id, true
 }
 
 func (r *Processor) processSDSLayer(msg *messagingtypes.Message) error {

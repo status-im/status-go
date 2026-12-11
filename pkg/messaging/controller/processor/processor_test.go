@@ -17,6 +17,7 @@ import (
 	mvdsnode "github.com/status-im/mvds/node"
 	mvdsmigrations "github.com/status-im/mvds/persistenceutil"
 	mvdsproto "github.com/status-im/mvds/protobuf"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"github.com/waku-org/sds-go-bindings/sds"
 	"go.uber.org/zap"
@@ -30,6 +31,7 @@ import (
 	commonmigrations "github.com/status-im/status-go/pkg/messaging/common/migrations"
 	encryption "github.com/status-im/status-go/pkg/messaging/layers/encryption"
 	encryptionmigrations "github.com/status-im/status-go/pkg/messaging/layers/encryption/migrations"
+	"github.com/status-im/status-go/pkg/messaging/layers/encryption/multidevice"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability"
 	reliabilitymigrations "github.com/status-im/status-go/pkg/messaging/layers/reliability/migrations"
 	reliabilitypb "github.com/status-im/status-go/pkg/messaging/layers/reliability/protobuf"
@@ -1256,4 +1258,62 @@ func (s *ProcessorSuite) TestSDSMissingDependencyTriggersFetchHintsAndRecoversPa
 
 	s.Require().True(recovered["old"], "old payload should be recoverable after dependency handling")
 	s.Require().True(recovered["new"], "new payload should be recoverable after dependency handling")
+}
+
+func TestOwnInstallationWithBundle(t *testing.T) {
+	identity, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	other, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	withBundle := &encryption.ProtocolMessage{InstallationId: "remote", Bundles: []*encryption.Bundle{{}}}
+	noBundle := &encryption.ProtocolMessage{InstallationId: "remote"}
+	local := &encryption.ProtocolMessage{InstallationId: "local", Bundles: []*encryption.Bundle{{}}}
+
+	for name, tc := range map[string]struct {
+		pm     *encryption.ProtocolMessage
+		sender *ecdsa.PublicKey
+		err    error
+		want   bool
+	}{
+		"own installation":          {withBundle, &identity.PublicKey, nil, true},
+		"empty envelope":            {withBundle, &identity.PublicKey, encryption.ErrNoPayload, true},
+		"addressed to third device": {withBundle, &identity.PublicKey, encryption.ErrNotPairedDevice, true},
+		"local echo":                {local, &identity.PublicKey, nil, false},
+		"no bundle":                 {noBundle, &identity.PublicKey, nil, false},
+		"other profile":             {withBundle, &other.PublicKey, nil, false},
+		"rejected bundle":           {withBundle, &identity.PublicKey, errors.New("invalid bundle"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, ok := ownInstallationWithBundle(tc.pm, tc.sender, &identity.PublicKey, "local", tc.err)
+			require.Equal(t, tc.want, ok)
+			if tc.want {
+				require.Equal(t, "remote", id)
+			}
+		})
+	}
+}
+
+func TestIsLegacySelfSendTarget(t *testing.T) {
+	legacy := &multidevice.Installation{ID: "legacy", Version: encryption.InstallationMVDSVersion - 1, Enabled: true}
+	legacyDisabled := &multidevice.Installation{ID: "legacy-off", Version: encryption.InstallationMVDSVersion - 1}
+	upgraded := &multidevice.Installation{ID: "upgraded", Version: encryption.InstallationMVDSVersion, Enabled: true}
+	other := &multidevice.Installation{ID: "other", Version: encryption.InstallationMVDSVersion, Enabled: true}
+
+	for name, tc := range map[string]struct {
+		installations []*multidevice.Installation
+		id            string
+		want          bool
+	}{
+		"legacy device":                   {[]*multidevice.Installation{legacy, upgraded}, "legacy", true},
+		"upgraded with legacy peers":      {[]*multidevice.Installation{legacy, upgraded}, "upgraded", false},
+		"upgraded without legacy peers":   {[]*multidevice.Installation{upgraded, other}, "upgraded", true},
+		"disabled legacy is not a target": {[]*multidevice.Installation{legacyDisabled, upgraded}, "upgraded", true},
+		"disabled installation":           {[]*multidevice.Installation{legacyDisabled, upgraded}, "legacy-off", false},
+		"unknown installation":            {[]*multidevice.Installation{upgraded}, "missing", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, isLegacySelfSendTarget(tc.installations, tc.id))
+		})
+	}
 }

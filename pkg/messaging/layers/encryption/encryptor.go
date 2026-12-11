@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -20,8 +21,9 @@ import (
 )
 
 var (
-	errSessionNotFound = errors.New("session not found")
-	ErrDeviceNotFound  = errors.New("device not found")
+	errSessionNotFound         = errors.New("session not found")
+	ErrDeviceNotFound          = errors.New("device not found")
+	ErrNoBundleForInstallation = errors.New("no prekey bundle available for installation")
 	// ErrNotPairedDevice means that we received a message signed with our public key
 	// but from a device that has not been paired.
 	// This should not happen because the protocol forbids sending a message to
@@ -504,7 +506,7 @@ func (s *encryptor) GetPublicBundle(theirIdentityKey *ecdsa.PublicKey, installat
 }
 
 // EncryptPayload returns a new EncryptedMessageProtocol with a given payload encrypted, given a recipient's public key and the sender private identity key
-func (s *encryptor) EncryptPayload(theirIdentityKey *ecdsa.PublicKey, myIdentityKey *ecdsa.PrivateKey, installations []*multidevice.Installation, payload []byte) (map[string]*EncryptedMessageProtocol, []*multidevice.Installation, error) {
+func (s *encryptor) EncryptPayload(theirIdentityKey *ecdsa.PublicKey, myIdentityKey *ecdsa.PrivateKey, installations []*multidevice.Installation, payload []byte, requireAll bool) (map[string]*EncryptedMessageProtocol, []*multidevice.Installation, error) {
 	logger := s.logger.With(
 		zap.String("site", "EncryptPayload"),
 		zap.String("their-identity-key", types.EncodeHex(crypto.FromECDSAPub(theirIdentityKey))))
@@ -523,7 +525,15 @@ func (s *encryptor) EncryptPayload(theirIdentityKey *ecdsa.PublicKey, myIdentity
 	}
 
 	theirIdentityKeyC := crypto.CompressPubkey(theirIdentityKey)
-	response := make(map[string]*EncryptedMessageProtocol)
+	type target struct {
+		installation *multidevice.Installation
+		ratchet      *RatchetInfo
+		prekey       *SignedPreKey
+	}
+	var targets []target
+
+	// Resolve every target before encryption advances any send ratchet.
+	// Keep the resolved sessions and prekeys for the encryption pass.
 
 	for _, installation := range installations {
 		installationID := installation.ID
@@ -544,7 +554,23 @@ func (s *encryptor) EncryptPayload(theirIdentityKey *ecdsa.PublicKey, myIdentity
 			return nil, nil, err
 		}
 
-		targetedInstallations = append(targetedInstallations, installation)
+		prekey := bundle.GetSignedPreKeys()[installationID]
+		if drInfo == nil && prekey == nil {
+			if requireAll {
+				return nil, nil, fmt.Errorf("%w: %s", ErrNoBundleForInstallation, installationID)
+			}
+			ilogger.Warn("could not find DR info or bundle for installation")
+			continue
+		}
+		targets = append(targets, target{installation: installation, ratchet: drInfo, prekey: prekey})
+	}
+
+	response := make(map[string]*EncryptedMessageProtocol, len(targets))
+	for _, target := range targets {
+		installationID := target.installation.ID
+		ilogger := logger.With(zap.String("installation-id", installationID))
+		drInfo := target.ratchet
+		targetedInstallations = append(targetedInstallations, target.installation)
 
 		if drInfo != nil {
 			ilogger.Debug("found DR info for installation")
@@ -569,19 +595,9 @@ func (s *encryptor) EncryptPayload(theirIdentityKey *ecdsa.PublicKey, myIdentity
 			continue
 		}
 
-		theirSignedPreKeyContainer := bundle.GetSignedPreKeys()[installationID]
-
-		// This should not be nil at this point
-		if theirSignedPreKeyContainer == nil {
-			ilogger.Warn("could not find DR info or bundle for installation")
-			continue
-
-		}
-
 		ilogger.Debug("DR info not found, using bundle")
 
-		theirSignedPreKey := theirSignedPreKeyContainer.GetSignedPreKey()
-
+		theirSignedPreKey := target.prekey.GetSignedPreKey()
 		sharedKey, ourEphemeralKey, err := s.keyFromActiveX3DH(theirIdentityKeyC, theirSignedPreKey, myIdentityKey)
 		if err != nil {
 			return nil, nil, err
@@ -617,6 +633,8 @@ func (s *encryptor) EncryptPayload(theirIdentityKey *ecdsa.PublicKey, myIdentity
 			}
 
 			response[drInfo.InstallationID] = dmp
+		} else if requireAll {
+			return nil, nil, fmt.Errorf("%w: %s", ErrNoBundleForInstallation, installationID)
 		}
 	}
 

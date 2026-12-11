@@ -346,3 +346,73 @@ func (s *EncryptionServiceMultiDeviceSuite) TestMaxDevicesRefreshedBundle() {
 	s.Require().NotNil(payload["alice3"])
 	s.Require().NotNil(payload["alice4"])
 }
+
+// A freshly paired installation has no prekey bundle yet, so nothing can be
+// encrypted for it. The message must not be reported as built, otherwise it
+// is sent as an empty envelope and silently dropped by the receiver.
+func (s *EncryptionServiceMultiDeviceSuite) TestBuildInstallationMessageWithoutBundle() {
+	aliceKey := s.services[aliceUser].key
+	alice1 := s.services[aliceUser].services[0]
+	alice2 := s.services[aliceUser].services[1]
+
+	installation := &multidevice.Installation{ID: "alice2", Version: protocolVersion}
+	payload := []byte("sync-setting")
+
+	// Alice1 only knows about alice2's installation id, not its bundle
+	spec, err := alice1.BuildInstallationMessage(aliceKey, []*multidevice.Installation{installation}, payload)
+	s.Require().Error(err)
+	s.Require().Nil(spec)
+
+	// Once the bundle arrives the same message can be built
+	alice2Bundle, err := alice2.GetBundle(aliceKey)
+	s.Require().NoError(err)
+	_, err = alice1.ProcessPublicBundle(aliceKey, alice2Bundle)
+	s.Require().NoError(err)
+	s.Require().NoError(alice1.EnableInstallation(&aliceKey.PublicKey, "alice2"))
+
+	spec, err = alice1.BuildInstallationMessage(aliceKey, []*multidevice.Installation{installation}, payload)
+	s.Require().NoError(err)
+	s.Require().NotNil(spec.Message.GetEncryptedMessage()["alice2"])
+}
+
+// The legacy self-send path queues a single message for several devices, and
+// one ACK marks it delivered for all of them. A build that omits a device
+// would therefore lose the message for it.
+func (s *EncryptionServiceMultiDeviceSuite) TestBuildInstallationMessagePartialBundles() {
+	aliceKey := s.services[aliceUser].key
+	alice1 := s.services[aliceUser].services[0]
+
+	installations := []*multidevice.Installation{
+		{ID: "alice2", Version: protocolVersion},
+		{ID: "alice3", Version: protocolVersion},
+	}
+	payload := []byte("sync-setting")
+
+	receiveBundle := func(i int, id string) {
+		bundle, err := s.services[aliceUser].services[i].GetBundle(aliceKey)
+		s.Require().NoError(err)
+		_, err = alice1.ProcessPublicBundle(aliceKey, bundle)
+		s.Require().NoError(err)
+		s.Require().NoError(alice1.EnableInstallation(&aliceKey.PublicKey, id))
+	}
+
+	receiveBundle(1, "alice2")
+
+	first, err := alice1.BuildInstallationMessage(aliceKey, installations[:1], payload)
+	s.Require().NoError(err)
+	firstHeader := first.Message.GetEncryptedMessage()["alice2"].GetDRHeader()
+	s.Require().NotNil(firstHeader)
+
+	spec, err := alice1.BuildInstallationMessage(aliceKey, installations, payload)
+	s.Require().ErrorIs(err, ErrNoBundleForInstallation)
+	s.Require().Nil(spec)
+
+	receiveBundle(2, "alice3")
+
+	spec, err = alice1.BuildInstallationMessage(aliceKey, installations, payload)
+	s.Require().NoError(err)
+	nextHeader := spec.Message.GetEncryptedMessage()["alice2"].GetDRHeader()
+	s.Require().NotNil(nextHeader)
+	s.Require().Equal(firstHeader.GetN()+1, nextHeader.GetN(), "failed build must not advance the send ratchet")
+	s.Require().NotNil(spec.Message.GetEncryptedMessage()["alice3"])
+}
