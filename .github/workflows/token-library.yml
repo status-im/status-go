@@ -89,14 +89,28 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - uses: jiro4989/setup-nim-action@189b145833368cc92f1e7b3e166a25a3e057a693
-        with:
-          nim-version: ${{ env.NIM_LIBS_VERSION }}
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
+        id: msys2
         with:
           msystem: MINGW64
           path-type: inherit
-          install: mingw-w64-x86_64-gcc make
+          install: mingw-w64-x86_64-gcc make unzip
+      - name: Expose unzip to Nim setup
+        id: nim-path
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $msysBin = Join-Path $env:MSYS2_LOCATION 'usr\bin'
+          if (-not (Test-Path (Join-Path $msysBin 'unzip.exe'))) {
+            throw 'MSYS2 unzip is not installed'
+          }
+          "path=$env:PATH;$msysBin" >> $env:GITHUB_OUTPUT
+      - uses: jiro4989/setup-nim-action@189b145833368cc92f1e7b3e166a25a3e057a693
+        env:
+          PATH: ${{ steps.nim-path.outputs.path }}
+        with:
+          nim-version: ${{ env.NIM_LIBS_VERSION }}
       - name: Public ABI and private DLL symbols
         shell: msys2 {0}
         run: |
