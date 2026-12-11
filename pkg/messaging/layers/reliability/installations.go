@@ -159,12 +159,9 @@ func (r *Reliability) ProcessInstallationPayload(local, remote string, encoded [
 func (r *Reliability) ReportInstallationOnline(installation string, includeLegacyPeer bool) {
 	now := time.Now()
 	eventTime := uint64(now.Unix())
-	peers := []state.PeerID{InstallationPeerID(&r.identity.PublicKey, installation)}
-	if includeLegacyPeer {
-		peers = append(peers, datasyncpeer.PublicKeyToPeerID(r.identity.PublicKey))
-	}
-	for _, peer := range peers {
-		reason := r.peerActivity.reportOnline(peer, now, func() bool {
+	scopedPeer := InstallationPeerID(&r.identity.PublicKey, installation)
+	report := func(activity *peerActivity, target, peer state.PeerID) {
+		reason := activity.reportOnline(target, now, func() bool {
 			select {
 			case r.mvdsStatusChangeEvent <- mvdsnode.PeerStatusChangeEvent{
 				PeerID: peer, Status: mvdsnode.OnlineStatus, EventTime: eventTime,
@@ -177,6 +174,13 @@ func (r *Reliability) ReportInstallationOnline(installation string, includeLegac
 		if reason == "queue_full" {
 			r.logger.Debug("mvdsStatusChangeEvent channel is full")
 		}
+	}
+
+	report(&r.peerActivity, scopedPeer, scopedPeer)
+	if includeLegacyPeer {
+		// Each target can independently make the shared legacy queue sendable.
+		legacyPeer := datasyncpeer.PublicKeyToPeerID(r.identity.PublicKey)
+		report(&r.legacyTargetActivity, scopedPeer, legacyPeer)
 	}
 }
 

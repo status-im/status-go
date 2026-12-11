@@ -98,6 +98,13 @@ func TestReportInstallationOnlineLegacyPeer(t *testing.T) {
 
 	r.ReportInstallationOnline("remote", true)
 	require.Empty(t, drain())
+
+	// Another target can supply the last missing bundle during the first
+	// target's lease, so it must also wake the shared queue.
+	r.ReportInstallationOnline("another", true)
+	require.Equal(t, []mvdsstate.PeerID{InstallationPeerID(&r.identity.PublicKey, "another"), legacy}, drain())
+	r.ReportInstallationOnline("another", true)
+	require.Empty(t, drain())
 }
 
 func TestReportInstallationOnlineDeduplicatesRepeatedMessages(t *testing.T) {
