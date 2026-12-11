@@ -207,7 +207,7 @@ func (p *Protocol) BuildEncryptedMessage(myIdentityKey *ecdsa.PrivateKey, public
 		return nil, err
 	}
 
-	return p.buildEncryptedMessage(myIdentityKey, publicKey, activeInstallations, payload)
+	return p.buildEncryptedMessage(myIdentityKey, publicKey, activeInstallations, payload, false)
 }
 
 // BuildInstallationMessage uses the existing direct session for an explicit
@@ -216,26 +216,13 @@ func (p *Protocol) BuildInstallationMessage(identity *ecdsa.PrivateKey, installa
 	if len(installations) == 0 {
 		return nil, ErrDeviceNotFound
 	}
-	spec, err := p.buildEncryptedMessage(identity, &identity.PublicKey, installations, payload)
-	if err != nil {
-		return nil, err
-	}
-	// A device without a payload would silently never get the message, and
-	// an ACK from another device could still mark it delivered for all.
-	for _, installation := range installations {
-		if installation.ID == p.encryptor.config.InstallationID {
-			continue
-		}
-		if spec.Message.GetEncryptedMessage()[installation.ID] == nil {
-			return nil, fmt.Errorf("%w: %s", ErrNoBundleForInstallation, installation.ID)
-		}
-	}
-	return spec, nil
+	// One legacy ACK can mark the message delivered for every target.
+	return p.buildEncryptedMessage(identity, &identity.PublicKey, installations, payload, true)
 }
 
-func (p *Protocol) buildEncryptedMessage(myIdentityKey *ecdsa.PrivateKey, publicKey *ecdsa.PublicKey, activeInstallations []*multidevice.Installation, payload []byte) (*ProtocolMessageSpec, error) {
+func (p *Protocol) buildEncryptedMessage(myIdentityKey *ecdsa.PrivateKey, publicKey *ecdsa.PublicKey, activeInstallations []*multidevice.Installation, payload []byte, requireAll bool) (*ProtocolMessageSpec, error) {
 	// Encrypt payload
-	encryptedMessagesByInstalls, installations, err := p.encryptor.EncryptPayload(publicKey, myIdentityKey, activeInstallations, payload)
+	encryptedMessagesByInstalls, installations, err := p.encryptor.EncryptPayload(publicKey, myIdentityKey, activeInstallations, payload, requireAll)
 	if err != nil {
 		return nil, err
 	}
