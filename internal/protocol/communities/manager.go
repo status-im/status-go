@@ -723,7 +723,7 @@ func (m *Manager) validateCommunity(communityToValidateData []communityToValidat
 				return nil, shutdownErr
 			}
 			m.logger.Error("failed to handle community", zap.Error(err))
-			err = m.persistence.DeleteCommunityToValidate(community.id, community.clock)
+			err = m.persistence.DeleteCommunityToValidate(community.id, community.signer, community.clock)
 			if err != nil {
 				m.logger.Error("failed to delete community to validate", zap.Error(err))
 			}
@@ -734,7 +734,7 @@ func (m *Manager) validateCommunity(communityToValidateData []communityToValidat
 
 			m.logger.Info("community validated", zap.String("id", cryptotypes.EncodeHex(community.id)), zap.String("signer", crypto.PubkeyToHex(signer)))
 			m.publish(&Subscription{TokenCommunityValidated: response})
-			err := m.persistence.DeleteCommunitiesToValidateByCommunityID(community.id)
+			err := m.persistence.DeleteCommunitiesToValidateThroughClock(community.id, community.clock)
 			if err != nil {
 				m.logger.Error("failed to delete communities to validate", zap.Error(err))
 			}

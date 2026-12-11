@@ -1553,7 +1553,13 @@ type communityToValidate struct {
 
 func (p *Persistence) SaveCommunityToValidate(c communityToValidate) error {
 	_, err := p.db.Exec(`
-		INSERT INTO communities_validate_signer (id, clock, payload, validate_at, signer) VALUES (?, ?, ?, ?, ?)`, c.id, c.clock, c.payload, c.validateAt, c.signer)
+		INSERT INTO communities_validate_signer (id, clock, payload, validate_at, signer)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(id, signer) DO UPDATE SET
+			clock = excluded.clock,
+			payload = excluded.payload,
+			validate_at = excluded.validate_at
+		WHERE excluded.clock > communities_validate_signer.clock`, c.id, c.clock, c.payload, c.validateAt, c.signer)
 	return err
 }
 
@@ -1612,13 +1618,13 @@ func (p *Persistence) getCommunityToValidateByID(communityID cryptotypes.HexByte
 
 }
 
-func (p *Persistence) DeleteCommunitiesToValidateByCommunityID(communityID []byte) error {
-	_, err := p.db.Exec(`DELETE FROM communities_validate_signer WHERE id = ?`, communityID)
+func (p *Persistence) DeleteCommunitiesToValidateThroughClock(communityID []byte, clock uint64) error {
+	_, err := p.db.Exec(`DELETE FROM communities_validate_signer WHERE id = ? AND clock <= ?`, communityID, clock)
 	return err
 }
 
-func (p *Persistence) DeleteCommunityToValidate(communityID []byte, clock uint64) error {
-	_, err := p.db.Exec(`DELETE FROM communities_validate_signer WHERE id = ? AND clock = ?`, communityID, clock)
+func (p *Persistence) DeleteCommunityToValidate(communityID []byte, signer []byte, clock uint64) error {
+	_, err := p.db.Exec(`DELETE FROM communities_validate_signer WHERE id = ? AND signer = ? AND clock = ?`, communityID, signer, clock)
 	return err
 }
 
