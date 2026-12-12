@@ -5,22 +5,30 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/status-im/status-go/internal/panics"
 )
 
 func TestConnStatusSubscriptionSendKeepsLatestWhenFull(t *testing.T) {
 	sub := NewConnStatusSubscription()
 	size := cap(sub.C)
 
-	sent := make(chan bool, size+1)
+	statuses := make([]ConnStatus, size+1)
+	for i := range statuses {
+		state := ConnectionState(i % 3)
+		statuses[i] = ConnStatus{IsOnline: state.IsOnline(), State: state}
+	}
+
+	sent := make(chan bool, len(statuses))
 	go func() {
-		for i := 0; i < size; i++ {
-			sent <- sub.Send(ConnStatus{State: ConnectionStateDisconnected})
+		defer panics.LogOnPanic()
+		for _, s := range statuses {
+			sent <- sub.Send(s)
 		}
-		sent <- sub.Send(ConnStatus{IsOnline: true, State: ConnectionStateConnected})
 		sub.Unsubscribe()
 		close(sent)
 	}()
-	for i := 0; i <= size; i++ {
+	for range statuses {
 		select {
 		case ok := <-sent:
 			require.True(t, ok)
@@ -34,13 +42,10 @@ func TestConnStatusSubscriptionSendKeepsLatestWhenFull(t *testing.T) {
 		t.Fatal("Unsubscribe blocked on a full subscriber")
 	}
 
-	var last ConnStatus
-	n := 0
+	var received []ConnStatus
 	for s := range sub.C {
-		last = s
-		n++
+		received = append(received, s)
 	}
-	require.Equal(t, size, n)
-	require.Equal(t, ConnStatus{IsOnline: true, State: ConnectionStateConnected}, last)
+	require.Equal(t, statuses[1:], received)
 	require.False(t, sub.Send(ConnStatus{}))
 }

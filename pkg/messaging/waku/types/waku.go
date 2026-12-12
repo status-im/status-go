@@ -68,9 +68,8 @@ func (u *ConnStatusSubscription) Unsubscribe() {
 	u.active = false
 }
 
-// Send delivers s without blocking. When the subscriber's buffer is full, the
-// oldest statuses are dropped so that the latest one is always delivered.
-// It returns false once the subscription is no longer active.
+// Send delivers s without blocking, dropping the oldest buffered statuses when
+// the buffer is full. It returns false once unsubscribed.
 func (u *ConnStatusSubscription) Send(s ConnStatus) bool {
 	u.RLock()
 	defer u.RUnlock()
