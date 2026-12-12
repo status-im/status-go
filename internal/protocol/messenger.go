@@ -187,6 +187,7 @@ type Messenger struct {
 	mutex                     sync.Mutex
 	handleMessagesMutex       sync.Mutex
 	handleImportMessagesMutex sync.Mutex
+	retrieveAllMutex          sync.Mutex
 	// Accessed under handleMessagesMutex.
 	sdsValidationRetries      []pendingSDSValidationEnvelope
 	sdsValidationRetryHashes  map[string]struct{}
@@ -2927,6 +2928,9 @@ func (m *Messenger) SyncVerificationRequest(ctx context.Context, vr *verificatio
 // RetrieveAll retrieves messages from all filters, processes them and returns a
 // MessengerResponse to the client
 func (m *Messenger) RetrieveAll() (*MessengerResponse, error) {
+	m.retrieveAllMutex.Lock()
+	defer m.retrieveAllMutex.Unlock()
+
 	chatWithMessages, err := m.messaging.RetrieveRawAll()
 	if err != nil {
 		return nil, err

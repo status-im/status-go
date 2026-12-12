@@ -29,6 +29,7 @@ import (
 var (
 	// ErrNoMailservers returned if there is no configured mailservers that can be used.
 	ErrNoMailservers = errors.New("no configured mailservers")
+	ErrStopped       = errors.New("transport stopped")
 )
 
 type Option func(*Transport) error
@@ -60,6 +61,9 @@ type Transport struct {
 	// whenever a received message matched at least one listening filter.
 	// Non-blocking, coalescing — the buffer above holds the actual data.
 	matchedPublisher *pubsub.TypePublisher[struct{}]
+
+	// flushes asks receiveLoop to route the events already in its channel.
+	flushes chan chan struct{}
 
 	// subs owns the backend's wire subscriptions: every filter returned by a
 	// FiltersManager mutation is acquired here, and every removed filter
@@ -151,6 +155,7 @@ func NewTransport(
 		logger:           logger.With(zap.Namespace("Transport")),
 		received:         make(map[string]map[string]*wakutypes.Message),
 		matchedPublisher: pubsub.NewTypePublisher[struct{}](),
+		flushes:          make(chan chan struct{}),
 		subs:             newFilterSubscriptions(api, logger),
 		routed: ttlcache.New(
 			ttlcache.WithTTL[common.Hash, struct{}](routedEnvelopesTTL),
@@ -182,8 +187,8 @@ func NewTransport(
 // receiveLoop consumes the backend's envelope-event stream and turns every
 // EventEnvelopeAvailable into the decode/route step. The feed is a broadcast, so
 // multiple transports sharing one backend (as in tests) each see every event and
-// route it against their own filters. The events channel is amply buffered so
-// the backend's producer is never blocked.
+// route it against their own filters. The backend's feed blocks on this
+// channel, so it is amply buffered.
 func (t *Transport) receiveLoop() {
 	defer panics.LogOnPanic()
 
@@ -196,15 +201,59 @@ func (t *Transport) receiveLoop() {
 		case <-t.quit:
 			return
 		case event := <-events:
-			if event.Event != wakutypes.EventEnvelopeAvailable {
-				continue
+			t.handleEnvelopeEvent(event)
+		case done := <-t.flushes:
+			for n := len(events); n > 0; n-- {
+				t.handleEnvelopeEvent(<-events)
 			}
-			msg, ok := event.Data.(*wakutypes.ReceivedMessage)
-			if !ok {
-				continue
-			}
-			t.handleReceivedMessage(msg)
+			close(done)
 		}
+	}
+}
+
+func (t *Transport) handleEnvelopeEvent(event wakutypes.EnvelopeEvent) {
+	if event.Event != wakutypes.EventEnvelopeAvailable {
+		return
+	}
+	if msg, ok := event.Data.(*wakutypes.ReceivedMessage); ok {
+		t.handleReceivedMessage(msg)
+	}
+}
+
+// flushReceived returns once the envelopes the backend has already reported
+// are routed to the filters, or an error if ctx ends or the transport stops
+// first.
+func (t *Transport) flushReceived(ctx context.Context) error {
+	if t.api == nil {
+		return nil
+	}
+	if err := t.stoppedOrDone(ctx); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	select {
+	case t.flushes <- done:
+	case <-t.quit:
+		return ErrStopped
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-done:
+		return t.stoppedOrDone(ctx)
+	case <-t.quit:
+		return ErrStopped
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (t *Transport) stoppedOrDone(ctx context.Context) error {
+	select {
+	case <-t.quit:
+		return ErrStopped
+	default:
+		return ctx.Err()
 	}
 }
 
@@ -975,7 +1024,9 @@ func (t *Transport) UnsubscribeFilterMatched(ch chan struct{}) {
 }
 
 // Query retrieves historic messages for a single batch, selecting the store node
-// internally (no peer argument). See waku.StoreClient.
+// internally (no peer argument). See waku.StoreClient. With processEnvelopes,
+// each page's messages are routed before shouldProcessNextPage runs, and all of
+// them before Query returns.
 func (t *Transport) Query(
 	ctx context.Context,
 	batch wakutypes.MailserverBatch,
@@ -983,7 +1034,26 @@ func (t *Transport) Query(
 	shouldProcessNextPage func(int) (bool, uint64),
 	processEnvelopes bool,
 ) error {
-	return t.waku.StoreQuery(ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes)
+	if !processEnvelopes {
+		return t.waku.StoreQuery(ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes)
+	}
+	var flushErr error
+	if shouldProcessNextPage != nil {
+		next := shouldProcessNextPage
+		shouldProcessNextPage = func(envelopesCount int) (bool, uint64) {
+			if flushErr = t.flushReceived(ctx); flushErr != nil {
+				return false, 0
+			}
+			return next(envelopesCount)
+		}
+	}
+	if err := t.waku.StoreQuery(ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes); err != nil {
+		return err
+	}
+	if flushErr != nil {
+		return flushErr
+	}
+	return t.flushReceived(ctx)
 }
 
 func (t *Transport) markRouted(hash []byte) {
