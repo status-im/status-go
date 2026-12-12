@@ -29,6 +29,7 @@ import (
 var (
 	// ErrNoMailservers returned if there is no configured mailservers that can be used.
 	ErrNoMailservers = errors.New("no configured mailservers")
+	ErrStopped       = errors.New("transport stopped")
 )
 
 type Option func(*Transport) error
@@ -220,23 +221,27 @@ func (t *Transport) handleEnvelopeEvent(event wakutypes.EnvelopeEvent) {
 }
 
 // flushReceived returns once the envelopes the backend has already reported
-// are routed to the filters.
-func (t *Transport) flushReceived(ctx context.Context) {
+// are routed to the filters, or an error if ctx ends or the transport stops
+// first.
+func (t *Transport) flushReceived(ctx context.Context) error {
 	if t.api == nil {
-		return
+		return nil
 	}
 	done := make(chan struct{})
 	select {
 	case t.flushes <- done:
 	case <-t.quit:
-		return
+		return ErrStopped
 	case <-ctx.Done():
-		return
+		return ctx.Err()
 	}
 	select {
 	case <-done:
+		return nil
 	case <-t.quit:
+		return ErrStopped
 	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -1020,16 +1025,23 @@ func (t *Transport) Query(
 	if !processEnvelopes {
 		return t.waku.StoreQuery(ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes)
 	}
+	var flushErr error
 	if shouldProcessNextPage != nil {
 		next := shouldProcessNextPage
 		shouldProcessNextPage = func(envelopesCount int) (bool, uint64) {
-			t.flushReceived(ctx)
+			if flushErr = t.flushReceived(ctx); flushErr != nil {
+				return false, 0
+			}
 			return next(envelopesCount)
 		}
 	}
-	err := t.waku.StoreQuery(ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes)
-	t.flushReceived(ctx)
-	return err
+	if err := t.waku.StoreQuery(ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes); err != nil {
+		return err
+	}
+	if flushErr != nil {
+		return flushErr
+	}
+	return t.flushReceived(ctx)
 }
 
 func (t *Transport) markRouted(hash []byte) {

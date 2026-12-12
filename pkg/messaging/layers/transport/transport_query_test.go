@@ -113,4 +113,14 @@ func TestQueryRoutesPageBeforeCallback(t *testing.T) {
 	result, err := tr.RetrieveRawAll()
 	require.NoError(t, err)
 	require.Len(t, result[*filter], pages*perPage)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	err = tr.Query(ctx, wakutypes.MailserverBatch{}, perPage, func(int) (bool, uint64) {
+		calls++
+		cancel()
+		return true, perPage
+	}, true)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, calls)
 }
