@@ -61,7 +61,7 @@ type Transport struct {
 	// Non-blocking, coalescing — the buffer above holds the actual data.
 	matchedPublisher *pubsub.TypePublisher[struct{}]
 
-	// flushes asks receiveLoop to route every event it has already received.
+	// flushes asks receiveLoop to route the events already in its channel.
 	flushes chan chan struct{}
 
 	// subs owns the backend's wire subscriptions: every filter returned by a
@@ -186,8 +186,8 @@ func NewTransport(
 // receiveLoop consumes the backend's envelope-event stream and turns every
 // EventEnvelopeAvailable into the decode/route step. The feed is a broadcast, so
 // multiple transports sharing one backend (as in tests) each see every event and
-// route it against their own filters. The events channel is amply buffered so
-// the backend's producer is never blocked.
+// route it against their own filters. The backend's feed blocks on this
+// channel, so it is amply buffered.
 func (t *Transport) receiveLoop() {
 	defer panics.LogOnPanic()
 
@@ -202,19 +202,10 @@ func (t *Transport) receiveLoop() {
 		case event := <-events:
 			t.handleEnvelopeEvent(event)
 		case done := <-t.flushes:
-			t.drainEvents(events)
+			for n := len(events); n > 0; n-- {
+				t.handleEnvelopeEvent(<-events)
+			}
 			close(done)
-		}
-	}
-}
-
-func (t *Transport) drainEvents(events <-chan wakutypes.EnvelopeEvent) {
-	for {
-		select {
-		case event := <-events:
-			t.handleEnvelopeEvent(event)
-		default:
-			return
 		}
 	}
 }

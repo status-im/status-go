@@ -35,6 +35,9 @@ func (w *pagingWaku) StoreQuery(_ context.Context, _ wakutypes.MailserverBatch, 
 				return err
 			}
 		}
+		if shouldProcessNextPage == nil {
+			continue
+		}
 		if next, _ := shouldProcessNextPage(len(page)); !next {
 			return nil
 		}
@@ -105,4 +108,9 @@ func TestQueryRoutesPageBeforeCallback(t *testing.T) {
 	}, true)
 	require.NoError(t, err)
 	require.Equal(t, []int{perPage, perPage, perPage}, routedPerPage)
+
+	require.NoError(t, tr.Query(context.Background(), wakutypes.MailserverBatch{}, perPage, nil, true))
+	result, err := tr.RetrieveRawAll()
+	require.NoError(t, err)
+	require.Len(t, result[*filter], pages*perPage)
 }
