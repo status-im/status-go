@@ -17,6 +17,7 @@ import (
 	storepb "github.com/waku-org/go-waku/waku/v2/protocol/store/pb"
 
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
+	"github.com/status-im/status-go/internal/panics"
 	"github.com/status-im/status-go/pkg/messaging/layers/transport"
 	"github.com/status-im/status-go/pkg/messaging/waku"
 	"github.com/status-im/status-go/pkg/messaging/waku/types"
@@ -108,6 +109,34 @@ func TestConnectionStatusIsTracked(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return a.ConnectionState() == types.ConnectionStatePartiallyConnected
 	}, time.Second, time.Millisecond)
+}
+
+func TestConnectionStatusDoesNotBlockOnFullSubscriber(t *testing.T) {
+	a := newAdapter(nil, nil, zap.NewNop())
+	sub, err := a.SubscribeToConnStatusChanges()
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		defer panics.LogOnPanic()
+		defer close(done)
+		for i := 0; i <= cap(sub.C); i++ {
+			a.handleEvent(messaging.ConnectionStatusEvent{Status: messaging.PartiallyConnected})
+		}
+		a.handleEvent(messaging.ConnectionStatusEvent{Status: messaging.Connected})
+		sub.Unsubscribe()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("connection status blocked on a full subscriber")
+	}
+
+	var last types.ConnStatus
+	for status := range sub.C {
+		last = status
+	}
+	require.Equal(t, types.ConnectionStateConnected, last.State)
 }
 
 // fakeStoreRequestor serves pages in order, each with a cursor to the next.

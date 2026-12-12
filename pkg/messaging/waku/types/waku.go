@@ -68,14 +68,25 @@ func (u *ConnStatusSubscription) Unsubscribe() {
 	u.active = false
 }
 
+// Send delivers s without blocking, dropping the oldest buffered statuses when
+// the buffer is full. It returns false once unsubscribed.
 func (u *ConnStatusSubscription) Send(s ConnStatus) bool {
 	u.RLock()
 	defer u.RUnlock()
 	if !u.active {
 		return false
 	}
-	u.C <- s
-	return true
+	for {
+		select {
+		case u.C <- s:
+			return true
+		default:
+		}
+		select {
+		case <-u.C:
+		default:
+		}
+	}
 }
 
 // TopicSubscription identifies a single (pubsub topic, content topic) pair the
