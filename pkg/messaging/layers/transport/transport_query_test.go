@@ -93,7 +93,7 @@ func TestQueryRoutesPageBeforeCallback(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tr.Stop() })
 	// receiveLoop subscribes to the backend asynchronously.
-	tr.flushReceived(context.Background())
+	require.NoError(t, tr.flushReceived(context.Background()))
 
 	require.NoError(t, tr.filters.addSymKey("chat", key))
 	filter := &Filter{ChatID: "chat", FilterID: "chat", ContentTopic: contentTopic, PubsubTopic: pubsubTopic, Listen: true}

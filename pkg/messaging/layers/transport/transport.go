@@ -227,6 +227,9 @@ func (t *Transport) flushReceived(ctx context.Context) error {
 	if t.api == nil {
 		return nil
 	}
+	if err := t.stoppedOrDone(ctx); err != nil {
+		return err
+	}
 	done := make(chan struct{})
 	select {
 	case t.flushes <- done:
@@ -237,10 +240,19 @@ func (t *Transport) flushReceived(ctx context.Context) error {
 	}
 	select {
 	case <-done:
-		return nil
+		return t.stoppedOrDone(ctx)
 	case <-t.quit:
 		return ErrStopped
 	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (t *Transport) stoppedOrDone(ctx context.Context) error {
+	select {
+	case <-t.quit:
+		return ErrStopped
+	default:
 		return ctx.Err()
 	}
 }
