@@ -860,25 +860,13 @@ func (w *Waku) MaxMessageSize() uint32 {
 }
 
 func (w *Waku) SendEnvelopeEvent(event common.EnvelopeEvent) int {
-	return w.envelopeFeed.Send(event)
+	return w.envelopeFeed.Send(*NewWakuV2EnvelopeEventWrapper(&event))
 }
 
-// SubscribeEnvelopeEvents subscribes to envelopes feed.
-// In order to prevent blocking waku producers events must be amply buffered.
-func (w *Waku) subscribeEnvelopeEvents(events chan<- common.EnvelopeEvent) event.Subscription {
-	return w.envelopeFeed.Subscribe(events)
-}
-
-func (w *Waku) SubscribeEnvelopeEvents(eventsProxy chan<- types.EnvelopeEvent) types.Subscription {
-	events := make(chan common.EnvelopeEvent, 100) // must be buffered to prevent blocking whisper
-	go func() {
-		defer panics.LogOnPanic()
-		for e := range events {
-			eventsProxy <- *NewWakuV2EnvelopeEventWrapper(&e)
-		}
-	}()
-
-	return NewGethSubscriptionWrapper(w.subscribeEnvelopeEvents(events))
+// SubscribeEnvelopeEvents subscribes to the envelope feed. Events are delivered
+// synchronously, so events must be amply buffered to avoid blocking producers.
+func (w *Waku) SubscribeEnvelopeEvents(events chan<- types.EnvelopeEvent) types.Subscription {
+	return NewGethSubscriptionWrapper(w.envelopeFeed.Subscribe(events))
 }
 
 // newReceivedMessage builds the neutral, transport-agnostic view of a received
@@ -1524,7 +1512,7 @@ func (w *Waku) processMessage(e *common.ReceivedMessage) {
 	// ReceivedMessage as the EventEnvelopeAvailable payload; the transport
 	// decodes and routes it. De-duplication is owned by the transport's
 	// persistent processed-message cache, so nothing is marked processed here.
-	w.envelopeFeed.Send(common.EnvelopeEvent{
+	w.SendEnvelopeEvent(common.EnvelopeEvent{
 		Topic: e.ContentTopic,
 		Hash:  e.Hash(),
 		Event: common.EventEnvelopeAvailable,

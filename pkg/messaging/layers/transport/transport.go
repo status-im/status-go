@@ -61,6 +61,9 @@ type Transport struct {
 	// Non-blocking, coalescing — the buffer above holds the actual data.
 	matchedPublisher *pubsub.TypePublisher[struct{}]
 
+	// flushes asks receiveLoop to route every event it has already received.
+	flushes chan chan struct{}
+
 	// subs owns the backend's wire subscriptions: every filter returned by a
 	// FiltersManager mutation is acquired here, and every removed filter
 	// released.
@@ -151,6 +154,7 @@ func NewTransport(
 		logger:           logger.With(zap.Namespace("Transport")),
 		received:         make(map[string]map[string]*wakutypes.Message),
 		matchedPublisher: pubsub.NewTypePublisher[struct{}](),
+		flushes:          make(chan chan struct{}),
 		subs:             newFilterSubscriptions(api, logger),
 		routed: ttlcache.New(
 			ttlcache.WithTTL[common.Hash, struct{}](routedEnvelopesTTL),
@@ -196,15 +200,52 @@ func (t *Transport) receiveLoop() {
 		case <-t.quit:
 			return
 		case event := <-events:
-			if event.Event != wakutypes.EventEnvelopeAvailable {
-				continue
-			}
-			msg, ok := event.Data.(*wakutypes.ReceivedMessage)
-			if !ok {
-				continue
-			}
-			t.handleReceivedMessage(msg)
+			t.handleEnvelopeEvent(event)
+		case done := <-t.flushes:
+			t.drainEvents(events)
+			close(done)
 		}
+	}
+}
+
+func (t *Transport) drainEvents(events <-chan wakutypes.EnvelopeEvent) {
+	for {
+		select {
+		case event := <-events:
+			t.handleEnvelopeEvent(event)
+		default:
+			return
+		}
+	}
+}
+
+func (t *Transport) handleEnvelopeEvent(event wakutypes.EnvelopeEvent) {
+	if event.Event != wakutypes.EventEnvelopeAvailable {
+		return
+	}
+	if msg, ok := event.Data.(*wakutypes.ReceivedMessage); ok {
+		t.handleReceivedMessage(msg)
+	}
+}
+
+// flushReceived returns once the envelopes the backend has already reported
+// are routed to the filters.
+func (t *Transport) flushReceived(ctx context.Context) {
+	if t.api == nil {
+		return
+	}
+	done := make(chan struct{})
+	select {
+	case t.flushes <- done:
+	case <-t.quit:
+		return
+	case <-ctx.Done():
+		return
+	}
+	select {
+	case <-done:
+	case <-t.quit:
+	case <-ctx.Done():
 	}
 }
 
@@ -975,7 +1016,9 @@ func (t *Transport) UnsubscribeFilterMatched(ch chan struct{}) {
 }
 
 // Query retrieves historic messages for a single batch, selecting the store node
-// internally (no peer argument). See waku.StoreClient.
+// internally (no peer argument). See waku.StoreClient. With processEnvelopes,
+// each page's messages are routed before shouldProcessNextPage runs, and all of
+// them before Query returns.
 func (t *Transport) Query(
 	ctx context.Context,
 	batch wakutypes.MailserverBatch,
@@ -983,7 +1026,19 @@ func (t *Transport) Query(
 	shouldProcessNextPage func(int) (bool, uint64),
 	processEnvelopes bool,
 ) error {
-	return t.waku.StoreQuery(ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes)
+	if !processEnvelopes {
+		return t.waku.StoreQuery(ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes)
+	}
+	if shouldProcessNextPage != nil {
+		next := shouldProcessNextPage
+		shouldProcessNextPage = func(envelopesCount int) (bool, uint64) {
+			t.flushReceived(ctx)
+			return next(envelopesCount)
+		}
+	}
+	err := t.waku.StoreQuery(ctx, batch, pageLimit, shouldProcessNextPage, processEnvelopes)
+	t.flushReceived(ctx)
+	return err
 }
 
 func (t *Transport) markRouted(hash []byte) {
