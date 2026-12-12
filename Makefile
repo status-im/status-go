@@ -699,8 +699,7 @@ nim-libtkl: | nimble.paths
 # by CMake during the compile: portable, position-independent and, for a cross
 # build, with the target's tools. The sealed archive needs the C++ runtime.
 NIM_DELIVERY_LIBRARY = $(call NIM_PKG_DIR,logos_delivery)/library
-# Its version as logos-delivery's own flake sets it: v<version>-g<revision>.
-NIM_DELIVERY_VERSION = v$$(sed -n -E 's/^version *= *"([^"]+)".*/\1/p' "$(call NIM_PKG_DIR,logos_delivery)/logos_delivery.nimble")-g$$(sed -n -E 's/.*"vcsRevision": *"([0-9a-f]{6}).*/\1/p' "$(call NIM_PKG_DIR,logos_delivery)/nimblemeta.json" | head -n 1)
+NIM_DELIVERY_VERSION = $$(bash scripts/delivery_version.sh "$(call NIM_PKG_DIR,logos_delivery)")
 # MSYS2's cmake needs the generator nim-leopard's own Windows flags name.
 NIM_DELIVERY_LEOPARD_Windows = -G\\\"MSYS Makefiles\\\"
 NIM_DELIVERY_LEOPARD = $(NIM_DELIVERY_LEOPARD_$(detected_OS)) -DCMAKE_BUILD_TYPE=Release -DENABLE_OPENMP=off -DCOMPILER_SUPPORTS_MARCH_NATIVE=FALSE -DCMAKE_POSITION_INDEPENDENT_CODE=ON
