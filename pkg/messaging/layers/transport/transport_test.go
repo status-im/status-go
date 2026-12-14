@@ -13,12 +13,16 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
+	"github.com/waku-org/go-waku/waku/v2/protocol"
+	"github.com/waku-org/go-waku/waku/v2/protocol/pb"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/pkg/messaging/layers/transport/migrations"
 	"github.com/status-im/status-go/pkg/messaging/layers/transport/rfc26"
 	"github.com/status-im/status-go/pkg/messaging/waku"
+	wakucommon "github.com/status-im/status-go/pkg/messaging/waku/common"
 	wakutypes "github.com/status-im/status-go/pkg/messaging/waku/types"
 )
 
@@ -348,6 +352,58 @@ func newRoutingTestTransport(t *testing.T) (*Transport, *ecdsa.PrivateKey) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tr.Stop() })
 	return tr, identity
+}
+
+func TestReceivesEnvelopeReportedRightAfterNewTransport(t *testing.T) {
+	db, err := testutils.SetupTestMemorySQLDB(testutils.NewTestDBInitializer([]*bindata.AssetSource{
+		{Names: migrations.AssetNames(), AssetFunc: migrations.Asset},
+	}))
+	require.NoError(t, err)
+
+	logger := testutils.MustCreateTestLogger()
+	wakuNode, err := waku.New(nil, &waku.DefaultConfig, logger, nil)
+	require.NoError(t, err)
+
+	identity, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	symKey := make([]byte, 32)
+	_, err = rand.Read(symKey)
+	require.NoError(t, err)
+	encoded, err := rfc26.Encode([]byte("payload"), symKey, nil, identity)
+	require.NoError(t, err)
+
+	pubsubTopic := waku.DefaultShardPubsubTopic()
+	contentTopic := wakutypes.BytesToTopic(ToTopic("chat"))
+	ts := time.Now().UnixNano()
+	envelope := protocol.NewEnvelope(&pb.WakuMessage{
+		Payload:      encoded,
+		ContentTopic: contentTopic.ContentTopic(),
+		Version:      proto.Uint32(1),
+		Timestamp:    proto.Int64(ts),
+	}, ts, pubsubTopic)
+
+	tr, err := NewTransport(wakuNode, identity, NewSQLiteKeysPersistence(db), NewSQLiteProcessedMessageIDsCachePersistence(db), nil, logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Stop() })
+
+	require.NoError(t, tr.filters.addSymKey("chat", symKey))
+	filter := &Filter{ChatID: "chat", FilterID: "chat", ContentTopic: contentTopic, PubsubTopic: pubsubTopic, Listen: true}
+	tr.filters.filters[filter.FilterID] = filter
+
+	require.NoError(t, wakuNode.OnNewEnvelopes(envelope, wakucommon.RelayedMessageType, true))
+
+	var received []*wakutypes.Message
+	require.Eventually(t, func() bool {
+		result, err := tr.RetrieveRawAll()
+		if err != nil {
+			return false
+		}
+		received = append(received, result[*filter]...)
+		return len(received) > 0
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Len(t, received, 1)
+	require.Equal(t, []byte("payload"), received[0].Payload)
 }
 
 // TestEnvelopesSeenOnlyReportsRoutedEnvelopes checks that an envelope dropped
