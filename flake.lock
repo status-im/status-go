@@ -26,17 +26,17 @@
         "zerokit": "zerokit"
       },
       "locked": {
-        "lastModified": 1796227450,
-        "narHash": "sha256-N8D36pcQtftXQS+8+L9R6brzPTQLrSF5kUENYo7R4yQ=",
+        "lastModified": 1797011531,
+        "narHash": "sha256-Ym0HDNxsIp5aAXAlFazlZfHYsxd5YmDTQOh+0h/c6CE=",
         "ref": "refs/heads/master",
-        "rev": "cbed6963e9f6e9eba73c0b43ff3bbe90291f7786",
-        "revCount": 2866,
+        "rev": "9b55b3c30a364cb6ba7791fa9de6614d9add9217",
+        "revCount": 2893,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/logos-messaging/logos-delivery"
       },
       "original": {
-        "rev": "cbed6963e9f6e9eba73c0b43ff3bbe90291f7786",
+        "rev": "9b55b3c30a364cb6ba7791fa9de6614d9add9217",
         "submodules": true,
         "type": "git",
         "url": "https://github.com/logos-messaging/logos-delivery"
