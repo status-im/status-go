@@ -12,6 +12,10 @@ var ErrStartThreadFromNewMessageInvalidChatID = errors.New("start-thread-from-ne
 var ErrStartThreadFromNewMessageInvalidThreadID = errors.New("start-thread-from-new-message: thread id must be empty")
 var ErrStartThreadFromNewMessageInvalidResponseTo = errors.New("start-thread-from-new-message: response to must be empty")
 
+const MaxThreadRootImages = 6
+
+var ErrStartThreadFromNewMessageTooManyImages = errors.New("start-thread-from-new-message: too many images")
+
 type StartThreadFromNewMessage struct {
 	Message    *common.Message `json:"message"`
 	ThreadName string          `json:"threadName,omitempty"`
@@ -33,6 +37,10 @@ func (c *StartThreadFromNewMessage) Validate() error {
 
 	if c.Message.ResponseTo != "" {
 		return ErrStartThreadFromNewMessageInvalidResponseTo
+	}
+
+	if len(c.ImagePaths) > MaxThreadRootImages {
+		return ErrStartThreadFromNewMessageTooManyImages
 	}
 
 	return nil

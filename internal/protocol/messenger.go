@@ -2060,6 +2060,7 @@ func (m *Messenger) dispatchMessage(ctx context.Context, rawMessage common.RawMe
 
 // SendChatMessage takes a minimal message and sends it based on the corresponding chat
 func (m *Messenger) SendChatMessage(ctx context.Context, message *common.Message) (*MessengerResponse, error) {
+	message.StartsThread = false
 	return m.sendChatMessage(ctx, message)
 }
 

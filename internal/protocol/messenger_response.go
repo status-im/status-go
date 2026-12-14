@@ -43,6 +43,7 @@ type SeenUnseenMessages struct {
 }
 
 type MessengerResponse struct {
+	ThreadAlbumFailedImages       int
 	Contacts                      []*contacts.Contact
 	Invitations                   []*GroupChatInvitation
 	CommunityChanges              []*communities.CommunityChanges
@@ -94,6 +95,7 @@ type MessengerResponse struct {
 
 func (r *MessengerResponse) MarshalJSON() ([]byte, error) {
 	responseItem := struct {
+		ThreadAlbumFailedImages int                                 `json:"threadAlbumFailedImages,omitempty"`
 		Chats                   []*Chat                             `json:"chats,omitempty"`
 		Threads                 []*Thread                           `json:"threads,omitempty"`
 		RemovedChats            []string                            `json:"removedChats,omitempty"`
@@ -140,6 +142,7 @@ func (r *MessengerResponse) MarshalJSON() ([]byte, error) {
 		SeenAndUnseenMessages            []*SeenUnseenMessages                   `json:"seenAndUnseenMessages,omitempty"`
 		SectionUnreadCountsChanged       bool                                    `json:"sectionUnreadCountsChanged,omitempty"`
 	}{
+		ThreadAlbumFailedImages: r.ThreadAlbumFailedImages,
 		Contacts:                r.Contacts,
 		Installations:           r.Installations(),
 		Invitations:             r.Invitations,

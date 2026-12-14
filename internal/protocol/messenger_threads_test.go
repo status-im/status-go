@@ -2443,3 +2443,117 @@ func (s *MessengerThreadsSuite) TestMutedThreadPreservesMentionAndReplyActivity(
 		}
 	}
 }
+
+func (s *MessengerThreadsSuite) TestThreadAlbumPartialSendRetainsCreatedThread() {
+	chat := s.createJoinedOneToOneThreadChat()
+	_, err := s.m.persistence.db.Exec(`CREATE TRIGGER fail_album_siblings BEFORE INSERT ON user_messages
+		WHEN NEW.album_id <> '' AND NOT NEW.starts_thread
+		BEGIN SELECT RAISE(ABORT, 'image save failed'); END`)
+	s.Require().NoError(err)
+
+	message := buildTestMessage(*chat)
+	response, err := s.m.StartThreadFromNewMessage(context.Background(), &requests.StartThreadFromNewMessage{
+		Message: message, ThreadName: "Photos",
+		ImagePaths: []string{"../images/testdata/status.png", "../images/testdata/elephant.jpg"},
+	})
+	s.Require().NoError(err)
+	s.Require().Equal(1, response.ThreadAlbumFailedImages)
+	s.Require().Len(response.Threads(), 1)
+	s.Require().Len(response.Messages(), 1)
+	root := response.Messages()[0]
+	s.Require().True(root.GetStartsThread())
+	s.Require().Equal(root.ID, response.Threads()[0].ThreadID)
+	stored, err := s.m.persistence.MessageByID(root.ID)
+	s.Require().NoError(err)
+	s.Require().True(stored.GetStartsThread())
+}
+
+func (s *MessengerThreadsSuite) TestPlainSendClearsStartsThread() {
+	chat := s.createJoinedOneToOneThreadChat()
+	message := buildTestMessage(*chat)
+	message.StartsThread = true
+	response, err := s.m.SendChatMessage(context.Background(), message)
+	s.Require().NoError(err)
+	s.Require().Len(response.Messages(), 1)
+	s.Require().False(response.Messages()[0].GetStartsThread())
+}
+
+func (s *MessengerThreadsSuite) TestThreadHistoryRetainsRepliesOnRootFailure() {
+	chat := s.createJoinedOneToOneThreadChat()
+	root := buildTestMessage(*chat)
+	root.ID, root.Clock = "root", 1
+	reply := buildTestMessage(*chat)
+	reply.ID, reply.Clock, reply.ThreadId = "reply", 2, &root.ID
+	s.Require().NoError(s.m.SaveMessages([]*common.Message{root, reply}))
+	s.Require().NoError(s.m.persistence.UpsertThread(root.ID, chat.ID, root.ID, "Photos"))
+	_, err := s.m.persistence.db.Exec("UPDATE user_messages SET mentions = ? WHERE id = ?", []byte("{"), root.ID)
+	s.Require().NoError(err)
+	for _, failMetadata := range []bool{false, true} {
+		if failMetadata {
+			_, err := s.m.persistence.db.Exec("ALTER TABLE threads RENAME COLUMN name TO broken_name")
+			s.Require().NoError(err)
+		}
+		replies, roots, cursor, err := s.m.ChatMessagesPage(chat.ID, root.ID, "", 1)
+		s.Require().NoError(err)
+		s.Require().Len(replies, 1)
+		s.Require().Equal(reply.ID, replies[0].ID)
+		s.Require().Empty(roots)
+		s.Require().Empty(cursor)
+	}
+}
+
+func (s *MessengerThreadsSuite) TestAlbumEnrichmentFailurePreservesOtherThreadSummaries() {
+	chat := s.createJoinedOneToOneThreadChat()
+	root := buildTestMessage(*chat)
+	root.ID, root.Clock, root.StartsThread = "root", 1, true
+	root.ContentType = protobuf.ChatMessage_IMAGE
+	root.Payload = &protobuf.ChatMessage_Image{Image: &protobuf.ImageMessage{AlbumId: "album", AlbumImagesCount: 2}}
+	sibling := buildTestMessage(*chat)
+	sibling.ID, sibling.Clock, sibling.ContentType = "sibling", 3, protobuf.ChatMessage_IMAGE
+	sibling.Payload = root.Payload
+	ordinary := buildTestMessage(*chat)
+	ordinary.ID, ordinary.Clock = "ordinary", 4
+	// Pagination decodes one extra row to compute its cursor.
+	boundary := buildTestMessage(*chat)
+	boundary.ID, boundary.Clock = "boundary", 2
+	s.Require().NoError(s.m.SaveMessages([]*common.Message{root, boundary, sibling, ordinary}))
+	s.Require().NoError(s.m.persistence.UpsertThread(root.ID, chat.ID, root.ID, "Photos"))
+	s.Require().NoError(s.m.persistence.UpsertThread(ordinary.ID, chat.ID, ordinary.ID, "Ordinary"))
+	_, err := s.m.persistence.db.Exec("UPDATE user_messages SET mentions = ? WHERE id = ?", []byte("{"), root.ID)
+	s.Require().NoError(err)
+
+	page, err := s.m.MessagesWithThreadSummaries(chat.ID, "", 2, 6)
+	s.Require().NoError(err)
+	s.Require().NotEmpty(page.ThreadSummariesError)
+	s.Require().Len(page.Messages, 2)
+	s.Require().NotEmpty(page.Cursor)
+	s.Require().Len(page.Threads, 1)
+	s.Require().Equal(ordinary.ID, page.Threads[0].ParentMessageID)
+}
+
+func (s *MessengerThreadsSuite) TestExistingAlbumRootHistoryAndDeletion() {
+	chat := s.createJoinedOneToOneThreadChat()
+	root := buildTestMessage(*chat)
+	root.ID, root.Clock, root.ContentType = "root", 1, protobuf.ChatMessage_IMAGE
+	root.Payload = &protobuf.ChatMessage_Image{Image: &protobuf.ImageMessage{AlbumId: "album", AlbumImagesCount: 2}}
+	sibling := buildTestMessage(*chat)
+	sibling.ID, sibling.Clock, sibling.ContentType = "sibling", 2, protobuf.ChatMessage_IMAGE
+	sibling.Payload = root.Payload
+	s.Require().NoError(s.m.SaveMessages([]*common.Message{root, sibling}))
+	_, err := s.m.CreateThread(chat.ID, root.ID)
+	s.Require().NoError(err)
+
+	_, roots, _, err := s.m.ChatMessagesPage(chat.ID, root.ID, "", 10)
+	s.Require().NoError(err)
+	s.Require().Len(roots, 2)
+	s.Require().Equal(root.ID, roots[0].ID)
+	s.Require().Equal(sibling.ID, roots[1].ID)
+	_, err = s.m.persistence.SoftDeleteThread(chat.ID, root.ID, 20, s.m.myHexIdentity(), 20)
+	s.Require().NoError(err)
+	_, roots, _, err = s.m.ChatMessagesPage(chat.ID, root.ID, "", 10)
+	s.Require().NoError(err)
+	s.Require().Empty(roots)
+	messages, _, err := s.m.MessageByChatID(chat.ID, "", "", 10)
+	s.Require().NoError(err)
+	s.Require().Len(messages, 2)
+}
