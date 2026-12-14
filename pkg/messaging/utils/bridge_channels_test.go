@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestBridgeChannels(t *testing.T) {
@@ -17,7 +18,7 @@ func TestBridgeChannels(t *testing.T) {
 		return fmt.Sprintf("%d", i)
 	}
 
-	resultChan := BridgeChannels(intChan, convert)
+	resultChan := BridgeChannels(intChan, nil, convert)
 
 	expected := []string{"1", "2", "3"}
 	var result []string
@@ -27,6 +28,28 @@ func TestBridgeChannels(t *testing.T) {
 
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected %v, got %v", expected, result)
+	}
+}
+
+func TestBridgeChannelsStopsOnDone(t *testing.T) {
+	intChan := make(chan int, 1)
+	intChan <- 1
+	done := make(chan struct{})
+
+	resultChan := BridgeChannels(intChan, done, func(i int) int { return i })
+
+	close(done)
+
+	timeout := time.After(time.Second)
+	for {
+		select {
+		case _, ok := <-resultChan:
+			if !ok {
+				return
+			}
+		case <-timeout:
+			t.Fatal("bridge did not stop after done was closed")
+		}
 	}
 }
 
