@@ -70,3 +70,12 @@ func TestStartThreadFromNewMessageUnmarshalJSON(t *testing.T) {
 	require.Equal(t, "Thread name", request.ThreadName)
 	require.NoError(t, request.Validate())
 }
+
+func TestStartThreadFromNewMessageImageLimit(t *testing.T) {
+	message := common.NewMessage()
+	message.ChatId = "chat"
+	request := StartThreadFromNewMessage{Message: message, ImagePaths: make([]string, MaxThreadRootImages)}
+	require.NoError(t, request.Validate())
+	request.ImagePaths = append(request.ImagePaths, "extra.png")
+	require.ErrorIs(t, request.Validate(), ErrStartThreadFromNewMessageTooManyImages)
+}

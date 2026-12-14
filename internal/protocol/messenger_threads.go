@@ -62,7 +62,6 @@ func (m *Messenger) MessagesWithThreadSummaries(chatID, cursor string, limit, pa
 	roots, err := m.persistence.visibleThreadRootsByAlbumIDs(chatID, albumIDs)
 	if err != nil {
 		page.ThreadSummariesError = err.Error()
-		return page, nil
 	}
 	// Only the original page contributes to the cursor. Extra roots let the
 	// client group sibling images and request the canonical root's reactions.
@@ -72,7 +71,7 @@ func (m *Messenger) MessagesWithThreadSummaries(chatID, cursor string, limit, pa
 		}
 		if err := m.prepareMessage(root, m.httpServer); err != nil {
 			page.ThreadSummariesError = err.Error()
-			return page, nil
+			continue
 		}
 		page.Messages = append(page.Messages, root)
 		parentIDs = append(parentIDs, root.ID)
@@ -96,19 +95,17 @@ func (m *Messenger) ChatMessagesPage(chatID, threadID, cursor string, limit int)
 		return
 	}
 
-	thread, err := m.ThreadByID(chatID, threadID)
-	if errors.Is(err, common.ErrRecordNotFound) || errors.Is(err, sql.ErrNoRows) {
-		return messages, nil, nextCursor, nil
+	thread, lookupErr := m.ThreadByID(chatID, threadID)
+	if lookupErr == nil && !thread.Deleted {
+		rootMessages, lookupErr = m.messageWithAlbumByID(chatID, thread.ParentMessageID)
 	}
-	if err != nil {
-		return nil, nil, "", err
+	if lookupErr != nil {
+		if !errors.Is(lookupErr, common.ErrRecordNotFound) && !errors.Is(lookupErr, sql.ErrNoRows) {
+			m.logger.Warn("Failed to load thread root album", zap.Error(lookupErr))
+		}
+		rootMessages = nil
 	}
-
-	rootMessages, err = m.messageWithAlbumByID(chatID, thread.ParentMessageID)
-	if errors.Is(err, common.ErrRecordNotFound) || errors.Is(err, sql.ErrNoRows) {
-		return messages, nil, nextCursor, nil
-	}
-	return messages, rootMessages, nextCursor, err
+	return messages, rootMessages, nextCursor, nil
 }
 
 func (m *Messenger) ThreadsByChatID(chatID string) ([]*Thread, error) {
@@ -562,7 +559,7 @@ func (m *Messenger) StartThreadFromNewMessage(ctx context.Context, request *requ
 	}
 
 	message.StartsThread = true
-	rootResponse, err := m.SendChatMessage(ctx, message)
+	rootResponse, err := m.sendChatMessage(ctx, message)
 	if err != nil {
 		return nil, err
 	}
@@ -589,11 +586,12 @@ func (m *Messenger) StartThreadFromNewMessage(ctx context.Context, request *requ
 	// image is the thread parent, and none of the other images are replies.
 	for _, image := range album {
 		imageResponse, err := m.SendChatMessage(ctx, image)
-		if err != nil {
-			return nil, err
+		if err == nil {
+			err = response.Merge(imageResponse)
 		}
-		if err := response.Merge(imageResponse); err != nil {
-			return nil, err
+		if err != nil {
+			response.ThreadAlbumFailedImages++
+			m.logger.Warn("Failed to send a thread root album image", zap.Error(err))
 		}
 	}
 	return response, nil
