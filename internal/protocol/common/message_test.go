@@ -89,7 +89,8 @@ func TestPrepareContentMentions(t *testing.T) {
 }
 
 // Clients send a mention as "@" + id glued to whatever the user typed next,
-// e.g. "(@alice)" or "@alice's"; it must still be detected.
+// e.g. "(@alice)" or "@alice's"; it must still be detected unless a letter or
+// a digit follows the id.
 func TestPrepareContentMentionsFollowedByText(t *testing.T) {
 	pk, err := crypto.GenerateKey()
 	require.NoError(t, err)
@@ -103,17 +104,25 @@ func TestPrepareContentMentionsFollowedByText(t *testing.T) {
 	}{
 		{"closing paren", "hi (@" + pkString + ")", pkString, pkString},
 		{"apostrophe", "@" + pkString + "'s reply", pkString, pkString},
-		{"letters", "@" + pkString + "xyz", pkString, pkString},
 		{"everyone + paren", "(@" + EveryoneMentionTag + ")", "", EveryoneMentionTag},
-		{"everyone + letter", "@" + EveryoneMentionTag + "s", "", EveryoneMentionTag},
 	}
 
-	// "everyone" is the only system tag: other short ids are plain text
-	message := NewMessage()
-	message.Text = "hi (@0x12345) @0x00002"
-	require.NoError(t, message.PrepareContent(""))
-	require.Empty(t, message.Mentions)
-	require.False(t, message.Mentioned)
+	// "everyone" is the only system tag (other short ids are plain text), and
+	// an id followed by a letter or a digit is plain text, e.g. an address
+	// starting with the everyone tag
+	for _, text := range []string{
+		"hi (@0x12345) @0x00002",
+		"@" + pkString + "xyz",
+		"@" + pkString + "1",
+		"@" + EveryoneMentionTag + "s",
+		"see @" + EveryoneMentionTag + "f3a9c",
+	} {
+		message := NewMessage()
+		message.Text = text
+		require.NoError(t, message.PrepareContent(pkString))
+		require.Empty(t, message.Mentions, text)
+		require.False(t, message.Mentioned, text)
+	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
