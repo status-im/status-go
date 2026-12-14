@@ -173,7 +173,9 @@ func NewTransport(
 	// Consume the adapter's push stream of received messages: decode, route by
 	// content topic, match against our filters, and buffer for RetrieveRawAll.
 	if t.api != nil {
-		go t.receiveLoop()
+		events := make(chan wakutypes.EnvelopeEvent, 100)
+		sub := t.api.SubscribeEnvelopeEvents(events)
+		go t.receiveLoop(events, sub)
 	}
 
 	return t, nil
@@ -182,13 +184,12 @@ func NewTransport(
 // receiveLoop consumes the backend's envelope-event stream and turns every
 // EventEnvelopeAvailable into the decode/route step. The feed is a broadcast, so
 // multiple transports sharing one backend (as in tests) each see every event and
-// route it against their own filters. The events channel is amply buffered so
-// the backend's producer is never blocked.
-func (t *Transport) receiveLoop() {
+// route it against their own filters. NewTransport subscribes before starting
+// the loop, so no event reported after it returns is missed; the events channel
+// is amply buffered so the backend's producer is never blocked. The loop
+// unsubscribes sub when it exits.
+func (t *Transport) receiveLoop(events <-chan wakutypes.EnvelopeEvent, sub wakutypes.Subscription) {
 	defer panics.LogOnPanic()
-
-	events := make(chan wakutypes.EnvelopeEvent, 100)
-	sub := t.api.SubscribeEnvelopeEvents(events)
 	defer sub.Unsubscribe()
 
 	for {
