@@ -70,3 +70,15 @@ func TestDeliveryConfigLogsToTheLogFile(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "stdout", cfg.MessagingOverrides["log-output"])
 }
+
+func TestDeliveryConfigSetsTheLogLevel(t *testing.T) {
+	for level, want := range map[string]any{"DEBUG": "DEBUG", "trace": "TRACE", "": nil, "VERBOSE": nil} {
+		cfg, err := deliveryConfig(CoreParams{Fleet: fleets.StatusProd, LogLevel: level})
+		require.NoError(t, err)
+		if want == nil {
+			require.NotContains(t, cfg.MessagingOverrides, "log-level", level)
+		} else {
+			require.Equal(t, want, cfg.MessagingOverrides["log-level"], level)
+		}
+	}
+}

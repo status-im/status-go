@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"go.uber.org/zap"
@@ -50,6 +51,9 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 	if logOutputSupported {
 		overrides["log-output"] = deliveryLogOutput(params.LogFile)
 	}
+	if level := strings.ToUpper(params.LogLevel); deliveryLogLevels[level] {
+		overrides["log-level"] = level
+	}
 	if os.Getenv(advertiseInterfaceIPEnv) == "1" {
 		ip, err := interfaceIPv4()
 		if err != nil {
@@ -59,6 +63,10 @@ func deliveryConfig(params CoreParams) (bindings.Config, error) {
 	}
 	return bindings.Config{Mode: mode, Preset: preset, MessagingOverrides: overrides}, nil
 }
+
+// deliveryLogLevels are status-go's log level names, which logos-delivery
+// takes as they are.
+var deliveryLogLevels = map[string]bool{"TRACE": true, "DEBUG": true, "INFO": true, "WARN": true, "ERROR": true}
 
 // logOutputSupported is false on mobile, whose liblogosdelivery has no
 // configurable log output.

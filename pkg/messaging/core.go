@@ -103,6 +103,12 @@ type CoreParams struct {
 	// the backend's lifetime: logos-delivery takes its log output only when
 	// the node is created.
 	LogFile string
+
+	// LogLevel is the level a logos-delivery backend logs at, one of status-go's
+	// log level names. Empty, or another name, keeps logos-delivery's default.
+	// logos-delivery takes it only when the node is created, and process wide:
+	// the last node created sets it for all.
+	LogLevel string
 }
 
 func newCore(waku wakutypes.Waku, params CoreParams, config *config) (*Core, error) {
