@@ -1,17 +1,44 @@
 package protocol
 
-func (db *sqlitePersistence) UpsertCollapsedChatThreads(chatID string, collapsed bool) error {
+import "database/sql"
+
+func (db *sqlitePersistence) SetChatThreadsCollapsed(chatID string, collapsed bool) error {
+	tx, err := db.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Acquire the write lock before reading, even on a deferred connection.
 	if collapsed {
-		_, err := db.db.Exec("INSERT INTO collapsed_chat_threads(chat_id) VALUES(?)", chatID)
+		_, err = tx.Exec(`INSERT INTO chats_with_collapsed_threads(chat_id)
+			SELECT id FROM chats WHERE id = ? AND active = 1
+			ON CONFLICT(chat_id) DO NOTHING`, chatID)
+	} else {
+		err = clearChatThreadsCollapsed(tx, chatID)
+	}
+	if err != nil {
 		return err
 	}
 
-	_, err := db.db.Exec("DELETE FROM collapsed_chat_threads WHERE chat_id = ?", chatID)
+	var active bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM chats WHERE id = ? AND active = 1)", chatID).Scan(&active); err != nil {
+		return err
+	}
+	if !active {
+		return ErrChatNotFound
+	}
+	return tx.Commit()
+}
+
+func clearChatThreadsCollapsed(tx *sql.Tx, chatID string) error {
+	_, err := tx.Exec("DELETE FROM chats_with_collapsed_threads WHERE chat_id = ?", chatID)
 	return err
 }
 
 func (db *sqlitePersistence) CollapsedChatThreads() ([]CollapsedChatThreads, error) {
-	rows, err := db.db.Query("SELECT chat_id FROM collapsed_chat_threads")
+	rows, err := db.db.Query(`SELECT collapsed.chat_id FROM chats_with_collapsed_threads AS collapsed
+		JOIN chats ON chats.id = collapsed.chat_id WHERE chats.active = 1`)
 	if err != nil {
 		return nil, err
 	}

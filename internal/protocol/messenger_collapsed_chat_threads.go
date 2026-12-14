@@ -11,7 +11,7 @@ func (m *Messenger) ToggleCollapsedChatThreads(request *requests.ToggleCollapsed
 		return err
 	}
 
-	return m.persistence.UpsertCollapsedChatThreads(request.ChatID, request.Collapsed)
+	return m.persistence.SetChatThreadsCollapsed(request.ChatID, request.Collapsed)
 }
 
 func (m *Messenger) CollapsedChatThreads() ([]CollapsedChatThreads, error) {
