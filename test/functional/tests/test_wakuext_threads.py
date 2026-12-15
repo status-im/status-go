@@ -6,8 +6,8 @@ import pytest
 from clients.api import ApiResponseError
 from clients.services.wakuext import ActivityCenterNotificationType
 from clients.signals import SignalType
-from resources.enums import MuteType
-from steps import async_messenger
+from resources.enums import MessageContentType, MuteType
+from steps import async_messenger, messenger
 from waku_params import parametrize_waku_light_client, parametrize_waku_light_client_non_lc
 
 THREAD_NAME_LIMIT = 50
@@ -40,6 +40,13 @@ async def _open_shared_chat(sender, receiver, chat_kind: ChatKind) -> tuple[str,
     raise AssertionError(f"unsupported chat kind {chat_kind}")
 
 
+async def _seed_one_to_one(sender, receiver) -> tuple[str, str]:
+    seed_text = f"seed-{uuid4()}"
+    sender.wakuext_service.send_one_to_one_message(receiver.public_key, seed_text)
+    await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=seed_text, timeout=60, check_buffer=True)
+    return receiver.public_key, sender.public_key
+
+
 def _message_by_text(response: dict, text: str) -> dict:
     for message in response.get("messages") or []:
         if message.get("text") == text:
@@ -49,6 +56,15 @@ def _message_by_text(response: dict, text: str) -> dict:
 
 def _texts(response: dict) -> list[str]:
     return [message.get("text", "") for message in response.get("messages") or []]
+
+
+def _assert_thread_page_has_root_album(page: dict, root_id: str, album_id: str, size: int):
+    assert not _texts(page)
+    roots = page.get("rootMessages") or []
+    assert len(roots) == size
+    assert roots[0]["id"] == root_id
+    assert roots[0].get("startsThread") is True
+    assert {message.get("albumId") for message in roots} == {album_id}
 
 
 def _thread(response: dict, thread_id: str) -> dict:
@@ -261,11 +277,7 @@ class TestWakuextThreadExtras:
 
     @pytest.mark.spec("SC-THRD-02")
     async def test_start_thread_from_new_message(self, sender, receiver):
-        sender_chat_id = receiver.public_key
-        receiver_chat_id = sender.public_key
-        seed_text = f"seed-{uuid4()}"
-        sender.wakuext_service.send_one_to_one_message(receiver.public_key, seed_text)
-        await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=seed_text, timeout=60, check_buffer=True)
+        sender_chat_id, receiver_chat_id = await _seed_one_to_one(sender, receiver)
 
         thread_name = f"Named-{uuid4()}"
         root_text = f"first-{uuid4()}"
@@ -294,10 +306,7 @@ class TestWakuextThreadExtras:
 
     @pytest.mark.spec("SC-THRD-02")
     async def test_start_thread_keeps_full_text_when_name_omitted(self, sender, receiver):
-        sender_chat_id = receiver.public_key
-        seed_text = f"seed-{uuid4()}"
-        sender.wakuext_service.send_one_to_one_message(receiver.public_key, seed_text)
-        await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=seed_text, timeout=60, check_buffer=True)
+        sender_chat_id, _ = await _seed_one_to_one(sender, receiver)
 
         root_text = f"full-{uuid4()}-" + ("x" * THREAD_NAME_LIMIT)
         started = sender.wakuext_service.start_thread_from_new_message(sender_chat_id, root_text, "")
@@ -315,6 +324,57 @@ class TestWakuextThreadExtras:
         assert received_root["id"] == root["id"]
         assert received_root["text"] == root_text
         assert _texts(received_messages).count(root_text) == 1
+
+    @pytest.mark.spec("SC-THRD-02")
+    async def test_start_thread_from_new_message_with_image_album(self, sender, receiver):
+        sender_chat_id, receiver_chat_id = await _seed_one_to_one(sender, receiver)
+        caption = f"album-{uuid4()}"
+        thread_name = f"Album-{uuid4()}"
+        image_paths = [messenger.import_test_image(sender.backend, container_dir=f"/tmp/thread-album-{suffix}/") for suffix in ("a", "b")]
+        started = sender.wakuext_service.start_thread_from_new_message(sender_chat_id, caption, thread_name, image_paths=image_paths)
+
+        messages = started.get("messages") or []
+        assert len(messages) == len(image_paths)
+        threads = started.get("threads") or []
+        assert len(threads) == 1
+        thread = threads[0]
+        root_id = thread["threadId"]
+        assert thread["name"] == thread_name
+        assert thread["parentMessageId"] == root_id
+        assert thread["messagesCount"] == 1
+
+        root = next(message for message in messages if message.get("id") == root_id)
+        album_id = root.get("albumId")
+        assert album_id
+        assert root["text"] == caption
+        assert root.get("startsThread") is True
+        for message in messages:
+            assert message.get("contentType") == MessageContentType.IMAGE.value
+            assert not message.get("threadId")
+            assert message.get("albumId") == album_id
+            assert message.get("albumImagesCount") == len(image_paths)
+            if message.get("id") != root_id:
+                assert not message.get("startsThread")
+
+        _assert_thread_page_has_root_album(
+            sender.wakuext_service.chat_messages_in_thread(sender_chat_id, root_id, limit=20),
+            root_id,
+            album_id,
+            len(image_paths),
+        )
+
+        for message in messages:
+            await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=message["id"], timeout=120, check_buffer=True)
+        await _wait_for_thread(receiver, root_id)
+        assert _thread(receiver.wakuext_service.chat_threads(receiver_chat_id), root_id)["name"] == thread_name
+        receiver_messages = receiver.wakuext_service.chat_messages(receiver_chat_id, limit=20).get("messages") or []
+        assert len([message for message in receiver_messages if message.get("albumId") == album_id]) == len(image_paths)
+        _assert_thread_page_has_root_album(
+            receiver.wakuext_service.chat_messages_in_thread(receiver_chat_id, root_id, limit=20),
+            root_id,
+            album_id,
+            len(image_paths),
+        )
 
     @pytest.mark.spec("SC-THRD-23")
     async def test_thread_reply_reaction_stays_in_thread(self, sender, receiver):
