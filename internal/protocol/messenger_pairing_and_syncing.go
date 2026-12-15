@@ -142,7 +142,6 @@ func (m *Messenger) SendPairInstallation(ctx context.Context, targetInstallation
 		LocalChatID: chat.ID,
 		Payload:     encodedMessage,
 		MessageType: protobuf.ApplicationMetadataMessage_SYNC_PAIR_INSTALLATION,
-		ResendType:  common.ResendTypeDataSync,
 	})
 	if err != nil {
 		return nil, err

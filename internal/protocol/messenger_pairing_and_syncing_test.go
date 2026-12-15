@@ -3,6 +3,7 @@ package protocol
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
@@ -10,6 +11,7 @@ import (
 	"github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/db/multiaccounts/accounts"
 	"github.com/status-im/status-go/internal/db/multiaccounts/settings"
+	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/internal/protocol/requests"
 	"github.com/status-im/status-go/internal/testutils"
 	messagingtypes "github.com/status-im/status-go/pkg/messaging/types"
@@ -21,6 +23,57 @@ func TestMessengerPairingTest(t *testing.T) {
 
 type MessengerPairingSuite struct {
 	MessengerBaseTestSuite
+}
+
+type pairingEnvelopeHandler struct {
+	EnvelopeSignalHandlerMock
+	expired chan string
+}
+
+func (h pairingEnvelopeHandler) EnvelopeExpired(identifiers [][]byte, _ error) {
+	for _, identifier := range identifiers {
+		select {
+		case h.expired <- types.EncodeHex(identifier):
+		default:
+		}
+	}
+}
+
+func (s *MessengerPairingSuite) TestPairingRequestRetriesAfterPublishFailure() {
+	original := s.m
+	handler := pairingEnvelopeHandler{expired: make(chan string, 16)}
+	restored, err := newRunningTestMessenger(s.T(), s.messagingEnv, testMessengerConfig{
+		privateKey: original.identity,
+		extraOptions: []Option{WithEnvelopeEventsConfig(&messagingtypes.EnvelopeEventsConfig{
+			EnvelopeEventsHandler: handler,
+		})},
+	})
+	s.Require().NoError(err)
+
+	resumePublishing := s.messagingEnv.SimulateOffline()
+	defer resumePublishing()
+	_, err = restored.EnableInstallationAndPair(&requests.EnableInstallationAndPair{InstallationID: original.installationID})
+	s.Require().NoError(err)
+	ids, err := restored.RawMessagesIDsByType(protobuf.ApplicationMetadataMessage_SYNC_PAIR_INSTALLATION)
+	s.Require().NoError(err)
+	s.Require().Len(ids, 1)
+	id := ids[0]
+	s.Require().Eventually(func() bool {
+		select {
+		case expired := <-handler.expired:
+			return expired == id
+		default:
+			return false
+		}
+	}, 5*time.Second, 10*time.Millisecond)
+
+	resumePublishing()
+	s.Require().NoError(restored.UpdateRawMessageLastSent(id, 0))
+	s.Require().NoError(restored.resendExpiredMessages())
+	message, err := restored.RawMessageByID(id)
+	s.Require().NoError(err)
+	s.Require().Equal(2, message.SendCount)
+	s.expectInstallationReceived(original, restored.installationID)
 }
 
 func (s *MessengerPairingSuite) TestEnableNonExistingInstallation() {

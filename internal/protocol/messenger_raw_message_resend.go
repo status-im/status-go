@@ -83,6 +83,8 @@ func (m *Messenger) processMessageID(id string) (*common.RawMessage, bool, error
 		err = m.handleSendCommunityMessage(rawMessage)
 	case common.ResendMethodSendPrivate:
 		err = m.handleSendPrivateMessage(rawMessage)
+	case common.ResendMethodSendPairInstallation:
+		*rawMessage, err = m.dispatchPairInstallationMessage(context.Background(), *rawMessage)
 	case common.ResendMethodDynamic:
 		shouldResend, err = m.handleOtherResendMethods(rawMessage)
 	default:
