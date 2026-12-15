@@ -156,14 +156,16 @@ func (s *Service) handleWalletEvent(event walletevent.Event) {
 	}
 }
 
+// isOwnPublicKey reports whether a tx set publicKey to the user's chat key. When
+// that can't be told, it reports false: a username is saved only when it is.
 func (s *Service) isOwnPublicKey(publicKey string) bool {
 	if publicKey == "" || s.settings == nil {
-		return true
+		return false
 	}
 	own, err := s.settings.GetPublicKey()
 	if err != nil {
 		s.logger.Error("failed to read own public key", zap.Error(err))
-		return true
+		return false
 	}
 	return strings.EqualFold(own, publicKey)
 }

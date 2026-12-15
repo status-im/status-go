@@ -264,7 +264,7 @@ func (api *API) GetPendingUsernames(ctx context.Context) ([]PendingUsername, err
 	}
 	isOwn := api.isOwnPublicKey
 	if isOwn == nil {
-		isOwn = func(string) bool { return true }
+		isOwn = func(string) bool { return false }
 	}
 	return pendingUsernames(txs, isOwn), nil
 }

@@ -70,7 +70,19 @@ func statusChangedWithKey(t *testing.T, sendType sendtype.SendType, username, pu
 	return statusChangedOn(t, testChainID, sendType, username, publicKey, status)
 }
 
+// ownPublicKey is the chat key setupTestService saves in the settings.
+const ownPublicKey = "0x01"
+
+// statusChangedOn builds a status change of a tx sent for publicKey, or for the
+// user's own key when publicKey is empty.
 func statusChangedOn(t *testing.T, chainID uint64, sendType sendtype.SendType, username, publicKey string, status ac.TxStatus) walletevent.Event {
+	if publicKey == "" {
+		publicKey = ownPublicKey
+	}
+	return statusChangedFor(t, chainID, sendType, username, publicKey, status)
+}
+
+func statusChangedFor(t *testing.T, chainID uint64, sendType sendtype.SendType, username, publicKey string, status ac.TxStatus) walletevent.Event {
 	payload := pendingtxtracker.StatusChangedPayload{
 		TxIdentity: pendingtxtracker.TxIdentity{ChainID: walletCommon.ChainID(chainID), Hash: eth.HexToHash("0x01")},
 		TxDetails: pendingtxtracker.TxDetails{
@@ -222,7 +234,7 @@ func pendingTx(sendType sendtype.SendType, username, hash string) pendingtxtrack
 	return pendingtxtracker.StatusChangedPayload{
 		TxIdentity: pendingtxtracker.TxIdentity{ChainID: walletCommon.ChainID(testChainID), Hash: eth.HexToHash(hash)},
 		TxDetails: pendingtxtracker.TxDetails{
-			SendDetails: &responses.SendDetails{SendType: int(sendType), Username: username},
+			SendDetails: &responses.SendDetails{SendType: int(sendType), Username: username, PublicKey: ownPublicKey},
 		},
 		Status: ac.Pending,
 	}
@@ -343,4 +355,26 @@ func TestConfirmedReleaseOfPreferredNameGoesThroughTheSettingsChangePath(t *test
 	synced := <-s.settings.SyncQueue
 	require.Equal(t, settings.PreferredName.GetReactName(), synced.GetReactName(), "paired devices get the change from this")
 	require.Equal(t, "bob.eth", synced.Value)
+}
+
+func TestConfirmedRegistrationWithoutPublicKeySavesNothing(t *testing.T) {
+	s, cleanup := setupTestService(t)
+	defer cleanup()
+	recordSyncs(s)
+
+	s.handleWalletEvent(statusChangedFor(t, testChainID, sendtype.ENSRegister, "alice", "", ac.Success))
+
+	require.Empty(t, savedUsernames(t, s))
+}
+
+func TestConfirmedRegistrationSavesNothingWhenTheOwnKeyCannotBeRead(t *testing.T) {
+	s, cleanup := setupTestService(t)
+	defer cleanup()
+	recordSyncs(s)
+	_, err := s.api.db.db.Exec(`ALTER TABLE settings RENAME COLUMN public_key TO public_key_unreadable`)
+	require.NoError(t, err)
+
+	s.handleWalletEvent(statusChanged(t, sendtype.ENSRegister, "alice", ac.Success))
+
+	require.Empty(t, savedUsernames(t, s))
 }
