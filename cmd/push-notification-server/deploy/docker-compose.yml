@@ -1,0 +1,52 @@
+# One push notification server. Settings come from .env (see .env.example).
+#
+#   docker compose up -d                              # start the server
+#   docker compose --profile smoke run --rm smoke     # check it accepts registrations
+
+x-image: &image ${STATUS_GO_IMAGE:?set STATUS_GO_IMAGE in .env}
+
+services:
+  push-notification-server:
+    image: *image
+    command:
+      - push-notification-server
+      - -data-dir=/data
+      - -waku-fleet=${WAKU_FLEET:-status.prod}
+      - -gorush-url=${GORUSH_URL:-https://gorush.infra.status.im/}
+      - -tcp-port=${P2P_PORT:-30303}
+      - -udp-port=${P2P_PORT:-30303}
+      - -quic-port=${QUIC_PORT:-30304}
+      - -log-level=${LOG_LEVEL:-INFO}
+      - -log-no-color
+    environment:
+      STATUS_GO_NODE_KEY: ${STATUS_GO_NODE_KEY:?set STATUS_GO_NODE_KEY in .env}
+    volumes:
+      - data:/data
+    ports:
+      - "${P2P_PORT:-30303}:${P2P_PORT:-30303}/tcp"
+      - "${P2P_PORT:-30303}:${P2P_PORT:-30303}/udp"
+      - "${QUIC_PORT:-30304}:${QUIC_PORT:-30304}/udp"
+    # The server shuts down cleanly only on SIGINT.
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 100m
+        max-file: "5"
+
+  # A throwaway Status client that registers with the server over Waku and unregisters.
+  smoke:
+    profiles: [smoke]
+    image: *image
+    entrypoint: [python3, /smoke/smoke.py]
+    environment:
+      PUSH_SERVER_PUBLIC_KEY: ${PUSH_SERVER_PUBLIC_KEY:?set PUSH_SERVER_PUBLIC_KEY in .env}
+      WAKU_FLEET: ${WAKU_FLEET:-status.prod}
+      SMOKE_TIMEOUT: ${SMOKE_TIMEOUT:-180}
+    volumes:
+      - ./smoke.py:/smoke/smoke.py:ro
+
+volumes:
+  data:
