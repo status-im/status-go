@@ -31,8 +31,11 @@ const ensRecordABI = `[` +
 
 var ensRecordMethods = mustParseABI(ensRecordABI)
 
-// ensRegistryABI is the subset of the ENS registry used to find a name's resolver.
-const ensRegistryABI = `[{"name":"resolver","inputs":[{"type":"bytes32"}],"outputs":[{"type":"address"}],"stateMutability":"view","type":"function"}]`
+// ensRegistryABI is the subset of the ENS registry used to find a name's resolver and owner.
+const ensRegistryABI = `[` +
+	`{"name":"resolver","inputs":[{"type":"bytes32"}],"outputs":[{"type":"address"}],"stateMutability":"view","type":"function"},` +
+	`{"name":"owner","inputs":[{"type":"bytes32"}],"outputs":[{"type":"address"}],"stateMutability":"view","type":"function"}` +
+	`]`
 
 var ensRegistryMethods = mustParseABI(ensRegistryABI)
 
@@ -122,28 +125,15 @@ func (e *EnsResolver) resolve(ctx context.Context, chainID uint64, username, met
 // resolveThroughRegistry executes a record call on the resolver the ENS registry
 // holds for the node.
 func (e *EnsResolver) resolveThroughRegistry(ctx context.Context, chainID uint64, node common.Hash, data []byte) ([]byte, common.Address, error) {
+	resolverAddress, err := e.registryResolver(ctx, chainID, node)
+	if err != nil {
+		return nil, common.Address{}, err
+	}
+
 	backend, err := e.ethClientGetter.EthClient(chainID)
 	if err != nil {
 		return nil, common.Address{}, err
 	}
-
-	registryCall, err := ensRegistryMethods.Pack("resolver", [32]byte(node))
-	if err != nil {
-		return nil, common.Address{}, err
-	}
-	output, err := backend.CallContract(ctx, ethereum.CallMsg{To: &ensRegistryAddress, Data: registryCall}, nil)
-	if err != nil {
-		return nil, common.Address{}, err
-	}
-	values, err := ensRegistryMethods.Unpack("resolver", output)
-	if err != nil {
-		return nil, common.Address{}, err
-	}
-	resolverAddress := *abi.ConvertType(values[0], new(common.Address)).(*common.Address)
-	if resolverAddress == (common.Address{}) {
-		return nil, common.Address{}, errNoRegistryResolver
-	}
-
 	result, err := backend.CallContract(ctx, ethereum.CallMsg{To: &resolverAddress, Data: data}, nil)
 	if err != nil {
 		return nil, common.Address{}, err
@@ -151,13 +141,60 @@ func (e *EnsResolver) resolveThroughRegistry(ctx context.Context, chainID uint64
 	return result, resolverAddress, nil
 }
 
+func (e *EnsResolver) registryResolver(ctx context.Context, chainID uint64, node common.Hash) (common.Address, error) {
+	resolverAddress, err := e.registryLookup(ctx, chainID, "resolver", node)
+	if err != nil {
+		return common.Address{}, err
+	}
+	if resolverAddress == (common.Address{}) {
+		return common.Address{}, errNoRegistryResolver
+	}
+	return resolverAddress, nil
+}
+
+// registryLookup reads an address-valued field (`resolver` or `owner`) of a node from the ENS registry.
+func (e *EnsResolver) registryLookup(ctx context.Context, chainID uint64, method string, node common.Hash) (common.Address, error) {
+	backend, err := e.ethClientGetter.EthClient(chainID)
+	if err != nil {
+		return common.Address{}, err
+	}
+
+	registryCall, err := ensRegistryMethods.Pack(method, [32]byte(node))
+	if err != nil {
+		return common.Address{}, err
+	}
+	output, err := backend.CallContract(ctx, ethereum.CallMsg{To: &ensRegistryAddress, Data: registryCall}, nil)
+	if err != nil {
+		return common.Address{}, err
+	}
+	values, err := ensRegistryMethods.Unpack(method, output)
+	if err != nil {
+		return common.Address{}, err
+	}
+	return *abi.ConvertType(values[0], new(common.Address)).(*common.Address), nil
+}
+
 func isStatusUsername(username string) bool {
 	return strings.HasSuffix(username, "."+walletCommon.StatusDomain)
 }
 
+// Resolver returns the resolver that holds the name's records, which is also the
+// contract that accepts record updates such as setPubkey. The Universal Resolver
+// may answer through a read-only wrapper, so the ENS registry is asked first.
 func (e *EnsResolver) Resolver(ctx context.Context, chainID uint64, username string) (*common.Address, error) {
-	// Resolve an addr() record to discover the resolver that answers for this name.
-	_, resolverAddress, err := e.resolve(ctx, chainID, username, "addr")
+	if err := walletCommon.ValidateENSUsername(username); err != nil {
+		return nil, err
+	}
+
+	resolverAddress, err := e.registryResolver(ctx, chainID, walletCommon.NameHash(username))
+	if err == nil {
+		return &resolverAddress, nil
+	}
+	if !errors.Is(err, errNoRegistryResolver) {
+		return nil, err
+	}
+
+	_, resolverAddress, err = e.resolve(ctx, chainID, username, "addr")
 	if err != nil {
 		return nil, err
 	}
@@ -193,14 +230,20 @@ func (e *EnsResolver) OwnerOf(ctx context.Context, chainID uint64, username stri
 		return e.statusUsernameOwner(ctx, chainID, username)
 	}
 
-	// For any other name, ownership is read from the NameWrapper: wrapped names
-	// report their true owner, unwrapped ones the zero address (treated as unowned).
-	nameWrapperAddress, err := NameWrapperContractAddress(chainID)
+	// The ENS registry holds the owner of unwrapped names; for wrapped names it
+	// holds the NameWrapper, which in turn knows the real owner.
+	node := walletCommon.NameHash(username)
+	owner, err := e.registryLookup(ctx, chainID, "owner", node)
 	if err != nil {
 		return nil, err
 	}
 
-	return e.resolveWrappedOwner(ctx, chainID, walletCommon.NameHash(username), nameWrapperAddress)
+	nameWrapperAddress, err := NameWrapperContractAddress(chainID)
+	if err != nil || owner != nameWrapperAddress {
+		return &owner, nil
+	}
+
+	return e.resolveWrappedOwner(ctx, chainID, node, nameWrapperAddress)
 }
 
 // statusUsernameOwner returns the owner of a `*.stateofus.eth` username as recorded
@@ -265,7 +308,16 @@ func (e *EnsResolver) PublicKeyOf(ctx context.Context, chainID uint64, username 
 
 	x := *abi.ConvertType(values[0], new([32]byte)).(*[32]byte)
 	y := *abi.ConvertType(values[1], new([32]byte)).(*[32]byte)
-	return "0x04" + hex.EncodeToString(x[:]) + hex.EncodeToString(y[:]), nil
+	return chatKeyFromPubkeyRecord(x, y), nil
+}
+
+// chatKeyFromPubkeyRecord returns "" for an empty record: resolvers answer (0, 0)
+// for names that have no chat key set.
+func chatKeyFromPubkeyRecord(x, y [32]byte) string {
+	if x == ([32]byte{}) && y == ([32]byte{}) {
+		return ""
+	}
+	return "0x04" + hex.EncodeToString(x[:]) + hex.EncodeToString(y[:])
 }
 
 func (e *EnsResolver) AddressOf(ctx context.Context, chainID uint64, username string) (*common.Address, error) {

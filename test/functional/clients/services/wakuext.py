@@ -1155,11 +1155,6 @@ class WakuextService(Service):
         response = self.rpc_request("sendContactUpdates", params)
         return response
 
-    def ens_verified(self, public_key: str, ens_name: str):
-        params = [public_key, ens_name]
-        response = self.rpc_request("ensVerified", params)
-        return response
-
     def create_community_token_deployment_signature(self, chain_id: int, address_from: str, community_id: str):
         params = [chain_id, address_from, community_id]
         response = self.rpc_request("createCommunityTokenDeploymentSignature", params)

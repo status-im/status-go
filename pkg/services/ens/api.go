@@ -25,6 +25,7 @@ import (
 	"github.com/status-im/status-go/params"
 	"github.com/status-im/status-go/pkg/services/ens/ensresolver"
 	"github.com/status-im/status-go/pkg/services/wallet/pendingtxtracker"
+	"github.com/status-im/status-go/pkg/services/wallet/router/sendtype"
 )
 
 func NewAPI(rpcClient *rpc.Client, accountsManager *accsmanagement.AccountsManager, pendingTracker *pendingtxtracker.PendingTxTracker,
@@ -78,6 +79,8 @@ type API struct {
 	syncUserDetailFunc *syncUsernameDetail
 
 	timeSource func() time.Time
+
+	isOwnPublicKey func(publicKey string) bool
 }
 
 func (api *API) Stop() {
@@ -98,11 +101,7 @@ func (api *API) GetEnsUsernames(ctx context.Context) ([]*UsernameDetail, error) 
 }
 
 func (api *API) Add(ctx context.Context, chainID uint64, username string) error {
-	if err := ValidateUsername(username); err != nil {
-		return err
-	}
-	ud := &UsernameDetail{Username: username, ChainID: chainID, Clock: api.unixTime()}
-	err := api.db.AddEnsUsername(ud)
+	ud, err := api.saveUsername(chainID, username)
 	if err != nil {
 		return err
 	}
@@ -110,15 +109,32 @@ func (api *API) Add(ctx context.Context, chainID uint64, username string) error 
 }
 
 func (api *API) Remove(ctx context.Context, chainID uint64, username string) error {
-	ud := &UsernameDetail{Username: username, ChainID: chainID, Clock: api.unixTime()}
-	affected, err := api.db.RemoveEnsUsername(ud)
-	if err != nil {
+	ud, err := api.removeUsername(chainID, username)
+	if err != nil || ud == nil {
 		return err
 	}
-	if affected {
-		return (*api.syncUserDetailFunc)(ctx, ud)
+	return (*api.syncUserDetailFunc)(ctx, ud)
+}
+
+func (api *API) saveUsername(chainID uint64, username string) (*UsernameDetail, error) {
+	if err := ValidateUsername(username); err != nil {
+		return nil, err
 	}
-	return nil
+	ud := &UsernameDetail{Username: username, ChainID: chainID, Clock: api.unixTime()}
+	if err := api.db.AddEnsUsername(ud); err != nil {
+		return nil, err
+	}
+	return ud, nil
+}
+
+// removeUsername returns nil when the username was not saved.
+func (api *API) removeUsername(chainID uint64, username string) (*UsernameDetail, error) {
+	ud := &UsernameDetail{Username: username, ChainID: chainID, Clock: api.unixTime(), Removed: true}
+	affected, err := api.db.RemoveEnsUsername(ud)
+	if err != nil || !affected {
+		return nil, err
+	}
+	return ud, nil
 }
 
 func (api *API) GetRegistrarAddress(ctx context.Context, chainID uint64) (common.Address, error) {
@@ -226,4 +242,54 @@ func (api *API) ResourceURL(ctx context.Context, chainID uint64, username string
 	default:
 		return nil, fmt.Errorf("unknown codec name %s", codecName)
 	}
+}
+
+// PendingUsername is a username whose ENS transaction has not confirmed yet.
+type PendingUsername struct {
+	ChainID  uint64 `json:"chainId"`
+	Username string `json:"username"`
+	TxHash   string `json:"txHash"`
+	SendType int    `json:"sendType"`
+}
+
+// GetPendingUsernames returns the usernames of the user's ENS transactions that
+// have not confirmed yet.
+func (api *API) GetPendingUsernames(ctx context.Context) ([]PendingUsername, error) {
+	if api.pendingTracker == nil {
+		return []PendingUsername{}, nil
+	}
+	txs, err := api.pendingTracker.PendingTxDetails()
+	if err != nil {
+		return nil, err
+	}
+	isOwn := api.isOwnPublicKey
+	if isOwn == nil {
+		isOwn = func(string) bool { return true }
+	}
+	return pendingUsernames(txs, isOwn), nil
+}
+
+func pendingUsernames(txs []pendingtxtracker.StatusChangedPayload, isOwnPublicKey func(string) bool) []PendingUsername {
+	pending := []PendingUsername{}
+	for _, tx := range txs {
+		details := tx.SendDetails
+		if details == nil || details.Username == "" {
+			continue
+		}
+		switch sendtype.SendType(details.SendType) {
+		case sendtype.ENSRegister, sendtype.ENSSetPubKey:
+			if !isOwnPublicKey(details.PublicKey) {
+				continue
+			}
+			fallthrough
+		case sendtype.ENSRelease:
+			pending = append(pending, PendingUsername{
+				ChainID:  uint64(tx.ChainID),
+				Username: withStatusDomain(details.Username),
+				TxHash:   tx.Hash.Hex(),
+				SendType: details.SendType,
+			})
+		}
+	}
+	return pending
 }

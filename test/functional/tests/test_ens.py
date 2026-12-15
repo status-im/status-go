@@ -1,5 +1,7 @@
+import asyncio
 import json
 import logging
+import time
 from contextlib import contextmanager
 import uuid
 
@@ -21,6 +23,17 @@ CHAIN_ID = constants.ANVIL_NETWORK_ID
 
 def random_ens_username():
     return f"test{uuid.uuid4().hex[:8]}"
+
+
+def wait_for_saved_username(backend, full_name, saved=True, timeout=10):
+    names = []
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        names = [u.get("username") for u in backend.ens_service.get_ens_usernames() or []]
+        if (full_name in names) == saved:
+            return
+        time.sleep(0.5)
+    raise AssertionError(f"{full_name} saved={full_name in names}, expected {saved}: {names}")
 
 
 def cast_send(foundry, to, sig, args, private_key=constants.DEPLOYER_ACCOUNT.private_key):
@@ -211,11 +224,7 @@ class TestEnsVisibility:
         )
 
     async def test_ens_name_visible_to_contact(self, sender, receiver):
-        """Verify ENS name propagates to a contact via sendContactUpdates.
-
-        Tests ContactUpdate propagation, not chat messages — those never carry
-        the sender's ENS name (https://github.com/status-im/status-go/issues/7713).
-        """
+        """Verify ENS name propagates to a contact via sendContactUpdates."""
         full_name = sender._ens_full_name
 
         await async_messenger.make_contacts(sender, receiver)
@@ -232,38 +241,6 @@ class TestEnsVisibility:
         assert contact is not None, "get_contact_by_id returned None"
         assert contact.get("name") == full_name, f"ENS name not visible to receiver: expected={full_name}, got={contact.get('name')}"
 
-    async def test_ens_name_verified_by_contact(self, sender, receiver):
-        """Verify ENS name can be marked as verified on the receiver side.
-
-        Uses the manual wakuext_ensVerified RPC — automatic verification never
-        triggers (https://github.com/status-im/status-go/issues/7712).
-        """
-        full_name = sender._ens_full_name
-
-        await async_messenger.make_contacts(sender, receiver)
-
-        async with receiver.expect_signal(
-            SignalType.MESSAGES_NEW,
-            predicate=lambda s: any(c.get("name") == full_name for c in (s.event.get("contacts") or [])),
-            timeout=30,
-        ):
-            sender.wakuext_service.send_contact_updates(full_name, "", "blue")
-            logger.info(f"Sender propagated ENS name: {full_name}")
-
-        contact = receiver.wakuext_service.get_contact_by_id(sender.public_key)
-        assert contact is not None, "get_contact_by_id returned None"
-        assert contact.get("name") == full_name, f"ENS name not visible: expected={full_name}, got={contact.get('name')}"
-
-        receiver.wakuext_service.ens_verified(sender.public_key, full_name)
-
-        contact = receiver.wakuext_service.get_contact_by_id(sender.public_key)
-        assert contact is not None, "get_contact_by_id returned None after verification"
-        assert contact.get("ensVerified") is True, f"ENS name not verified after ensVerified call: contact={contact}"
-
-    @pytest.mark.xfail(
-        reason="ENS name from ContactUpdate is never queued for verification; see https://github.com/status-im/status-go/issues/7712",
-        strict=True,
-    )
     async def test_ens_name_auto_verified(self, sender, receiver):
         """The verifier loop should confirm the ENS name on-chain without manual RPC calls."""
         full_name = sender._ens_full_name
@@ -284,6 +261,66 @@ class TestEnsVisibility:
             timeout=75,
         ):
             pass
+
+    async def test_ens_name_from_chat_message_verified(self, sender, receiver):
+        """A chat message carries the sender's ENS name, which a non-contact verifies on-chain."""
+        full_name = sender._ens_full_name
+        sender.backend.settings_service.save_setting("preferred-name", full_name)
+
+        sender.wakuext_service.create_one_to_one_chat(receiver.public_key, "")
+        async with receiver.expect_signal(
+            SignalType.MESSAGES_NEW,
+            predicate=lambda s: any(
+                c.get("id") == sender.public_key and c.get("name") == full_name and c.get("ensVerified") is True
+                for c in (s.event.get("contacts") or [])
+            ),
+            timeout=90,
+        ):
+            sender.wakuext_service.send_chat_message(receiver.public_key, f"hello {uuid.uuid4()}")
+
+        contact = receiver.wakuext_service.get_contact_by_id(sender.public_key)
+        assert contact.get("ensVerified") is True, f"ENS name from chat message not verified: contact={contact}"
+
+    async def test_ens_name_of_another_key_not_verified(self, sender, receiver, foundry_client, ens_addresses):
+        """A name linked to a different chat key stays unverified."""
+        username = f"ensother{uuid.uuid4().hex[:8]}"
+        claimed_name = f"{username}.stateofus.eth"
+        register_and_sync_ens_name(
+            foundry_client,
+            ens_addresses,
+            username,
+            constants.DEPLOYER_ACCOUNT.address,
+            receiver.public_key,
+        )
+
+        await async_messenger.make_contacts(sender, receiver)
+
+        def claimed(s):
+            return any(c.get("id") == sender.public_key and c.get("name") == claimed_name for c in (s.event.get("contacts") or []))
+
+        async with receiver.expect_signal(SignalType.MESSAGES_NEW, predicate=claimed, timeout=30):
+            sender.wakuext_service.send_contact_updates(claimed_name, "", "blue")
+
+        # A failed verdict changes nothing on the contact, so nothing signals it:
+        # the name must stay unverified across more than one verification round.
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            contact = receiver.wakuext_service.get_contact_by_id(sender.public_key)
+            assert contact.get("name") == claimed_name
+            assert contact.get("ensVerified") is False, f"ENS name of another key was verified: contact={contact}"
+            await asyncio.sleep(2)
+
+        # The verifier did run for this receiver: the sender's own name gets verified.
+        own_name = sender._ens_full_name
+        async with receiver.expect_signal(
+            SignalType.MESSAGES_NEW,
+            predicate=lambda s: any(
+                c.get("id") == sender.public_key and c.get("name") == own_name and c.get("ensVerified") is True
+                for c in (s.event.get("contacts") or [])
+            ),
+            timeout=90,
+        ):
+            sender.wakuext_service.send_contact_updates(own_name, "", "blue")
 
 
 @pytest.mark.rpc
@@ -560,18 +597,43 @@ class TestEnsRouterRegistration:
         resolved_pubkey = backend.ens_service.public_key_of(CHAIN_ID, full_name)
         assert resolved_pubkey, "ens_publicKeyOf returned empty after router registration"
 
-        backend.ens_service.add(CHAIN_ID, full_name)
+        wait_for_saved_username(backend, full_name)
 
-        usernames = backend.ens_service.get_ens_usernames()
-        assert usernames, "ens_getEnsUsernames returned empty"
-        found = any(u.get("username") == full_name for u in usernames)
-        assert found, f"{full_name} not found in {usernames}"
+    def test_connect_existing_name_via_router(self, backend):
+        """Link an owned name that has no chat key to the profile (production connect flow)."""
+        username = random_ens_username()
+        full_name = f"{username}.stateofus.eth"
+        no_chat_key = "0x04" + "0" * 128
 
-    @pytest.mark.xfail(
-        reason="Router sends the release tx to the SNT token contract instead of the registrar; "
-        "see https://github.com/status-im/status-go/issues/7714",
-        strict=True,
-    )
+        with anvil_lock():
+            register_ens_name(self.foundry, self.ens_addresses, username, constants.user_1.address, no_chat_key)
+            sync_registry_to_well_known(self.foundry, self.ens_addresses["registry"], username)
+
+        assert backend.ens_service.public_key_of(CHAIN_ID, full_name) == "", "a name without a chat key must resolve to no key"
+
+        token_key = wallet_utils.get_token_key(CHAIN_ID, self.ens_addresses["token"])
+        wallet_utils.send_router_transaction(
+            backend,
+            uuid=str(uuid.uuid4()),
+            sendType=3,  # ENSSetPubKey
+            addrFrom=constants.user_1.address,
+            addrTo=constants.user_1.address,
+            amountIn="0x0",
+            amountOut="0x0",
+            tokenKey=token_key,
+            tokenIDIsOwnerToken=False,
+            toTokenKey=token_key,
+            fromChainID=CHAIN_ID,
+            toChainID=CHAIN_ID,
+            gasFeeMode=1,
+            username=full_name,
+            publicKey=backend.public_key,
+        )
+
+        resolved = backend.ens_service.public_key_of(CHAIN_ID, full_name)
+        assert resolved == backend.public_key, f"chat key not linked: expected={backend.public_key}, got={resolved}"
+        wait_for_saved_username(backend, full_name)
+
     def test_ens_release_via_router(self, backend):
         """Release ENS name via wallet router after registration period expires."""
         username = random_ens_username()
@@ -612,6 +674,7 @@ class TestEnsRouterRegistration:
             publicKey=public_key,
         )
         logger.info(f"Registered {full_name} via router")
+        wait_for_saved_username(backend, full_name)
 
         sync_registry_to_well_known(self.foundry, self.ens_addresses["registry"], username)
 
@@ -642,3 +705,4 @@ class TestEnsRouterRegistration:
 
             owner = backend.ens_service.owner_of(CHAIN_ID, full_name)
             assert owner == "0x0000000000000000000000000000000000000000", f"Owner should be zero after release: {owner}"
+            wait_for_saved_username(backend, full_name, saved=False)

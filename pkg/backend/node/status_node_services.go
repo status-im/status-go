@@ -77,8 +77,10 @@ func (b *StatusNode) initServices(config *params.NodeConfig, mediaServer *media.
 	services = append(services, b.networksService())
 	services = append(services, b.appgeneralService())
 	services = append(services, b.personalService())
-	services = append(services, b.pendingTrackerService(&b.walletFeed))
+	pendingTracker := b.pendingTrackerService(&b.walletFeed)
+	// Started before the tracker, so it sees the confirmations found at startup.
 	services = append(services, b.ensService(b.timeSourceNow()))
+	services = append(services, pendingTracker)
 	services = append(services, b.CommunityTokensService())
 	services = append(services, b.stickersService(accDB))
 	services = append(services, b.updatesService())
@@ -247,7 +249,7 @@ func (b *StatusNode) browsersService() *browsers.Service {
 
 func (b *StatusNode) ensService(timesource func() time.Time) *ens.Service {
 	if b.ensSrvc == nil {
-		b.ensSrvc = ens.NewService(b.rpcClient, b.gethAccountsManager, b.pendingTracker, b.config, b.appDB, timesource)
+		b.ensSrvc = ens.NewService(b.rpcClient, b.gethAccountsManager, b.pendingTracker, b.config, b.appDB, timesource, &b.walletFeed)
 	}
 	return b.ensSrvc
 }

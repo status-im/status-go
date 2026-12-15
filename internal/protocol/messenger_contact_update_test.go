@@ -2,9 +2,13 @@ package protocol
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/status-im/status-go/internal/protocol/contacts"
+	"github.com/status-im/status-go/internal/protocol/ens"
 
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/crypto/types"
@@ -12,6 +16,20 @@ import (
 	"github.com/status-im/status-go/internal/db/multiaccounts/settings"
 	"github.com/status-im/status-go/internal/protocol/requests"
 )
+
+// queuedENSName returns the ENS name awaiting on-chain verification for publicKey.
+func queuedENSName(m *Messenger, publicKey string) string {
+	records, err := ens.NewPersistence(m.database).GetENSToBeVerified(math.MaxInt64)
+	if err != nil {
+		return ""
+	}
+	for _, r := range records {
+		if r.PublicKey == publicKey {
+			return r.Name
+		}
+	}
+	return ""
+}
 
 func TestMessengerContactUpdateSuite(t *testing.T) {
 	suite.Run(t, new(MessengerContactUpdateSuite))
@@ -62,6 +80,7 @@ func (s *MessengerContactUpdateSuite) TestReceiveContactUpdate() {
 	receivedContact := response.Contacts[0]
 	s.Require().Equal(theirName, receivedContact.EnsName)
 	s.Require().False(receivedContact.ENSVerified)
+	s.Require().Equal(theirName, queuedENSName(s.m, theirContactID), "the claimed name is queued for verification")
 	s.Require().NotEmpty(receivedContact.LastUpdated)
 	s.Require().True(receivedContact.HasAddedUs())
 
@@ -127,14 +146,12 @@ func (s *MessengerContactUpdateSuite) TestAddContactWithENS() {
 
 	theirMessenger := s.newMessenger()
 
-	s.Require().NoError(theirMessenger.ENSVerified(contactID, ensName))
-
-	response, err := theirMessenger.AddContact(context.Background(), &requests.AddContact{ID: contactID})
+	response, err := theirMessenger.AddContact(context.Background(), &requests.AddContact{ID: contactID, ENSName: ensName})
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 	s.Require().Len(response.Contacts, 1)
 	s.Require().Equal(ensName, response.Contacts[0].EnsName)
-	s.Require().True(response.Contacts[0].ENSVerified)
+	s.Require().False(response.Contacts[0].ENSVerified, "a claimed ENS name is verified on-chain, not trusted")
 
 	s.Require().Len(response.Contacts, 1)
 	contact := response.Contacts[0]
@@ -155,4 +172,50 @@ func (s *MessengerContactUpdateSuite) TestAddContactWithENS() {
 
 	receivedContact := response.Contacts[0]
 	s.Require().NotEmpty(receivedContact.LastUpdated)
+}
+
+func (s *MessengerContactUpdateSuite) sendChatMessageWithPreferredName(preferredName string) string {
+	theirMessenger := s.newMessenger()
+	s.Require().NoError(theirMessenger.settings.SaveSettingField(settings.PreferredName, preferredName))
+
+	chat := CreateOneToOneChat(preferredName, &s.m.identity.PublicKey, theirMessenger.getTimesource())
+	s.Require().NoError(theirMessenger.SaveChat(chat))
+	_, err := theirMessenger.SendChatMessage(context.Background(), buildTestMessage(*chat))
+	s.Require().NoError(err)
+
+	_, err = WaitOnMessengerResponse(
+		s.m,
+		func(r *MessengerResponse) bool { return len(r.Messages()) > 0 },
+		"chat message not received",
+	)
+	s.Require().NoError(err)
+	return types.EncodeHex(crypto.FromECDSAPub(&theirMessenger.identity.PublicKey))
+}
+
+func (s *MessengerContactUpdateSuite) TestChatMessageCarriesSenderENSName() {
+	theirName := "sender.stateofus.eth"
+	theirContactID := s.sendChatMessageWithPreferredName(theirName)
+	s.Require().Equal(theirName, queuedENSName(s.m, theirContactID), "a stranger's claimed name is queued for verification")
+
+	contact, ok := s.m.allContacts.Load(theirContactID)
+	s.Require().True(ok)
+	s.Require().Equal(theirName, contact.EnsName)
+	s.Require().False(contact.ENSVerified)
+}
+
+func (s *MessengerContactUpdateSuite) TestChatMessageWithoutENSNameCarriesNone() {
+	theirContactID := s.sendChatMessageWithPreferredName("not-an-ens-name")
+	s.Require().Empty(queuedENSName(s.m, theirContactID))
+}
+
+func (s *MessengerContactUpdateSuite) TestVerdictForAbandonedNameIsIgnored() {
+	contact := &contacts.Contact{ID: "0xabandoned", EnsName: "current.eth"}
+	s.m.allContacts.Store(contact.ID, contact)
+
+	s.m.handleENSVerified([]*ens.VerificationRecord{{PublicKey: contact.ID, Name: "previous.eth", Verified: true}})
+	s.Require().Equal("current.eth", contact.EnsName)
+	s.Require().False(contact.ENSVerified)
+
+	s.m.handleENSVerified([]*ens.VerificationRecord{{PublicKey: contact.ID, Name: "current.eth", Verified: true}})
+	s.Require().True(contact.ENSVerified)
 }

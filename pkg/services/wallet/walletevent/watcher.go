@@ -37,9 +37,11 @@ func (w *Watcher) Start() {
 		return
 	}
 
+	ch := make(chan Event, 10)
+	sub := w.feed.Subscribe(ch)
 	w.group = async.NewGroup(context.Background())
 	w.group.Add(func(ctx context.Context) error {
-		return watch(ctx, w.feed, w.callback)
+		return watch(ctx, ch, sub, w.callback)
 	})
 }
 
@@ -51,9 +53,7 @@ func (w *Watcher) Stop() {
 	}
 }
 
-func watch(ctx context.Context, feed *event.Feed, callback EventCb) error {
-	ch := make(chan Event, 10)
-	sub := feed.Subscribe(ch)
+func watch(ctx context.Context, ch chan Event, sub event.Subscription, callback EventCb) error {
 	defer sub.Unsubscribe()
 
 	for {

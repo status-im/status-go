@@ -34,7 +34,7 @@ const (
 	testContract        = "0x314159265dd8dbb310642f98f50c066173c1259b"
 	testValue           = "2000"
 	testTransactionHash = "0x412a851ac2ae51cad34a56c8a9cfee55d577ac5e1ac71cf488a2f2093a373799"
-	newEnsName          = "new-name"
+	newEnsName          = "new-name.stateofus.eth"
 )
 
 func TestMessengerSuite(t *testing.T) {

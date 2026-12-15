@@ -1373,7 +1373,7 @@ func (s *MessengerContactRequestSuite) TestBuildContact() {
 	s.Require().NoError(err)
 
 	s.Require().Equal(contact.EnsName, "foobar")
-	s.Require().True(contact.ENSVerified)
+	s.Require().False(contact.ENSVerified)
 }
 
 func (s *MessengerContactRequestSuite) TestReceiveAcceptAndRetractContactRequestOutOfOrder() {
@@ -1808,4 +1808,26 @@ func (s *MessengerContactRequestSuite) TestSyncInstallationContactV2_IgnoresNonC
 	pendingRequests, _, err := s.m.PendingContactRequests("", 10)
 	s.Require().NoError(err)
 	s.Require().Len(pendingRequests, 0)
+}
+
+func (s *MessengerContactRequestSuite) TestSyncedContactENSNameIsVerifiedNotTrusted() {
+	contactKey, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+	contactID := cryptotypes.EncodeHex(crypto.FromECDSAPub(&contactKey.PublicKey))
+	ensName := "synced.stateofus.eth"
+
+	sync := &protobuf.SyncInstallationContactV2{
+		Id:                 contactID,
+		EnsName:            ensName,
+		Added:              true,
+		LastUpdated:        1,
+		LastUpdatedLocally: 1,
+	}
+	s.Require().NoError(s.m.HandleSyncInstallationContactV2(context.Background(), s.m.buildMessageState(), sync, nil))
+
+	contact, ok := s.m.allContacts.Load(contactID)
+	s.Require().True(ok)
+	s.Require().Equal(ensName, contact.EnsName)
+	s.Require().False(contact.ENSVerified, "a synced ENS name is verified on-chain, not trusted")
+	s.Require().Equal(ensName, queuedENSName(s.m, contactID))
 }

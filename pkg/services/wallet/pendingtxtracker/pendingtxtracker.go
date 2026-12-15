@@ -622,3 +622,22 @@ func (tm *PendingTxTracker) deleteBySQLTx(tx *sql.Tx, chainID common.ChainID, ha
 func (tm *PendingTxTracker) IsRunning() bool {
 	return tm.taskRunner.IsRunning()
 }
+
+// PendingTxDetails returns every pending transaction with the details of the
+// route that sent it.
+func (tm *PendingTxTracker) PendingTxDetails() ([]StatusChangedPayload, error) {
+	pending, err := tm.GetAllPending()
+	if err != nil {
+		return nil, err
+	}
+	details := make([]StatusChangedPayload, 0, len(pending))
+	for _, tx := range pending {
+		payload := StatusChangedPayload{
+			TxIdentity: TxIdentity{ChainID: tx.ChainID, Hash: tx.Hash},
+			Status:     ac.Pending,
+		}
+		tm.updateTxDetails(&payload.TxDetails, tx.ChainID.ToUint(), cryptotypes.Hash(tx.Hash))
+		details = append(details, payload)
+	}
+	return details, nil
+}

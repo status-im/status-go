@@ -33,11 +33,13 @@ func (p *Persistence) GetENSToBeVerified(now uint64) ([]*VerificationRecord, err
 	return records, nil
 }
 
-func (p *Persistence) UpdateRecords(records []*VerificationRecord) (err error) {
+// UpdateRecords stores the outcome of the records and returns those stored. A
+// record whose name was replaced since it was read is skipped.
+func (p *Persistence) UpdateRecords(records []*VerificationRecord) (updated []*VerificationRecord, err error) {
 	var tx *sql.Tx
 	tx, err = p.db.BeginTx(context.Background(), &sql.TxOptions{})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	defer func() {
@@ -49,26 +51,34 @@ func (p *Persistence) UpdateRecords(records []*VerificationRecord) (err error) {
 		_ = tx.Rollback()
 	}()
 
+	var stmt *sql.Stmt
+	stmt, err = tx.Prepare(`UPDATE ens_verification_records SET verified = ?, verified_at = ?, verification_retries = ?, next_retry = ? WHERE public_key = ? AND name = ?`)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
 	for _, record := range records {
-		var stmt *sql.Stmt
-		stmt, err = tx.Prepare(`UPDATE ens_verification_records SET verified = ?, verified_at = ?, verification_retries = ?, next_retry = ? WHERE public_key = ?`)
+		var result sql.Result
+		result, err = stmt.Exec(record.Verified, record.VerifiedAt, record.VerificationRetries, record.NextRetry, record.PublicKey, record.Name)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		defer stmt.Close()
-		_, err = stmt.Exec(record.Verified, record.VerifiedAt, record.VerificationRetries, record.NextRetry, record.PublicKey)
+		var affected int64
+		affected, err = result.RowsAffected()
 		if err != nil {
-			return err
+			return nil, err
 		}
-
+		if affected == 1 {
+			updated = append(updated, record)
+		}
 	}
 
-	return nil
+	return updated, nil
 }
 
 // AddRecord adds a record or return the latest available if already in the database and
 // hasn't changed
-func (p *Persistence) AddRecord(record VerificationRecord) (response *VerificationRecord, err error) {
+func (p *Persistence) AddRecord(record VerificationRecord, now uint64) (response *VerificationRecord, err error) {
 	if !record.Valid() {
 		err = errors.New("invalid ens record")
 		return
@@ -90,8 +100,20 @@ func (p *Persistence) AddRecord(record VerificationRecord) (response *Verificati
 
 	dbRecord := &VerificationRecord{PublicKey: record.PublicKey}
 
-	err = tx.QueryRow(`SELECT name, clock, verified FROM ens_verification_records WHERE public_key = ?`, record.PublicKey).Scan(&dbRecord.Name, &dbRecord.Clock, &dbRecord.Verified)
+	err = tx.QueryRow(`SELECT name, clock, verified, verified_at, verification_retries FROM ens_verification_records WHERE public_key = ?`, record.PublicKey).Scan(&dbRecord.Name, &dbRecord.Clock, &dbRecord.Verified, &dbRecord.VerifiedAt, &dbRecord.VerificationRetries)
 	if err != nil && err != sql.ErrNoRows {
+		return
+	}
+
+	if dbRecord.Name == record.Name && dbRecord.Clock < record.Clock && dbRecord.failedForGood() &&
+		dbRecord.VerifiedAt+uint64(recheckFinalAfter.Seconds()) <= now {
+		_, err = tx.Exec(`UPDATE ens_verification_records SET clock = ?, verification_retries = 0, next_retry = 0 WHERE public_key = ?`, record.Clock, record.PublicKey)
+		if err != nil {
+			return
+		}
+		dbRecord.Clock = record.Clock
+		dbRecord.VerificationRetries = 0
+		response = dbRecord
 		return
 	}
 

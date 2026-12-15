@@ -26,12 +26,12 @@ func TestGetENSToBeVerified(t *testing.T) {
 	record := VerificationRecord{Name: name, PublicKey: pk, Clock: 2}
 
 	// We add a record, it should be nil
-	response, err := persistence.AddRecord(record)
+	response, err := persistence.AddRecord(record, 0)
 	require.NoError(t, err)
 	require.Nil(t, response)
 
 	// We add a record again, it should return the same record
-	response, err = persistence.AddRecord(record)
+	response, err = persistence.AddRecord(record, 0)
 	require.NoError(t, err)
 	require.NotNil(t, response)
 
@@ -41,7 +41,7 @@ func TestGetENSToBeVerified(t *testing.T) {
 
 	// We add a record again, with a different clock value
 	record.Clock++
-	response, err = persistence.AddRecord(record)
+	response, err = persistence.AddRecord(record, 0)
 	require.NoError(t, err)
 	require.NotNil(t, response)
 
@@ -52,7 +52,7 @@ func TestGetENSToBeVerified(t *testing.T) {
 	// We add a record again, with a different name, but lower clock value
 	record.Clock--
 	record.Name = updatedName
-	response, err = persistence.AddRecord(record)
+	response, err = persistence.AddRecord(record, 0)
 	require.NoError(t, err)
 	require.NotNil(t, response)
 
@@ -63,7 +63,7 @@ func TestGetENSToBeVerified(t *testing.T) {
 	// We add a record again, with a different name and higher clock value
 	record.Clock += 2
 	record.Name = updatedName
-	response, err = persistence.AddRecord(record)
+	response, err = persistence.AddRecord(record, 0)
 	require.NoError(t, err)
 	require.Nil(t, response)
 
@@ -74,7 +74,7 @@ func TestGetENSToBeVerified(t *testing.T) {
 	record.NextRetry = 20
 	record.VerifiedAt = 30
 
-	err = persistence.UpdateRecords([]*VerificationRecord{&record})
+	_, err = persistence.UpdateRecords([]*VerificationRecord{&record})
 	require.NoError(t, err)
 
 	toBeVerified, err := persistence.GetENSToBeVerified(20)
