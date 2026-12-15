@@ -200,3 +200,27 @@ func (s *MessengerContactRequestSuite) TestChatMessageIsSentWhenTheENSNameCannot
 
 	s.Require().NoError(err, "the ENS name is optional metadata")
 }
+
+func (s *MessengerContactRequestSuite) TestENSVerdictAndANewClaimDoNotRace() {
+	key, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+	contact, err := contacts.BuildContactFromPublicKey(&key.PublicKey)
+	s.Require().NoError(err)
+	s.m.allContacts.Store(contact.ID, contact)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 50; i++ {
+			s.m.handleENSVerified([]*ens.VerificationRecord{{PublicKey: contact.ID, Name: "alice.eth", Verified: i%2 == 0}})
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		name := "alice.eth"
+		if i%2 == 1 {
+			name = "bob.eth"
+		}
+		s.m.claimENSName(contact, name, uint64(100+i))
+	}
+	<-done
+}

@@ -100,14 +100,16 @@ const processedSDSMessageRetention = 30 * 24 * time.Hour
 // because installations are managed by the user.
 type Messenger struct {
 	// The backend session the messenger runs in; its signals are sent in it.
-	signalSession             signal.Session
-	config                    *config
-	identity                  *ecdsa.PrivateKey
-	signer                    communities.MessageSigner
-	messaging                 *messaging.API
-	sender                    *common.MessageSender
-	persistence               *sqlitePersistence
-	ensVerifier               *ens.Verifier
+	signalSession signal.Session
+	config        *config
+	identity      *ecdsa.PrivateKey
+	signer        communities.MessageSigner
+	messaging     *messaging.API
+	sender        *common.MessageSender
+	persistence   *sqlitePersistence
+	ensVerifier   *ens.Verifier
+	// ensMu serializes changes to a contact's claimed ENS name with applying verdicts to it.
+	ensMu                     sync.Mutex
 	pushNotificationClient    *pushnotificationclient.Client
 	pushNotificationServer    PushNotificationServer
 	communitiesManager        *communities.Manager
@@ -1346,6 +1348,8 @@ func (m *Messenger) handleEncryptionLayerSubscriptions(subscriptions *types.Encr
 }
 
 func (m *Messenger) handleENSVerified(records []*ens.VerificationRecord) {
+	m.ensMu.Lock()
+	defer m.ensMu.Unlock()
 	var contacts []*contacts.Contact
 	for _, record := range records {
 		m.logger.Info("handling record", zap.Any("record", record))

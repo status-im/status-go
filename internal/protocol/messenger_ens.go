@@ -9,6 +9,12 @@ import (
 // queueENSVerification records the ENS name a contact claims. The name counts as
 // verified only once the verifier has confirmed it on-chain.
 func (m *Messenger) queueENSVerification(contact *contacts.Contact, ensName string, clock uint64) {
+	m.ensMu.Lock()
+	defer m.ensMu.Unlock()
+	m.queueENSVerificationLocked(contact, ensName, clock)
+}
+
+func (m *Messenger) queueENSVerificationLocked(contact *contacts.Contact, ensName string, clock uint64) {
 	if m.ensVerifier == nil {
 		contact.EnsName = ensName
 		contact.ENSVerified = false
@@ -32,10 +38,12 @@ func (m *Messenger) queueENSVerification(contact *contacts.Contact, ensName stri
 // claimENSName handles a contact claiming an ENS name and reports whether the
 // contact changed. Claiming an unverified name again can get it verified again.
 func (m *Messenger) claimENSName(contact *contacts.Contact, ensName string, clock uint64) bool {
+	m.ensMu.Lock()
+	defer m.ensMu.Unlock()
 	if ensName == "" || (contact.EnsName == ensName && contact.ENSVerified) {
 		return false
 	}
 	name, verified := contact.EnsName, contact.ENSVerified
-	m.queueENSVerification(contact, ensName, clock)
+	m.queueENSVerificationLocked(contact, ensName, clock)
 	return contact.EnsName != name || contact.ENSVerified != verified
 }
