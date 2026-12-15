@@ -27,7 +27,9 @@ type FleetInfo = fleets.Info
 type FleetsMap = fleets.Map
 
 var defaultPushNotificationServers = []*ecdsa.PublicKey{
-	crypto.MustDecodePubkeyString("04b00911ceaa39e9801d4df2cd15a43f539690f125029257bf00da1946c243c1a466ad04db936434cf705820d99b56f72944ff651a1463be730fa5c1bddc7615c0"),
+	crypto.MustDecodePubkeyString("04dce58510e781c413ddfab0bf388efda43ea7f89670245b528bd25b3cd4310d9d89dba8dc78b12efddfe2689c2693b4c6c4a31a3b1cb4ccab657286a728a6d17a"),
+	crypto.MustDecodePubkeyString("040af542e2d53baef0bb8f062ec41363e0e8e892b4da040dba9f21c1983bc547dec9c5233c21f4ae366f35b4593c2cd7093e46cc7159cb912a492ec4f90f6a44ff"),
+	crypto.MustDecodePubkeyString("0467ed817d6c478c20918e52088675ed32aab0e9fbaf805c2f720edf8e8f230e3f6743d0157e9adc16bbad2704347f0aec3aac52b7e326d7e7968812a953697008"),
 }
 
 // LoadWakuFleetsFromFile replaces the supported fleets with definitions read
