@@ -424,6 +424,14 @@ func (m *Messenger) syncContactRequestForInstallationContact(contact *contacts.C
 			m.logger.Warn("syncContactRequestForInstallationContact: contact request id found but message missing", zap.String("contactRequestID", contactRequestID))
 		} else {
 			if outgoing {
+				// Backed-up messages omit this field. The synced contact is still
+				// waiting for a reply, so recover the state of its outgoing request.
+				if existingContactRequest.ContactRequestState == 0 && existingContactRequest.From == m.myHexIdentity() {
+					existingContactRequest.ContactRequestState = common.ContactRequestStatePending
+					if err := m.persistence.SetContactRequestState(existingContactRequest.ID, existingContactRequest.ContactRequestState); err != nil {
+						return err
+					}
+				}
 				notification := m.generateOutgoingContactRequestNotification(contact, existingContactRequest)
 				notification.Timestamp = existingContactRequest.WhisperTimestamp
 				err = m.addActivityCenterNotification(state.Response, notification, nil)
