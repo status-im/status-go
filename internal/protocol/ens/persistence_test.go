@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/status-im/status-go/internal/db/appdatabase"
+	"github.com/status-im/status-go/internal/protocol/migrations"
 	"github.com/status-im/status-go/internal/protocol/sqlite"
 	"github.com/status-im/status-go/internal/testutils"
 )
@@ -110,4 +111,25 @@ func newTestPersistence(t *testing.T) *Persistence {
 	require.NoError(t, sqlite.Migrate(db))
 	t.Cleanup(func() { _ = db.Close() })
 	return NewPersistence(db)
+}
+
+func TestMigrationChecksLegacyVerifiedNamesAgain(t *testing.T) {
+	p := newTestPersistence(t)
+	_, err := p.db.Exec(`INSERT INTO ens_verification_records (public_key, name, verified, verified_at, clock, verification_retries, next_retry)
+		VALUES ('0x01', 'alice.eth', 1, 100, 5, 0, 0), ('0x02', 'bob.eth', 0, 100, 5, 11, 500)`)
+	require.NoError(t, err)
+
+	migration, err := migrations.Asset("1797020000_recheck_legacy_verified_ens_names.up.sql")
+	require.NoError(t, err)
+	_, err = p.db.Exec(string(migration))
+	require.NoError(t, err)
+
+	due, err := p.GetENSToBeVerified(1)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	require.Equal(t, "alice.eth", due[0].Name)
+	require.False(t, due[0].Verified)
+	var retries, nextRetry uint64
+	require.NoError(t, p.db.QueryRow(`SELECT verification_retries, next_retry FROM ens_verification_records WHERE public_key = '0x02'`).Scan(&retries, &nextRetry))
+	require.Equal(t, []uint64{11, 500}, []uint64{retries, nextRetry}, "failed names are left as they are")
 }
