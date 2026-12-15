@@ -61,6 +61,10 @@ On start the server logs its public key, so you can check it is the expected one
 started push notification server {"identity": "0x04..."}
 ```
 
+Despite the name, `STATUS_GO_NODE_KEY` is the server's Status identity, not its
+Waku (libp2p) key. The libp2p key is generated anew on every start, so the
+server's peer ID changes with each restart; only the identity key is stable.
+
 ## Run
 
 ```sh
@@ -158,22 +162,58 @@ There are no metrics yet, only logs. Useful lines:
 - `started push notification server` — the server is up, with its public key;
 - `Sent gorush request` — one per batch of notifications sent to gorush.
 
+## Security
+
+### What is sensitive
+
+- **The private key.** Whoever holds it is the server: clients send it their
+  registrations, and senders send it their notification requests.
+- **The data volume.** It holds every registered device token, unencrypted.
+  Restrict access to it and to its backups.
+- **Access to gorush.** The server calls `<gorush-url>/api/push` without any
+  authentication, so anyone who can reach that endpoint can send notifications to
+  device tokens they know. Allow only the push servers to reach gorush (for
+  example by source IP), and add every new server to that list.
+
+`.env`, the data volume and the gorush allowlist are the only places that need
+protection; the compose file and the image hold no secrets.
+
+### If a key leaks
+
+Replacing the server does not revoke the old key:
+
+- clients store the servers they registered with and keep using them;
+- registrations have no expiry;
+- a client moves to new servers only when a new app version tells it to.
+
+So a leaked key stays a working server identity for every client that registered
+with it, until those clients update. To contain a leak:
+
+1. Rotate to new keys as described below, as an urgent release.
+2. If the server's machine itself was compromised, remove it from the gorush
+   allowlist, so it cannot send notifications.
+3. Shut the old server down and destroy its data volume once clients have updated.
+
 ## Rotating keys
 
-A new key is a new server: it starts with an empty database, and clients must be
-told its public key in a release.
+A new key is a new server: it starts with an empty database, and clients learn
+its public key only from a release.
 
-1. Generate new keys and start the new servers **next to** the old ones.
-2. Put the new public keys into `defaultPushNotificationServers` in
-   [`params/cluster.go`](../../params/cluster.go) and ship a release.
-   Note that a client falls back to the default list only when it has no servers
-   stored, so the release must also replace the default servers already stored by
-   existing installations.
-3. Keep the old servers running while old app versions are in use. During this
+1. Generate new keys and start the new servers **next to** the old ones, with the
+   same gorush.
+2. In status-go, put the new public keys into `defaultPushNotificationServers` in
+   [`params/cluster.go`](../../params/cluster.go).
+3. In the same release, move existing installations to the new servers. A client
+   falls back to the default list only when it has no servers stored, so without
+   this step everyone who already registered stays on the old servers. status-go
+   does not do this yet.
+4. Ship the app with that status-go. The app does not pass a push server list of
+   its own (`pushFleetsConfigFilePath`), so `params/cluster.go` is the only source.
+5. Keep the old servers running while old app versions are in use. During this
    time old and new clients still reach each other: a sender queries a topic
    derived from the recipient's key, and whichever server holds the recipient's
    registration answers.
-4. Shut the old servers down once their traffic is low.
+6. Shut the old servers down once their traffic is low.
 
 ## Exit codes
 
