@@ -199,8 +199,11 @@ func buildTxForPath(path *routes.Path, pathProcessors map[string]pathprocessor.P
 	}
 
 	// ENS release and set-pubkey call the registrar and the name's resolver, not the token contract.
-	if (path.ProcessorName == pathProcessorCommon.ProcessorENSReleaseName ||
-		path.ProcessorName == pathProcessorCommon.ProcessorENSPublicKeyName) && path.UsedContractAddress != nil {
+	if path.ProcessorName == pathProcessorCommon.ProcessorENSReleaseName ||
+		path.ProcessorName == pathProcessorCommon.ProcessorENSPublicKeyName {
+		if path.UsedContractAddress == nil {
+			return nil, fmt.Errorf("%s: missing ENS contract address", path.ProcessorName)
+		}
 		toContractAddr := types.Address(*path.UsedContractAddress)
 		sendArgs.To = &toContractAddr
 		sendArgs.ToContractAddress = toContractAddr

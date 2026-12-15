@@ -227,3 +227,23 @@ func TestENSTxTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestENSTxWithoutContractAddressFails(t *testing.T) {
+	snt := common.HexToAddress("0x744d70FDBE2Ba4CF95131626614a1763DF805B9E")
+	for _, name := range []string{pathprocessorcommon.ProcessorENSPublicKeyName, pathprocessorcommon.ProcessorENSReleaseName} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			processor := mockpathprocessor.NewMockPathProcessor(ctrl)
+			path := &routes.Path{
+				ProcessorName: name,
+				FromChain:     &params.Network{ChainID: 1, EIP1559Enabled: true},
+				ToChain:       &params.Network{ChainID: 1},
+				FromToken:     &tokentypes.Token{Token: &tokenlist.Token{Address: snt}},
+			}
+
+			_, err := buildTxForPath(path, map[string]pathprocessor.PathProcessor{name: processor}, map[uint64]int64{},
+				gethtypes.LatestSignerForChainID(common.Big1), &pathprocessor.ProcessorInputParams{})
+			require.Error(t, err, "a tx to the request's own address would succeed without touching ENS")
+		})
+	}
+}
