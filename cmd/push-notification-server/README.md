@@ -113,6 +113,32 @@ docker compose up -d
 
 `.env` holds the private key: keep it readable only by the deploy user.
 
+### gorush
+
+The push servers need a gorush that holds the Apple and Google credentials. If
+there is none, run it with the `gorush` profile on **one** host:
+
+```sh
+mkdir gorush-keys
+cp AuthKey_XXXXXXXXXX.p8 gorush-keys/apns.p8      # Apple push key (.p8)
+cp firebase-service-account.json gorush-keys/firebase.json
+# .env: APNS_KEY_ID, APNS_TEAM_ID, and GORUSH_URL=http://gorush:8088
+docker compose --profile gorush up -d
+```
+
+- `apns.p8`, `APNS_KEY_ID` and `APNS_TEAM_ID` come from the Apple Developer account
+  that publishes the app (Certificates, Identifiers & Profiles → Keys).
+- `firebase.json` is a service account key of the Firebase project of the Android app.
+- gorush 1.23 has no authentication on `/api/push`, and the push servers send none.
+  Its port is published on `GORUSH_BIND` (default `127.0.0.1`). For push servers on
+  other hosts, set it to a private address and let only those hosts reach it; they
+  use `GORUSH_URL=http://<that address>:8088`.
+- `GORUSH_IOS_ENABLED` / `GORUSH_ANDROID_ENABLED` turn a platform off when its key
+  is missing; gorush refuses to start with both off.
+- `http://<gorush>:8088/healthz` answers 200 when gorush is up.
+- gorush keeps no state and uses about 10 MB of memory, so running one per host for
+  redundancy works too; the cost is a copy of the Apple and Google keys on every host.
+
 ### Checking a deployment
 
 ```sh
@@ -126,7 +152,8 @@ failure, so it can run as the last deploy step. It takes about a minute.
 
 A pass shows that the key in `PUSH_SERVER_PUBLIC_KEY` belongs to the running
 server, that the server is connected to the fleet, and that it stores
-registrations. It does not send anything to gorush.
+registrations. It does not send anything to gorush, so it does not check the Apple
+and Google credentials either.
 
 ## Data
 
