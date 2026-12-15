@@ -4,11 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
+	"go.uber.org/zap"
 
 	eth "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethTypes "github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/status-im/status-go/internal/db/sqlite"
@@ -18,6 +22,7 @@ import (
 	"github.com/status-im/status-go/pkg/services/wallet/requests"
 	pathProcessorCommon "github.com/status-im/status-go/pkg/services/wallet/router/pathprocessor/common"
 	"github.com/status-im/status-go/pkg/services/wallet/router/routes"
+	"github.com/status-im/status-go/pkg/services/wallet/thirdparty/activity/alchemy"
 	tokenTypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
 	"github.com/status-im/status-go/pkg/services/wallet/wallettypes"
 )
@@ -126,6 +131,10 @@ func getSentEntriesByIDs(ctx context.Context, deps FilterDependencies, txIDs []O
 		return nil, fmt.Errorf("failed to convert entry data to entries: %w", err)
 	}
 
+	if err := applyReceivedSwapAmounts(ctx, deps.db, entries); err != nil {
+		logutils.ZapLogger().Warn("failed to read received swap amounts, keeping the quotes", zap.Error(err))
+	}
+
 	// Build the result map using ChainID-Hash-Address key format
 	result := make(map[string]Entry)
 	for _, entry := range entries {
@@ -136,6 +145,40 @@ func getSentEntriesByIDs(ctx context.Context, deps FilterDependencies, txIDs []O
 	}
 
 	return result, nil
+}
+
+// applyReceivedSwapAmounts replaces the quoted amountIn of swaps with what the fetched transfers show was received.
+func applyReceivedSwapAmounts(ctx context.Context, db *sql.DB, entries []Entry) error {
+	var swaps []*Entry
+	var hashes []string
+	chainIDSet := make(map[wCommon.ChainID]struct{})
+	for i := range entries {
+		e := &entries[i]
+		if e.activityType != ac.SwapAT || e.transaction == nil || e.recipient == nil ||
+			e.tokenIn == nil || e.tokenIn.TokenType != ac.Erc20 {
+			continue
+		}
+		swaps = append(swaps, e)
+		hashes = append(hashes, e.transaction.Hash.Hex())
+		chainIDSet[e.transaction.ChainID] = struct{}{}
+	}
+	if len(swaps) == 0 {
+		return nil
+	}
+
+	transfers, err := getFetchedTransfers(ctx, db, slices.Collect(maps.Keys(chainIDSet)), hashes)
+	if err != nil {
+		return err
+	}
+
+	for _, e := range swaps {
+		ofRecipient := transfers[e.transaction.ChainID][*e.recipient]
+		received := alchemy.ReceivedErc20Amount(ofRecipient, e.transaction.Hash, *e.recipient, e.tokenIn.Address)
+		if received.Sign() > 0 {
+			e.amountIn = (*hexutil.Big)(received)
+		}
+	}
+	return nil
 }
 
 func rowsToSentEntryData(rows *sql.Rows) ([]*sentEntryDataV2, error) {
