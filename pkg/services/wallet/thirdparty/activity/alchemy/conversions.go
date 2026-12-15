@@ -1,6 +1,7 @@
 package alchemy
 
 import (
+	"math/big"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -276,6 +277,28 @@ func makeBridgeThirdpartyActivityEntry(outbound Transfer, chainID uint64) thirdp
 		BlockNumber:     (*hexutil.Big)(outbound.BlockNum.Int),
 		TxStatus:        ac.Success,
 	}
+}
+
+// ReceivedErc20Amount sums the token transfers of the transaction to recipient; a transfer stored twice counts once.
+func ReceivedErc20Amount(transfers []Transfer, hash common.Hash, recipient common.Address, token common.Address) *big.Int {
+	total := new(big.Int)
+	counted := make(map[string]struct{})
+	for _, t := range transfers {
+		if t.Hash != hash || t.Category != TransferCategoryErc20 ||
+			t.ToAddress == nil || *t.ToAddress != recipient ||
+			t.RawContract.Address == nil || *t.RawContract.Address != token ||
+			t.RawContract.Value == nil || t.RawContract.Value.Int == nil {
+			continue
+		}
+		if t.UniqueID != "" {
+			if _, ok := counted[t.UniqueID]; ok {
+				continue
+			}
+			counted[t.UniqueID] = struct{}{}
+		}
+		total.Add(total, t.RawContract.Value.Int)
+	}
+	return total
 }
 
 func groupTransfersByHash(transfers []Transfer) map[common.Hash][]Transfer {

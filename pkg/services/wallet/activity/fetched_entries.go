@@ -47,32 +47,9 @@ func getFetchedEntriesByIDs(ctx context.Context, deps FilterDependencies, txIDs 
 		chainIDs = append(chainIDs, chainID)
 	}
 
-	q := sq.Select("e.transfer", "e.chain_id", "e.address").
-		From("fetched_alchemy_transfers e").
-		Where(sq.And{
-			sq.Eq{"e.chain_id": chainIDs},
-			sq.Eq{"e.hash": hashStrings}})
-
-	query, args, err := q.ToSql()
+	transfersMap, err := getFetchedTransfers(ctx, deps.db, chainIDs, hashStrings)
 	if err != nil {
-		return nil, fmt.Errorf("failed to build fetched entries query: %w", err)
-	}
-
-	stmt, err := deps.db.Prepare(query)
-	if err != nil {
-		return nil, fmt.Errorf("failed to prepare fetched entries query: %w", err)
-	}
-	defer stmt.Close()
-
-	rows, err := stmt.QueryContext(ctx, args...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query fetched entries: %w", err)
-	}
-	defer rows.Close()
-
-	transfersMap, err := rowsToTransfersGrouped(rows)
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert rows to transfers: %w", err)
+		return nil, err
 	}
 
 	result := make(map[string]Entry)
@@ -94,6 +71,38 @@ func getFetchedEntriesByIDs(ctx context.Context, deps FilterDependencies, txIDs 
 	}
 
 	return result, nil
+}
+
+// getFetchedTransfers returns the stored transfers of the given transactions grouped by chainId and then by address
+func getFetchedTransfers(ctx context.Context, db *sql.DB, chainIDs []wCommon.ChainID, hashStrings []string) (map[wCommon.ChainID]map[eth.Address][]alchemy.Transfer, error) {
+	q := sq.Select("e.transfer", "e.chain_id", "e.address").
+		From("fetched_alchemy_transfers e").
+		Where(sq.And{
+			sq.Eq{"e.chain_id": chainIDs},
+			sq.Eq{"e.hash": hashStrings}})
+
+	query, args, err := q.ToSql()
+	if err != nil {
+		return nil, fmt.Errorf("failed to build fetched transfers query: %w", err)
+	}
+
+	stmt, err := db.Prepare(query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to prepare fetched transfers query: %w", err)
+	}
+	defer stmt.Close()
+
+	rows, err := stmt.QueryContext(ctx, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query fetched transfers: %w", err)
+	}
+	defer rows.Close()
+
+	transfersMap, err := rowsToTransfersGrouped(rows)
+	if err != nil {
+		return nil, fmt.Errorf("failed to convert rows to transfers: %w", err)
+	}
+	return transfersMap, nil
 }
 
 // rowsToTransfersGrouped returns transfers grouped by chainId and then by address
