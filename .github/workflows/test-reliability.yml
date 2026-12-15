@@ -49,7 +49,16 @@ jobs:
       run: docker build . --tag "statusgo-local" --build-arg "cache_id=${GITHUB_RUN_ID}"
 
     - name: Run environment
-      run: docker compose -f test/functional/docker-compose.anvil.yml -f ${{ matrix.config.docker_compose_file }} up --build --remove-orphans -d
+      run: |
+        compose_files="-f test/functional/docker-compose.anvil.yml -f test/functional/docker-compose.waku.yml -f ${{ matrix.config.docker_compose_file }}"
+        docker compose ${compose_files} up --build --remove-orphans -d
+        # status-backend reads the wakufleetconfig.json that wakufleet-scanner writes.
+        scanner_container_id=$(docker compose ${compose_files} ps -aq wakufleet-scanner)
+        scanner_exit_code=$(docker wait "${scanner_container_id}")
+        if [[ "${scanner_exit_code}" -ne 0 ]]; then
+          docker logs "${scanner_container_id}"
+          exit 1
+        fi
 
     - name: Run tests
       env:
@@ -62,8 +71,6 @@ jobs:
           --junit-xml=pytest_results.xml \
           --tb=short \
           --docker-image="statusgo-local" \
-          --waku-fleet=status.staging \
-          --waku-fleets-config="" \
           --logs-dir=test/functional/log \
           test/functional
 
