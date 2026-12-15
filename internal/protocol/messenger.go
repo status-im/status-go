@@ -2138,9 +2138,8 @@ func (m *Messenger) sendChatMessage(ctx context.Context, message *common.Message
 
 	ensName, err := m.settings.ENSName()
 	if err != nil {
-		return nil, err
-	}
-	if strings.HasSuffix(ensName, ".eth") {
+		m.logger.Warn("failed to read ENS name", zap.Error(err))
+	} else if strings.HasSuffix(ensName, ".eth") {
 		message.EnsName = ensName
 	}
 

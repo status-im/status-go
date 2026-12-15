@@ -11,6 +11,7 @@ import (
 
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/db/appdatabase"
+	"github.com/status-im/status-go/internal/protocol/common"
 	"github.com/status-im/status-go/internal/protocol/contacts"
 	"github.com/status-im/status-go/internal/protocol/ens"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
@@ -179,4 +180,23 @@ func (s *MessengerContactRequestSuite) TestOneToOneChatWithAnENSNameKeepsTheCont
 	s.Require().True(ok, "the verifier's result must find the contact")
 	s.Require().Equal("alice.eth", contact.EnsName)
 	s.Require().False(contact.ENSVerified)
+}
+
+func (s *MessengerContactRequestSuite) TestChatMessageIsSentWhenTheENSNameCannotBeRead() {
+	recipientKey, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+	chat := CreateOneToOneChat(crypto.PubkeyToHex(&recipientKey.PublicKey), &recipientKey.PublicKey, s.m.getTimesource())
+	s.Require().NoError(s.m.SaveChat(chat))
+	_, err = s.m.database.Exec(`ALTER TABLE settings RENAME COLUMN preferred_name TO preferred_name_unreadable`)
+	s.Require().NoError(err)
+	_, err = s.m.settings.ENSName()
+	s.Require().Error(err)
+
+	message := common.NewMessage()
+	message.ChatId = chat.ID
+	message.Text = "hello"
+	message.ContentType = protobuf.ChatMessage_TEXT_PLAIN
+	_, err = s.m.SendChatMessage(context.Background(), message)
+
+	s.Require().NoError(err, "the ENS name is optional metadata")
 }
