@@ -312,7 +312,8 @@ collect:
 }
 
 // applyResponses records the outcome of a round. Lookups that failed or did not
-// answer in time are retried with backoff; an answer from the chain is final.
+// answer in time are retried with backoff; a negative answer from the chain is retried
+// negativeAnswerRetries times, then final.
 // Records whose lookup never started are left as they are.
 func (v *Verifier) applyResponses(batch []*VerificationRecord, started map[string]bool, responses map[string]Response, now uint64) []*VerificationRecord {
 	records := make([]*VerificationRecord, 0, len(batch))
@@ -334,12 +335,16 @@ func (v *Verifier) applyResponses(batch []*VerificationRecord, started map[strin
 		default:
 			record.Verified = details.Verified
 			if !record.Verified {
-				// The chain answered: the name is not linked to this key. Retrying cannot change that.
-				record.VerificationRetries = maxRetries
+				// The chain answered that the name is not linked to this key. A registration or
+				// set-pubkey still being mined, or a lagging node, can change that soon.
+				record.VerificationRetries = max(record.VerificationRetries+1, maxRetries-negativeAnswerRetries)
 			}
 		}
 		record.VerifiedAt = now
 		record.CalculateNextRetry()
+		if answered && details.Error == nil && !record.Verified && !record.failedForGood() {
+			record.NextRetry = now + uint64(negativeAnswerRetryAfter.Seconds())
+		}
 
 		records = append(records, record)
 	}

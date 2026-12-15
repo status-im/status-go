@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/status-im/go-wallet-sdk/pkg/ethclient"
@@ -51,7 +52,7 @@ func TestApplyResponses(t *testing.T) {
 	require.Zero(t, verified.VerificationRetries)
 
 	require.False(t, mismatch.Verified)
-	require.Equal(t, maxRetries, mismatch.VerificationRetries, "a chain answer is final")
+	require.Equal(t, maxRetries-negativeAnswerRetries, mismatch.VerificationRetries, "a negative chain answer is retried a couple of times")
 
 	require.Equal(t, uint64(1), failed.VerificationRetries)
 	require.Equal(t, uint64(1), unanswered.VerificationRetries)
@@ -175,4 +176,23 @@ func TestVerifyENSNameOfUnregisteredNameIsFinal(t *testing.T) {
 
 	require.False(t, response.Verified)
 	require.NoError(t, response.Error)
+}
+
+func negativeAnswer(v *Verifier, record *VerificationRecord, now uint64) {
+	v.applyResponses([]*VerificationRecord{record}, map[string]bool{record.PublicKey: true},
+		map[string]Response{record.PublicKey: {Name: record.Name, PublicKeyString: record.PublicKey}}, now)
+}
+
+func TestNegativeChainAnswerIsRetriedSoonBeforeItIsFinal(t *testing.T) {
+	v := &Verifier{logger: zap.NewNop()}
+	record := &VerificationRecord{PublicKey: "0x01", Name: "alice.eth", Clock: 1}
+
+	for i, now := range []uint64{1000, 1600} {
+		negativeAnswer(v, record, now)
+		require.False(t, record.failedForGood(), "answer %d may race a registration still being mined", i+1)
+		require.Equal(t, now+uint64((10*time.Minute).Seconds()), record.NextRetry)
+	}
+
+	negativeAnswer(v, record, 2200)
+	require.True(t, record.failedForGood())
 }

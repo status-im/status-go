@@ -19,6 +19,14 @@ const (
 // we retry roughly for 17 hours after receiving the message 2^11 * 30
 const ENSBackoffTimeSec uint64 = 30
 
+// negativeAnswerRetries is how many times a name the chain reports as not linked
+// to the key is looked up again, negativeAnswerRetryAfter apart, before it fails
+// for good.
+const (
+	negativeAnswerRetries    uint64 = 2
+	negativeAnswerRetryAfter        = 10 * time.Minute
+)
+
 // recheckFinalAfter is how long a name that failed verification for good waits
 // before claiming it again gets it verified again.
 const recheckFinalAfter = 24 * time.Hour
