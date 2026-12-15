@@ -91,6 +91,58 @@ func (s *MessengerLocalBackupSuite) TestLocalBackupRestoresContactRequestText() 
 	s.Require().Equal(contactRequestText, notification.Message.Text)
 }
 
+func (s *MessengerLocalBackupSuite) TestLocalBackupRestoresOutgoingContactRequestNotification() {
+	sender := s.anotherMessenger()
+	restored := s.anotherMessenger()
+	recipient := s.newMessenger()
+	senderID := sender.myHexIdentity()
+	recipientID := recipient.myHexIdentity()
+	requestText := "hello from the sender"
+
+	err := sender.settings.SaveSetting(settings.MessagesBackupEnabled.GetReactName(), true)
+	s.Require().NoError(err)
+	response, err := sender.SendContactRequest(context.Background(), &requests.SendContactRequest{
+		ID:      recipientID,
+		Message: requestText,
+	})
+	s.Require().NoError(err)
+	s.Require().Len(response.ActivityCenterNotifications(), 1)
+	original := response.ActivityCenterNotifications()[0].Message
+	s.Require().NotNil(original)
+
+	backup, err := sender.ExportBackup()
+	s.Require().NoError(err)
+
+	for _, attempt := range []string{"first import", "re-import"} {
+		s.Run(attempt, func() {
+			s.Require().NoError(restored.ImportBackup(backup))
+			result, err := restored.ActivityCenterNotifications(ActivityCenterNotificationsRequest{
+				Limit:         10,
+				ActivityTypes: []ActivityCenterType{ActivityCenterNotificationTypeContactRequest},
+				ReadType:      ActivityCenterQueryParamsReadAll,
+			})
+			s.Require().NoError(err)
+			s.Require().Len(result.Notifications, 1)
+			notification := result.Notifications[0]
+			s.Equal(original.ID, notification.ID.String())
+			s.Equal(original.WhisperTimestamp, notification.Timestamp)
+			s.Equal(recipientID, notification.ChatID)
+			s.Equal(senderID, notification.Author)
+			s.True(notification.Read)
+			s.False(notification.Accepted)
+			s.False(notification.Dismissed)
+			s.Require().NotNil(notification.Message)
+			s.Equal(common.ContactRequestStatePending, notification.Message.ContactRequestState)
+			s.Equal(senderID, notification.Message.From)
+			s.Equal(requestText, notification.Message.Text)
+
+			message, err := restored.persistence.MessageByID(original.ID)
+			s.Require().NoError(err)
+			s.Equal(common.ContactRequestStatePending, message.ContactRequestState)
+		})
+	}
+}
+
 func (s *MessengerLocalBackupSuite) TestLocalBackup() {
 	// Create bob1
 	bob1 := s.anotherMessenger()
