@@ -21,5 +21,9 @@ func (e *VerificationRecord) CalculateNextRetry() {
 }
 
 func (e *VerificationRecord) Valid() bool {
-	return e.Name != "" && strings.HasSuffix(e.Name, ".eth") && e.Clock > 0
+	return e.Name != "" && len(e.Name) <= maxNameLength && strings.HasSuffix(e.Name, ".eth") && e.Clock > 0
+}
+
+func (e *VerificationRecord) failedForGood() bool {
+	return !e.Verified && e.VerificationRetries >= maxRetries
 }

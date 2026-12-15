@@ -252,22 +252,17 @@ func (m *Messenger) CreateOneToOneChat(request *requests.CreateOneToOneChat) (*M
 
 	ensName := request.ENSName
 	if ensName != "" {
-		clock := m.getTimesource().GetCurrentTime()
-		err := m.ensVerifier.ENSVerified(chatID, ensName, clock)
-		if err != nil {
-			return nil, err
-		}
 		contact, err := m.BuildContact(&requests.BuildContact{PublicKey: chatID})
 		if err != nil {
 			return nil, err
 		}
 
-		contact.EnsName = ensName
-		contact.ENSVerified = true
+		m.queueENSVerification(contact, ensName, m.getTimesource().GetCurrentTime())
 		err = m.persistence.SaveContact(contact, nil)
 		if err != nil {
 			return nil, err
 		}
+		m.allContacts.Store(contact.ID, contact)
 		response.Contacts = []*contacts.Contact{contact}
 	}
 

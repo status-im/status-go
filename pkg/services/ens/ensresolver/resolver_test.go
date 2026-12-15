@@ -41,6 +41,9 @@ type fakeChain struct {
 
 	universalResolver func(data []byte) ([]byte, error)
 	registryResolvers map[common.Hash]common.Address
+	registryOwners    map[common.Hash]common.Address
+	wrappedOwners     map[common.Hash]common.Address
+	registryErr       error
 	registryCalls     int
 }
 
@@ -58,13 +61,27 @@ func (f *fakeChain) CallContract(_ context.Context, call ethereum.CallMsg, _ *bi
 		return nil, err
 	}
 
+	nameWrapperAddr, err := NameWrapperContractAddress(testChainID)
+	if err != nil {
+		return nil, err
+	}
+
 	switch *call.To {
 	case universalResolverAddr:
 		return f.universalResolver(call.Data)
 	case ensRegistryAddress:
 		f.registryCalls++
+		if f.registryErr != nil {
+			return nil, f.registryErr
+		}
 		node := common.BytesToHash(call.Data[4:])
+		if bytes.HasPrefix(call.Data, ensRegistryMethods.Methods["owner"].ID) {
+			return common.LeftPadBytes(f.registryOwners[node].Bytes(), 32), nil
+		}
 		return common.LeftPadBytes(f.registryResolvers[node].Bytes(), 32), nil
+	case nameWrapperAddr:
+		node := common.BytesToHash(call.Data[4:])
+		return common.LeftPadBytes(f.wrappedOwners[node].Bytes(), 32), nil
 	case testPublicResolver:
 		return publicResolverAnswer(call.Data)
 	}
@@ -154,4 +171,94 @@ func TestStatusUsernameWithoutRegistryResolverKeepsUniversalResolverError(t *tes
 
 	_, err := newTestResolver(chain).AddressOf(context.Background(), testChainID, testStatusUsername)
 	require.ErrorIs(t, err, errUnreachableName)
+}
+
+func universalResolverAnswering(t *testing.T, method string, resolverAddr common.Address, values ...interface{}) func([]byte) ([]byte, error) {
+	return func([]byte) ([]byte, error) {
+		record, err := ensRecordMethods.Methods[method].Outputs.Pack(values...)
+		if err != nil {
+			return nil, err
+		}
+		return universalResolverABI(t).Methods["resolve"].Outputs.Pack(record, resolverAddr)
+	}
+}
+
+func TestChatKeyFromPubkeyRecord(t *testing.T) {
+	require.Equal(t, "", chatKeyFromPubkeyRecord([32]byte{}, [32]byte{}))
+	require.Equal(t, "0x04"+testPubkeyX.Hex()[2:]+testPubkeyY.Hex()[2:], chatKeyFromPubkeyRecord(testPubkeyX, testPubkeyY))
+
+	var x [32]byte
+	x[31] = 1
+	require.Equal(t, "0x04"+common.Hash(x).Hex()[2:]+common.Hash{}.Hex()[2:], chatKeyFromPubkeyRecord(x, [32]byte{}))
+}
+
+func TestPublicKeyOfNameWithoutChatKeyIsEmpty(t *testing.T) {
+	chain := &fakeChain{universalResolver: universalResolverAnswering(t, "pubkey", testPublicResolver, [32]byte{}, [32]byte{})}
+
+	pubkey, err := newTestResolver(chain).PublicKeyOf(context.Background(), testChainID, "alice.eth")
+	require.NoError(t, err)
+	require.Empty(t, pubkey)
+}
+
+func TestResolverIsReadFromRegistryBeforeUniversalResolver(t *testing.T) {
+	const username = "alice.eth"
+	readOnlyWrapper := common.HexToAddress("0x394d8eb4a4fdf599384deab25f31d111d755c398")
+	chain := &fakeChain{
+		universalResolver: universalResolverAnswering(t, "addr", readOnlyWrapper, testAccount),
+		registryResolvers: registryWith(username),
+	}
+
+	resolverAddr, err := newTestResolver(chain).Resolver(context.Background(), testChainID, username)
+	require.NoError(t, err)
+	require.Equal(t, testPublicResolver, *resolverAddr)
+}
+
+func TestResolverFallsBackToUniversalResolverForNamesUnknownToRegistry(t *testing.T) {
+	v2Resolver := common.HexToAddress("0x086b5a8efe7d765282d0eeb7f837e8f1c56a4ff5")
+	chain := &fakeChain{universalResolver: universalResolverAnswering(t, "addr", v2Resolver, testAccount)}
+
+	resolverAddr, err := newTestResolver(chain).Resolver(context.Background(), testChainID, "alice.eth")
+	require.NoError(t, err)
+	require.Equal(t, v2Resolver, *resolverAddr)
+}
+
+func TestResolverDoesNotFallBackWhenRegistryIsUnreachable(t *testing.T) {
+	readOnlyWrapper := common.HexToAddress("0x394d8eb4a4fdf599384deab25f31d111d755c398")
+	chain := &fakeChain{
+		universalResolver: universalResolverAnswering(t, "addr", readOnlyWrapper, testAccount),
+		registryErr:       errors.New("rpc unavailable"),
+	}
+
+	_, err := newTestResolver(chain).Resolver(context.Background(), testChainID, "alice.eth")
+	require.Error(t, err)
+}
+
+func TestOwnerOfUnwrappedNameIsRegistryOwner(t *testing.T) {
+	const username = "alice.eth"
+	chain := &fakeChain{registryOwners: map[common.Hash]common.Address{walletCommon.NameHash(username): testAccount}}
+
+	owner, err := newTestResolver(chain).OwnerOf(context.Background(), testChainID, username)
+	require.NoError(t, err)
+	require.Equal(t, testAccount, *owner)
+}
+
+func TestOwnerOfWrappedNameIsNameWrapperOwner(t *testing.T) {
+	const username = "alice.eth"
+	nameWrapperAddr, err := NameWrapperContractAddress(testChainID)
+	require.NoError(t, err)
+	node := walletCommon.NameHash(username)
+	chain := &fakeChain{
+		registryOwners: map[common.Hash]common.Address{node: nameWrapperAddr},
+		wrappedOwners:  map[common.Hash]common.Address{node: testAccount},
+	}
+
+	owner, err := newTestResolver(chain).OwnerOf(context.Background(), testChainID, username)
+	require.NoError(t, err)
+	require.Equal(t, testAccount, *owner)
+}
+
+func TestOwnerOfUnknownNameIsZeroAddress(t *testing.T) {
+	owner, err := newTestResolver(&fakeChain{}).OwnerOf(context.Background(), testChainID, "alice.eth")
+	require.NoError(t, err)
+	require.Equal(t, common.Address{}, *owner)
 }

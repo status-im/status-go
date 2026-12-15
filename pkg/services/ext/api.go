@@ -1127,10 +1127,6 @@ func (api *PublicAPI) EmojiReactionsByChatIDMessageID(chatID string, messageID s
 	return api.service.messenger.EmojiReactionsByChatIDMessageID(chatID, messageID)
 }
 
-func (api *PublicAPI) EnsVerified(pk, ensName string) error {
-	return api.service.messenger.ENSVerified(pk, ensName)
-}
-
 func (api *PublicAPI) FetchCommunity(request *protocol.FetchCommunityRequest) (*communities.Community, error) {
 	return api.service.messenger.FetchCommunity(request)
 }

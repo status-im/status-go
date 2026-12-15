@@ -100,14 +100,16 @@ const processedSDSMessageRetention = 30 * 24 * time.Hour
 // because installations are managed by the user.
 type Messenger struct {
 	// The backend session the messenger runs in; its signals are sent in it.
-	signalSession             signal.Session
-	config                    *config
-	identity                  *ecdsa.PrivateKey
-	signer                    communities.MessageSigner
-	messaging                 *messaging.API
-	sender                    *common.MessageSender
-	persistence               *sqlitePersistence
-	ensVerifier               *ens.Verifier
+	signalSession signal.Session
+	config        *config
+	identity      *ecdsa.PrivateKey
+	signer        communities.MessageSigner
+	messaging     *messaging.API
+	sender        *common.MessageSender
+	persistence   *sqlitePersistence
+	ensVerifier   *ens.Verifier
+	// ensMu serializes changes to a contact's claimed ENS name with applying verdicts to it.
+	ensMu                     sync.Mutex
 	pushNotificationClient    *pushnotificationclient.Client
 	pushNotificationServer    PushNotificationServer
 	communitiesManager        *communities.Manager
@@ -679,6 +681,10 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 
 	var ensSubscription chan []*ens.VerificationRecord
 	if m.ensVerifier != nil {
+		m.ensVerifier.SetPriority(func(publicKey string) bool {
+			contact, ok := m.allContacts.Load(publicKey)
+			return ok && contact.Added()
+		})
 		ensSubscription = m.ensVerifier.Subscribe()
 
 		// Subscribe
@@ -1342,6 +1348,8 @@ func (m *Messenger) handleEncryptionLayerSubscriptions(subscriptions *types.Encr
 }
 
 func (m *Messenger) handleENSVerified(records []*ens.VerificationRecord) {
+	m.ensMu.Lock()
+	defer m.ensMu.Unlock()
 	var contacts []*contacts.Contact
 	for _, record := range records {
 		m.logger.Info("handling record", zap.Any("record", record))
@@ -1350,18 +1358,25 @@ func (m *Messenger) handleENSVerified(records []*ens.VerificationRecord) {
 			m.logger.Info("contact not found")
 			continue
 		}
+		if contact.EnsName != record.Name {
+			// The contact has since claimed another name.
+			continue
+		}
+		if contact.ENSVerified == record.Verified {
+			continue
+		}
 
 		contact.ENSVerified = record.Verified
-		contact.EnsName = record.Name
 		contacts = append(contacts, contact)
 	}
 
 	m.logger.Info("handled records", zap.Any("contacts", contacts))
-	if len(contacts) != 0 {
-		if err := m.persistence.SaveContacts(contacts); err != nil {
-			m.logger.Error("failed to save contacts", zap.Error(err))
-			return
-		}
+	if len(contacts) == 0 {
+		return
+	}
+	if err := m.persistence.SaveContacts(contacts); err != nil {
+		m.logger.Error("failed to save contacts", zap.Error(err))
+		return
 	}
 
 	m.PublishMessengerResponse(&MessengerResponse{Contacts: contacts})
@@ -2124,6 +2139,13 @@ func (m *Messenger) sendChatMessage(ctx context.Context, message *common.Message
 	}
 
 	message.DisplayName = displayName
+
+	ensName, err := m.settings.ENSName()
+	if err != nil {
+		m.logger.Warn("failed to read ENS name", zap.Error(err))
+	} else if strings.HasSuffix(ensName, ".eth") {
+		message.EnsName = ensName
+	}
 
 	ctx, span := m.tracer.Start(ctx, "Messenger.sendChatMessage",
 		oteltrace.WithAttributes(

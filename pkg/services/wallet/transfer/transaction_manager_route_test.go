@@ -17,6 +17,8 @@ import (
 	pathprocessorcommon "github.com/status-im/status-go/pkg/services/wallet/router/pathprocessor/common"
 	mockpathprocessor "github.com/status-im/status-go/pkg/services/wallet/router/pathprocessor/mock"
 	"github.com/status-im/status-go/pkg/services/wallet/router/routes"
+	"github.com/status-im/status-go/pkg/services/wallet/token/tokenlist"
+	tokentypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
 	"github.com/status-im/status-go/pkg/services/wallet/wallettypes"
 )
 
@@ -187,4 +189,61 @@ func TestBuildSwapMainTxAfterApproval(t *testing.T) {
 	require.Len(t, signingDetails.Hashes, 1)
 	require.Equal(t, signingDetails.Hashes[0], tm.routerTransactions[0].TxData.HashToSign)
 	require.Equal(t, types.Hash{1}, tm.routerTransactions[0].ApprovalTxData.SentHash, "the placed approval is untouched")
+}
+
+func TestENSTxTarget(t *testing.T) {
+	snt := common.HexToAddress("0x744d70FDBE2Ba4CF95131626614a1763DF805B9E")
+	ensContract := common.HexToAddress("0xF29100983E058B709F3D539b0c765937B804AC15")
+
+	for _, tc := range []struct {
+		processor string
+		token     common.Address
+		expected  common.Address
+	}{
+		{pathprocessorcommon.ProcessorENSPublicKeyName, snt, ensContract},
+		{pathprocessorcommon.ProcessorENSPublicKeyName, common.Address{}, ensContract},
+		{pathprocessorcommon.ProcessorENSReleaseName, snt, ensContract},
+		{pathprocessorcommon.ProcessorENSRegisterName, snt, snt},
+	} {
+		t.Run(tc.processor+"/"+tc.token.Hex(), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			processor := mockpathprocessor.NewMockPathProcessor(ctrl)
+			path := &routes.Path{
+				ProcessorName:       tc.processor,
+				FromChain:           &params.Network{ChainID: 1, EIP1559Enabled: true},
+				ToChain:             &params.Network{ChainID: 1},
+				FromToken:           &tokentypes.Token{Token: &tokenlist.Token{Address: tc.token}},
+				UsedContractAddress: &ensContract,
+			}
+			processor.EXPECT().BuildTransactionV2(gomock.Any(), int64(-1)).DoAndReturn(
+				func(sendArgs *wallettypes.SendTxArgs, _ int64) (*gethtypes.Transaction, uint64, error) {
+					require.Equal(t, types.Address(tc.expected), *sendArgs.To)
+					return gethtypes.NewTx(&gethtypes.DynamicFeeTx{}), 0, nil
+				})
+
+			_, err := buildTxForPath(path, map[string]pathprocessor.PathProcessor{tc.processor: processor}, map[uint64]int64{},
+				gethtypes.LatestSignerForChainID(common.Big1), &pathprocessor.ProcessorInputParams{})
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestENSTxWithoutContractAddressFails(t *testing.T) {
+	snt := common.HexToAddress("0x744d70FDBE2Ba4CF95131626614a1763DF805B9E")
+	for _, name := range []string{pathprocessorcommon.ProcessorENSPublicKeyName, pathprocessorcommon.ProcessorENSReleaseName} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			processor := mockpathprocessor.NewMockPathProcessor(ctrl)
+			path := &routes.Path{
+				ProcessorName: name,
+				FromChain:     &params.Network{ChainID: 1, EIP1559Enabled: true},
+				ToChain:       &params.Network{ChainID: 1},
+				FromToken:     &tokentypes.Token{Token: &tokenlist.Token{Address: snt}},
+			}
+
+			_, err := buildTxForPath(path, map[string]pathprocessor.PathProcessor{name: processor}, map[uint64]int64{},
+				gethtypes.LatestSignerForChainID(common.Big1), &pathprocessor.ProcessorInputParams{})
+			require.Error(t, err, "a tx to the request's own address would succeed without touching ENS")
+		})
+	}
 }

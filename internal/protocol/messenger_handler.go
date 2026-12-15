@@ -633,19 +633,7 @@ func (m *Messenger) HandleSyncInstallationContactV2(ctx context.Context, state *
 			contact.IsSyncing = false
 		}()
 
-		if message.EnsName != "" && contact.EnsName != message.EnsName {
-			contact.EnsName = message.EnsName
-			publicKey, err := contact.PublicKey()
-			if err != nil {
-				return err
-			}
-
-			err = m.ENSVerified(crypto.PubkeyToHex(publicKey), message.EnsName)
-			if err != nil {
-				contact.ENSVerified = false
-			}
-			contact.ENSVerified = true
-		}
+		m.claimENSName(contact, message.EnsName, m.getTimesource().GetCurrentTime())
 		contact.CustomizationColor = multiaccountscommon.IDToColorFallbackToBlue(message.CustomizationColor)
 		contact.LastUpdatedLocally = message.LastUpdatedLocally
 		contact.LocalNickname = message.LocalNickname
@@ -1258,9 +1246,10 @@ func (m *Messenger) HandleContactUpdate(ctx context.Context, state *ReceivedMess
 	}
 
 	if contact.LastUpdated < message.Clock {
-		if contact.EnsName != message.EnsName {
-			contact.EnsName = message.EnsName
-			contact.ENSVerified = false
+		if message.EnsName == "" {
+			m.withdrawENSName(contact, message.Clock)
+		} else {
+			m.claimENSName(contact, message.EnsName, message.Clock)
 		}
 
 		if len(message.DisplayName) != 0 {
@@ -2594,17 +2583,9 @@ func (m *Messenger) handleChatMessage(ctx context.Context, state *ReceivedMessag
 	// TODO(samyoul) remove storing of an updated reference pointer?
 	m.allChats.Store(chat.ID, chat)
 
-	if !isSyncMessage && receivedMessage.EnsName != "" {
-		oldRecord, err := m.ensVerifier.Add(contact.ID, receivedMessage.EnsName, receivedMessage.Clock)
-		if err != nil {
-			m.logger.Warn("failed to verify ENS name", zap.Error(err))
-		} else if oldRecord == nil {
-			// If oldRecord is nil, a new verification process will take place
-			// so we reset the record
-			contact.ENSVerified = false
-			state.ModifiedContacts.Store(contact.ID, true)
-			state.AllContacts.Store(contact.ID, contact)
-		}
+	if !isSyncMessage && m.claimENSName(contact, receivedMessage.EnsName, receivedMessage.Clock) {
+		state.ModifiedContacts.Store(contact.ID, true)
+		state.AllContacts.Store(contact.ID, contact)
 	}
 
 	if !isSyncMessage && contact.DisplayName != receivedMessage.DisplayName && len(receivedMessage.DisplayName) != 0 {

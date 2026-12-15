@@ -440,10 +440,7 @@ func (m *Messenger) addContact(ctx context.Context,
 	}
 
 	if ensName != "" {
-		err := m.ensVerifier.ENSVerified(pubKey, ensName, clock)
-		if err != nil {
-			return nil, err
-		}
+		m.queueENSVerification(contact, ensName, clock)
 	}
 	if err := m.addENSNameToContact(contact); err != nil {
 		return nil, err
@@ -1277,7 +1274,6 @@ func (m *Messenger) BuildContact(request *requests.BuildContact) (*contacts.Cont
 		}
 
 		if request.ENSName != "" {
-			contact.ENSVerified = true
 			contact.EnsName = request.ENSName
 		}
 

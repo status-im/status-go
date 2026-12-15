@@ -19,6 +19,7 @@ import (
 	"github.com/status-im/status-go/internal/contracts/snt"
 	mock_ethclient "github.com/status-im/status-go/internal/rpc/chain/ethclient/mock/client/ethclient"
 	mock_rpcclient "github.com/status-im/status-go/internal/rpc/mock/client"
+	"github.com/status-im/status-go/params"
 	walletCommon "github.com/status-im/status-go/pkg/services/wallet/common"
 )
 
@@ -228,4 +229,19 @@ func TestENSRegisterProcessor_EstimateGas(t *testing.T) {
 		_, err := processor.EstimateGas(params, []byte{0x01})
 		assert.Error(t, err)
 	})
+}
+
+func TestENSProcessorsAvailableOnSameChains(t *testing.T) {
+	processors := []PathProcessor{
+		NewENSRegisterProcessor(nil, nil, nil),
+		NewENSReleaseProcessor(nil, nil, nil),
+		NewENSPublicKeyProcessor(nil, nil, nil),
+	}
+	for _, chainID := range []uint64{walletCommon.EthereumMainnet, walletCommon.EthereumSepolia, walletCommon.AnvilMainnet} {
+		for _, processor := range processors {
+			available, err := processor.AvailableFor(ProcessorInputParams{FromChain: &params.Network{ChainID: chainID}})
+			require.NoError(t, err)
+			assert.True(t, available, "%s on chain %d", processor.Name(), chainID)
+		}
+	}
 }

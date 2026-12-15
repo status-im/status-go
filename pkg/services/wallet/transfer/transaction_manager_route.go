@@ -180,8 +180,6 @@ func buildTxForPath(path *routes.Path, pathProcessors map[string]pathprocessor.P
 			if path.ProcessorName == pathProcessorCommon.ProcessorTransferName ||
 				path.ProcessorName == pathProcessorCommon.ProcessorStickersBuyName ||
 				path.ProcessorName == pathProcessorCommon.ProcessorENSRegisterName ||
-				path.ProcessorName == pathProcessorCommon.ProcessorENSReleaseName ||
-				path.ProcessorName == pathProcessorCommon.ProcessorENSPublicKeyName ||
 				path.ProcessorName == pathProcessorCommon.ProcessorERC721Name ||
 				path.ProcessorName == pathProcessorCommon.ProcessorERC1155Name {
 				// TODO: update functions from `TransactorIface` to use `ToContractAddress` (as an address of the contract a transaction should be sent to)
@@ -198,6 +196,17 @@ func buildTxForPath(path *routes.Path, pathProcessors map[string]pathprocessor.P
 			sendArgs.To = &toContractAddr
 			sendArgs.ToContractAddress = toContractAddr
 		}
+	}
+
+	// ENS release and set-pubkey call the registrar and the name's resolver, not the token contract.
+	if path.ProcessorName == pathProcessorCommon.ProcessorENSReleaseName ||
+		path.ProcessorName == pathProcessorCommon.ProcessorENSPublicKeyName {
+		if path.UsedContractAddress == nil {
+			return nil, fmt.Errorf("%s: missing ENS contract address", path.ProcessorName)
+		}
+		toContractAddr := types.Address(*path.UsedContractAddress)
+		sendArgs.To = &toContractAddr
+		sendArgs.ToContractAddress = toContractAddr
 	}
 
 	builtTx, usedNonce, err := pathProcessors[path.ProcessorName].BuildTransactionV2(sendArgs, lastUsedNonce)
