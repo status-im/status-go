@@ -1882,22 +1882,16 @@ func (m *Messenger) sendToPairedDevices(ctx context.Context, spec common.RawMess
 }
 
 func (m *Messenger) dispatchPairInstallationMessage(ctx context.Context, spec common.RawMessage) (common.RawMessage, error) {
-	var err error
-	var id []byte
-
-	id, err = m.sender.SendPairInstallation(ctx, &m.identity.PublicKey, spec)
-
-	if err != nil {
-		return spec, err
-	}
-	spec.ID = cryptotypes.EncodeHex(id)
-	spec.SendCount++
-	err = m.persistence.SaveRawMessage(&spec)
-	if err != nil {
-		return spec, err
+	spec.ResendType = common.ResendTypeRawMessage
+	spec.ResendMethod = common.ResendMethodSendPairInstallation
+	spec.BeforeDispatch = func(message *common.RawMessage) error {
+		message.BeforeDispatch = nil
+		_, err := m.UpsertRawMessageToWatch(message)
+		return err
 	}
 
-	return spec, nil
+	_, err := m.sender.SendPairInstallation(ctx, &m.identity.PublicKey, &spec)
+	return spec, err
 }
 
 func (m *Messenger) dispatchMessage(ctx context.Context, rawMessage common.RawMessage) (common.RawMessage, error) {
