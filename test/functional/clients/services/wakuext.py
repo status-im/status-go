@@ -575,17 +575,18 @@ class WakuextService(Service):
         response = self.rpc_request("chatThreadSummariesByParentMessageIDs", params)
         return response
 
-    def start_thread_from_new_message(self, chat_id: str, message: str, thread_name: str):
-        params = [
-            {
-                "message": {
-                    "chatId": chat_id,
-                    "text": message,
-                    "contentType": MessageContentType.TEXT_PLAIN.value,
-                },
-                "threadName": thread_name,
-            }
-        ]
+    def start_thread_from_new_message(self, chat_id: str, message: str, thread_name: str, image_paths: list[str] | None = None):
+        payload = {
+            "message": {
+                "chatId": chat_id,
+                "text": message,
+                "contentType": MessageContentType.TEXT_PLAIN.value,
+            },
+            "threadName": thread_name,
+        }
+        if image_paths:
+            payload["imagePaths"] = image_paths
+        params = [payload]
         response = self.rpc_request("startThreadFromNewMessage", params)
         return response
 
