@@ -322,3 +322,25 @@ func TestConfirmedReleaseKeepsThePreferredNameWhenTheTestnetSettingCannotBeRead(
 
 	require.Equal(t, "alice.stateofus.eth", preferredName(t, s))
 }
+
+func TestConfirmedReleaseOfPreferredNameGoesThroughTheSettingsChangePath(t *testing.T) {
+	s, cleanup := setupTestService(t)
+	defer cleanup()
+	recordSyncs(s)
+	s.handleWalletEvent(statusChangedOn(t, 1, sendtype.ENSRegister, "alice", "", ac.Success))
+	s.handleWalletEvent(statusChangedOn(t, 1, sendtype.ENSSetPubKey, "bob.eth", "", ac.Success))
+	require.NoError(t, s.settings.SaveSettingField(settings.PreferredName, "alice.stateofus.eth"))
+	changes := s.settings.SubscribeToChanges()
+	for len(s.settings.SyncQueue) > 0 {
+		<-s.settings.SyncQueue
+	}
+
+	s.handleWalletEvent(statusChangedOn(t, 1, sendtype.ENSRelease, "alice", "", ac.Success))
+
+	change := <-changes
+	require.Equal(t, settings.PreferredName.GetReactName(), change.GetReactName(), "the messenger updates the self contact from this")
+	require.Equal(t, "bob.eth", change.Value)
+	synced := <-s.settings.SyncQueue
+	require.Equal(t, settings.PreferredName.GetReactName(), synced.GetReactName(), "paired devices get the change from this")
+	require.Equal(t, "bob.eth", synced.Value)
+}
