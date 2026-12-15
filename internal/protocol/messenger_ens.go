@@ -47,3 +47,17 @@ func (m *Messenger) claimENSName(contact *contacts.Contact, ensName string, cloc
 	m.queueENSVerificationLocked(contact, ensName, clock)
 	return contact.EnsName != name || contact.ENSVerified != verified
 }
+
+// withdrawENSName handles a contact that no longer claims an ENS name.
+func (m *Messenger) withdrawENSName(contact *contacts.Contact, clock uint64) {
+	m.ensMu.Lock()
+	defer m.ensMu.Unlock()
+	contact.EnsName = ""
+	contact.ENSVerified = false
+	if m.ensVerifier == nil {
+		return
+	}
+	if err := m.ensVerifier.WithdrawClaim(contact.ID, clock); err != nil {
+		m.logger.Warn("failed to withdraw ENS name", zap.Error(err))
+	}
+}

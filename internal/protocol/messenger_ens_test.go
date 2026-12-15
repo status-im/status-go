@@ -224,3 +224,25 @@ func (s *MessengerContactRequestSuite) TestENSVerdictAndANewClaimDoNotRace() {
 	}
 	<-done
 }
+
+func (s *MessengerContactRequestSuite) TestContactUpdateWithoutENSNameWithdrawsTheClaim() {
+	persistence := ens.NewPersistence(s.m.database)
+	key, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+	contact, err := contacts.BuildContactFromPublicKey(&key.PublicKey)
+	s.Require().NoError(err)
+	_, err = persistence.AddRecord(ens.VerificationRecord{PublicKey: contact.ID, Name: "alice.eth", Clock: 100}, 0)
+	s.Require().NoError(err)
+	s.Require().NoError(updateRecords(persistence, []*ens.VerificationRecord{{PublicKey: contact.ID, Name: "alice.eth", Clock: 100, Verified: true}}))
+	contact.EnsName, contact.ENSVerified, contact.LastUpdated = "alice.eth", true, 100
+	s.m.allContacts.Store(contact.ID, contact)
+
+	state := s.m.buildMessageState()
+	state.CurrentMessageState = &CurrentMessageState{Contact: contact, PublicKey: &key.PublicKey}
+	s.Require().NoError(s.m.HandleContactUpdate(context.Background(), state, &protobuf.ContactUpdate{Clock: 200}, nil))
+
+	s.Require().Empty(contact.EnsName)
+	record, err := persistence.GetVerifiedRecord(contact.ID)
+	s.Require().NoError(err)
+	s.Require().Nil(record, "the name must not come back after a restart")
+}

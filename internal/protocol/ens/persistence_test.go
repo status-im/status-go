@@ -87,3 +87,27 @@ func TestGetENSToBeVerified(t *testing.T) {
 	require.Equal(t, updatedName, toBeVerified[0].Name)
 	require.Equal(t, pk, toBeVerified[0].PublicKey)
 }
+
+func TestWithdrawClaimKeepsANewerClaim(t *testing.T) {
+	p := newTestPersistence(t)
+	_, err := p.AddRecord(VerificationRecord{PublicKey: "0x01", Name: "alice.eth", Clock: 100}, 0)
+	require.NoError(t, err)
+
+	require.NoError(t, p.WithdrawClaim("0x01", 50))
+	due, err := p.GetENSToBeVerified(1)
+	require.NoError(t, err)
+	require.Len(t, due, 1, "an older withdrawal leaves the claim")
+
+	require.NoError(t, p.WithdrawClaim("0x01", 200))
+	due, err = p.GetENSToBeVerified(1)
+	require.NoError(t, err)
+	require.Empty(t, due)
+}
+
+func newTestPersistence(t *testing.T) *Persistence {
+	db, err := testutils.SetupTestMemorySQLDB(appdatabase.DbInitializer{})
+	require.NoError(t, err)
+	require.NoError(t, sqlite.Migrate(db))
+	t.Cleanup(func() { _ = db.Close() })
+	return NewPersistence(db)
+}

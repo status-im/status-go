@@ -81,6 +81,10 @@ func (v *Verifier) GetVerifiedRecord(pk string) (*VerificationRecord, error) {
 	return v.persistence.GetVerifiedRecord(pk)
 }
 
+func (v *Verifier) WithdrawClaim(pk string, clock uint64) error {
+	return v.persistence.WithdrawClaim(pk, clock)
+}
+
 func (v *Verifier) Add(pk, ensName string, clock uint64) (*VerificationRecord, error) {
 	record := VerificationRecord{PublicKey: pk, Name: ensName, Clock: clock}
 	return v.persistence.AddRecord(record, uint64(v.timesource.Now().Unix()))

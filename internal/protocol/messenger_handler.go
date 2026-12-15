@@ -1239,8 +1239,7 @@ func (m *Messenger) HandleContactUpdate(ctx context.Context, state *ReceivedMess
 
 	if contact.LastUpdated < message.Clock {
 		if message.EnsName == "" {
-			contact.EnsName = ""
-			contact.ENSVerified = false
+			m.withdrawENSName(contact, message.Clock)
 		} else {
 			m.claimENSName(contact, message.EnsName, message.Clock)
 		}

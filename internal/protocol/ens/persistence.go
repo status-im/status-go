@@ -139,3 +139,9 @@ func (p *Persistence) GetVerifiedRecord(publicKey string) (*VerificationRecord, 
 	return nil, err
 
 }
+
+// WithdrawClaim drops the name a contact claimed before clock.
+func (p *Persistence) WithdrawClaim(publicKey string, clock uint64) error {
+	_, err := p.db.Exec(`DELETE FROM ens_verification_records WHERE public_key = ? AND clock < ?`, publicKey, clock)
+	return err
+}
