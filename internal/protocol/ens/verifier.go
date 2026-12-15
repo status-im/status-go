@@ -253,30 +253,26 @@ func (v *Verifier) verify(ctx context.Context, rpcEndpoint, contractAddress stri
 
 	// Buffered so that lookups finishing after the timeout never block.
 	results := make(chan Response, len(batch))
+	// Slots are taken here, in batch order, so contacts' lookups start first.
 	lookupSlots := make(chan struct{}, maxConcurrentLookups)
-	var startedMu sync.Mutex
 	started := make(map[string]bool, len(batch))
+dispatch:
 	for _, r := range batch {
+		select {
+		case lookupSlots <- struct{}{}:
+		case <-ctx.Done():
+			break dispatch
+		case <-v.quit:
+			return nil
+		}
 		v.logger.Debug("verifying ens name", zap.Any("record", r))
+		started[r.PublicKey] = true
 		info := Details{PublicKeyString: r.PublicKey[2:], Name: r.Name}
 		v.quitWg.Add(1)
 		go func() {
 			defer panics.LogOnPanic()
 			defer v.quitWg.Done()
-			select {
-			case lookupSlots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			case <-v.quit:
-				return
-			}
 			defer func() { <-lookupSlots }()
-			if ctx.Err() != nil {
-				return
-			}
-			startedMu.Lock()
-			started[r.PublicKey] = true
-			startedMu.Unlock()
 			results <- v.verifyENSName(ctx, info, ethClient)
 		}()
 	}
@@ -294,9 +290,7 @@ collect:
 		}
 	}
 
-	startedMu.Lock()
 	records := v.applyResponses(batch, started, responses, uint64(now))
-	startedMu.Unlock()
 
 	updated, err := v.persistence.UpdateRecords(records)
 	if err != nil {

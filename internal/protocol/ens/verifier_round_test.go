@@ -358,3 +358,46 @@ func updateRecords(p *Persistence, records []*VerificationRecord) error {
 	}
 	return err
 }
+
+func TestVerifyRoundStartsContactsLookupsFirst(t *testing.T) {
+	db, err := testutils.SetupTestMemorySQLDB(appdatabase.DbInitializer{})
+	require.NoError(t, err)
+	require.NoError(t, sqlite.Migrate(db))
+	defer db.Close()
+
+	var names, keys []string
+	pubkeys := map[string]string{}
+	for i := 0; i < 7; i++ {
+		name := fmt.Sprintf("stall%d.eth", i)
+		key, err := crypto.GenerateKey()
+		require.NoError(t, err)
+		raw := crypto.FromECDSAPub(&key.PublicKey)
+		names = append(names, name)
+		keys = append(keys, "0x"+hex.EncodeToString(raw))
+		pubkeys[name] = hex.EncodeToString(raw[1:])
+	}
+	contacts := map[string]bool{keys[4]: true, keys[5]: true, keys[6]: true}
+	node := newStallingENSNode(t, pubkeys, names)
+	defer node.Close()
+
+	v := New(zap.NewNop(), fixedTime{time.Unix(1000, 0)}, db, node.server.URL, "")
+	v.batchTimeout = 200 * time.Millisecond
+	v.SetPriority(func(publicKey string) bool { return contacts[publicKey] })
+	for i, name := range names {
+		_, err := v.Add(keys[i], name, 1)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, v.verify(t.Context(), node.server.URL, ""))
+	require.NoError(t, v.Stop())
+
+	started := map[string]bool{}
+	for _, key := range keys {
+		var retries uint64
+		require.NoError(t, db.QueryRow(`SELECT verification_retries FROM ens_verification_records WHERE public_key = ?`, key).Scan(&retries))
+		if retries > 0 {
+			started[key] = true
+		}
+	}
+	require.Equal(t, contacts, started, "the lookup slots go to contacts first")
+}
