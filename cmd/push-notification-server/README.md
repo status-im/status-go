@@ -23,6 +23,14 @@ its **public key** and reach it through the Waku network.
 A server is identified by its key, not by the machine it runs on: moving the key
 to another machine moves the server.
 
+## Status's own servers
+
+Status runs its servers with Ansible in
+[status-im/infra-push-notify](https://github.com/status-im/infra-push-notify): one
+host per data center, each with its own gorush and push server, keys in Vault. The
+[docker compose project](#deploy-with-docker-compose) below is for anyone else
+running a server, and for checking a build locally.
+
 ## Build
 
 ```sh
@@ -85,6 +93,9 @@ docker run -d --name push-01 \
 Pass the key through `STATUS_GO_NODE_KEY` rather than `-identity`, so it does not
 show in the process list.
 
+The image has no `/data` directory: without a volume there the server exits with
+code 7.
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `-identity` | — | Private key in hex. `STATUS_GO_NODE_KEY` is used when empty. |
@@ -97,9 +108,12 @@ show in the process list.
 | `-quic-port` | `30304` | libp2p QUIC (UDP) port. |
 | `-log-level` | `INFO` | `ERROR`, `WARN`, `INFO` or `DEBUG`. |
 | `-log-no-color` | `false` | Plain log output. |
-| `-sentry` | `false` | Report panics to Sentry. |
+| `-sentry` | `false` | Report panics to Sentry, at the DSN in `SENTRY_DSN_STATUS_GO`. |
 
 The server must join the same fleet as the clients it serves.
+
+With `-sentry` and no `SENTRY_DSN_STATUS_GO`, Sentry stays off and the server runs
+normally; a malformed DSN makes it panic at start.
 
 ## Deploy with docker compose
 
@@ -138,6 +152,24 @@ docker compose --profile gorush up -d
 - `http://<gorush>:8088/healthz` answers 200 when gorush is up.
 - gorush keeps no state and uses about 10 MB of memory, so running one per host for
   redundancy works too; the cost is a copy of the Apple and Google keys on every host.
+- One gorush can serve several push servers, for example an old and a new key on
+  the same host during a [rotation](#rotating-keys). Each push server needs its own
+  key, data volume and port.
+
+#### Development builds
+
+Apple has two gateways: production, for App Store, TestFlight and ad-hoc builds,
+and sandbox, for builds installed from Xcode. A device token works with one of them
+only, and a gorush instance sends to one only (`APNS_PRODUCTION`). So production
+servers cannot notify an app installed from Xcode; that needs a separate push server
+whose gorush has `APNS_PRODUCTION=false`.
+
+The bundle ID is not a reason for a separate server. The app registers with its
+bundle ID as the topic, gorush passes it on, and one `.p8` key covers every app of
+the team. On Android, one service account covers every app of its Firebase project.
+
+The app has no way yet to point a development build at such a server: it uses the
+list in `params/cluster.go` and does not pass `pushFleetsConfigFilePath`.
 
 ### Checking a deployment
 
@@ -164,8 +196,10 @@ opens the same files:
   keys, access tokens);
 - `<installation-id>-wallet.db`: an unused wallet database the messenger requires.
 
-Keep the directory on a persistent volume. If it is lost, registered devices stop
-getting notifications until each client registers again.
+Keep the directory on a persistent volume. If it is lost, the server starts empty
+with the same key. The app registers again on every login and when its device token
+changes, so the database fills up again as users open the app; until then they get
+no notifications. Backups are optional.
 
 The databases are **not encrypted** (empty password), so restrict access to the
 volume: it holds every registered device token.
@@ -236,8 +270,9 @@ its public key only from a release.
    does not do this yet.
 4. Ship the app with that status-go. The app does not pass a push server list of
    its own (`pushFleetsConfigFilePath`), so `params/cluster.go` is the only source.
-5. Keep the old servers running while old app versions are in use. During this
-   time old and new clients still reach each other: a sender queries a topic
+5. Keep the old servers running while clients still use them: without step 3 that
+   includes every installation made before the release, updated or not. During
+   this time old and new clients still reach each other: a sender queries a topic
    derived from the recipient's key, and whichever server holds the recipient's
    registration answers.
 6. Shut the old servers down once their traffic is low.
@@ -252,6 +287,6 @@ its public key only from a release.
 | 4 | Messaging failed to start |
 | 5 | Database migration failed |
 | 6 | Messenger could not be created |
-| 7 | Database could not be created |
+| 7 | Database could not be created, for example a missing `-data-dir` |
 | 8 | Push notification server failed to start |
 | 9 | Messenger failed to start |
