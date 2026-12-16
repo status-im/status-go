@@ -107,9 +107,7 @@ func TestRequestAccountsSwitchChainAndSendTransactionFlow(t *testing.T) {
 	assert.Equal(t, commands.FormatAccountAddressToResponse(accountAddress), response)
 
 	// Send transaction
-	mockedChainClient := mock_client.NewMockClientInterface(state.mockCtrl)
-	mockedChainClient.EXPECT().PendingNonceAt(gomock.Any(), common.Address(accountAddress)).Times(1).Return(uint64(10), nil)
-	state.ethClientGetter.EXPECT().EthClient(uint64(1)).AnyTimes().Return(mockedChainClient, nil)
+	state.nonceGetter.EXPECT().NextNonce(gomock.Any(), gomock.Any(), uint64(1), accountAddress).Times(1).Return(uint64(10), nil)
 	state.feeManager.EXPECT().SuggestedFees(gomock.Any(), uint64(1), common.Address(accountAddress)).Times(1).Return(
 		&fees.SuggestedFees{
 			GasPrice:       big.NewInt(1),

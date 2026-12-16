@@ -37,6 +37,7 @@ func NewService(
 	logger *zap.Logger,
 	db *sql.DB,
 	ethClientGetter chainutils.EthClientGetter,
+	nonceGetter chainutils.NonceGetter,
 	feeManager chainutils.FeeManager,
 	nm *networks.Manager,
 	config *Config) *Service {
@@ -44,6 +45,7 @@ func NewService(
 		logger:          logger,
 		db:              db,
 		ethClientGetter: ethClientGetter,
+		nonceGetter:     nonceGetter,
 		feeManager:      feeManager,
 		nm:              nm,
 		config:          config,
@@ -58,6 +60,7 @@ type Service struct {
 	logger          *zap.Logger
 	db              *sql.DB
 	ethClientGetter chainutils.EthClientGetter
+	nonceGetter     chainutils.NonceGetter
 	feeManager      chainutils.FeeManager
 	nm              *networks.Manager
 

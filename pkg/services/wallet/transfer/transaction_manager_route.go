@@ -31,13 +31,34 @@ func (tm *TransactionManager) ClearLocalRouterTransactionsData() {
 	tm.routerTransactions = nil
 }
 
-func (tm *TransactionManager) ApprovalPlacedForPath(pathProcessorName string) bool {
+func (tm *TransactionManager) ApprovalPlacedForPath(path *routes.Path) bool {
+	return tm.SentApprovalNonceForPath(path) != nil
+}
+
+// SentApprovalNonceForPath returns nil if the path's approval isn't sent.
+func (tm *TransactionManager) SentApprovalNonceForPath(path *routes.Path) *hexutil.Uint64 {
 	for _, desc := range tm.routerTransactions {
-		if desc.RouterPath.ProcessorName == pathProcessorName && desc.IsApprovalPlaced() {
-			return true
+		if desc.RouterPath.PathIdentity() == path.PathIdentity() && desc.IsApprovalPlaced() {
+			nonce := hexutil.Uint64(desc.ApprovalTxData.Tx.Nonce())
+			return &nonce
 		}
 	}
-	return false
+	return nil
+}
+
+// checkNonceFree refuses a suggested nonce that was taken since.
+func (tm *TransactionManager) checkNonceFree(chainID uint64, from types.Address, nonce *hexutil.Uint64, chosenByUser bool) error {
+	if nonce == nil || chosenByUser {
+		return nil
+	}
+	free, err := tm.transactor.IsNonceFree(chainID, from, uint64(*nonce))
+	if err != nil {
+		return err
+	}
+	if !free {
+		return ErrNonceTaken
+	}
+	return nil
 }
 
 func (tm *TransactionManager) anySwapPath(pred func(*wallettypes.RouterTransactionDetails) bool) bool {
@@ -64,10 +85,8 @@ func (tm *TransactionManager) TxPlacedForSwap() bool {
 func (tm *TransactionManager) getOrInitDetailsForPath(path *routes.Path) *wallettypes.RouterTransactionDetails {
 	for _, desc := range tm.routerTransactions {
 		if desc.RouterPath.PathIdentity() == path.PathIdentity() {
-			if walletCommon.IsProcessorSwap(desc.RouterPath.ProcessorName) {
-				// since the path is re-evaluated for swap after approval tx is placed we need to use the latest path
-				desc.RouterPath = path
-			}
+			// the path may have changed since, e.g. its fees or nonce, or it was re-evaluated after the approval
+			desc.RouterPath = path
 			return desc
 		}
 	}
@@ -225,9 +244,9 @@ func buildTxForPath(path *routes.Path, pathProcessors map[string]pathprocessor.P
 
 // checkGasEstimatesFresh refuses a route whose gas estimate for a tx built now is older than
 // GasEstimateMaxAge. An approval-pending path is checked on its approval only.
-func checkGasEstimatesFresh(route routes.Route, approvalPlaced func(processorName string) bool, now time.Time) (*routes.Path, error) {
+func checkGasEstimatesFresh(route routes.Route, approvalPlaced func(path *routes.Path) bool, now time.Time) (*routes.Path, error) {
 	for _, path := range route {
-		approvalPending := path.ApprovalRequired && !approvalPlaced(path.ProcessorName)
+		approvalPending := path.ApprovalRequired && !approvalPlaced(path)
 		if !path.GasEstimateFresh(approvalPending, now) {
 			return path, ErrRouteGasEstimateExpired
 		}
@@ -237,9 +256,9 @@ func checkGasEstimatesFresh(route routes.Route, approvalPlaced func(processorNam
 
 // checkGasCoversEstimates refuses a route that would sign a tx with less gas than the current
 // estimate; an out-of-gas tx still burns its fee.
-func checkGasCoversEstimates(route routes.Route, approvalPlaced func(processorName string) bool) (*routes.Path, error) {
+func checkGasCoversEstimates(route routes.Route, approvalPlaced func(path *routes.Path) bool) (*routes.Path, error) {
 	for _, path := range route {
-		approvalPending := path.ApprovalRequired && !approvalPlaced(path.ProcessorName)
+		approvalPending := path.ApprovalRequired && !approvalPlaced(path)
 		if approvalPending && path.ApprovalGasAmount < path.EstimatedApprovalGasAmount {
 			return path, ErrGasBelowEstimate
 		}
@@ -301,7 +320,10 @@ func (tm *TransactionManager) BuildTransactionsFromRoute(route routes.Route, pat
 		txDetails := tm.getOrInitDetailsForPath(path)
 
 		// always check for approval tx first for the path and build it if needed
-		if path.ApprovalRequired && !tm.ApprovalPlacedForPath(path.ProcessorName) {
+		if path.ApprovalRequired && !txDetails.IsApprovalPlaced() {
+			if err = tm.checkNonceFree(path.FromChain.ChainID, accFrom.Address, path.ApprovalTxNonce, path.ApprovalTxNonceChosen); err != nil {
+				return nil, path.FromChain.ChainID, path.ToChain.ChainID, err
+			}
 			txDetails.ApprovalTxData, err = buildApprovalTxForPath(tm.transactor, path, processorInputParams.FromAddr, usedNonces, signer)
 			if err != nil {
 				return nil, path.FromChain.ChainID, path.ToChain.ChainID, err
@@ -312,6 +334,10 @@ func (tm *TransactionManager) BuildTransactionsFromRoute(route routes.Route, pat
 			if walletCommon.IsProcessorSwap(path.ProcessorName) {
 				continue
 			}
+		}
+
+		if err = tm.checkNonceFree(path.FromChain.ChainID, accFrom.Address, path.TxNonce, path.TxNonceChosen); err != nil {
+			return nil, path.FromChain.ChainID, path.ToChain.ChainID, err
 		}
 
 		// build tx for the path
@@ -427,6 +453,7 @@ func (tm *TransactionManager) SendRouterTransactions(ctx context.Context) (trans
 			var response *responses.RouterSentTransaction
 			response, err = addSignatureAndSendTransaction(tm.transactor, desc.ApprovalTxData, true, desc.RouterPath.ProcessorName)
 			if err != nil {
+				err = nonceTakenError(err, desc.RouterPath.ApprovalTxNonceChosen, len(transactions) > 0)
 				return
 			}
 
@@ -442,6 +469,7 @@ func (tm *TransactionManager) SendRouterTransactions(ctx context.Context) (trans
 			var response *responses.RouterSentTransaction
 			response, err = addSignatureAndSendTransaction(tm.transactor, desc.TxData, false, desc.RouterPath.ProcessorName)
 			if err != nil {
+				err = nonceTakenError(err, desc.RouterPath.TxNonceChosen, len(transactions) > 0)
 				return
 			}
 

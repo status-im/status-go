@@ -43,7 +43,7 @@ func NewAPI(s *Service) *API {
 	c := commands.NewClientSideHandler(s.db, getWC)
 
 	// Transactions and signing
-	r.Register("eth_sendTransaction", commands.NewSendTransactionCommand(s.db, s.ethClientGetter, s.feeManager, c))
+	r.Register("eth_sendTransaction", commands.NewSendTransactionCommand(s.db, s.ethClientGetter, s.nonceGetter, s.feeManager, c))
 	r.Register("personal_sign", commands.NewSignCommand(s.db, c))
 	r.Register("eth_signTypedData_v4", commands.NewSignCommand(s.db, c))
 

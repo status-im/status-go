@@ -41,6 +41,7 @@ type Path struct {
 
 	TxPackedData    []byte          // Packed data for the transaction
 	TxNonce         *hexutil.Uint64 // Nonce for the transaction
+	TxNonceChosen   bool            `json:"-"` // By the user, not suggested
 	TxGasPrice      *hexutil.Big    // Gas price for the transaction (in base unit of the chain eg. WEI for ETH or BNB)
 	TxGasFeeMode    fees.GasFeeMode // Gas fee mode for the transaction
 	TxMaxFeesPerGas *hexutil.Big    // Max fees per gas (determined by client via GasFeeMode, in base unit of the chain eg. WEI for ETH or BNB)
@@ -57,10 +58,12 @@ type Path struct {
 	TxL1Fee *hexutil.Big // L1 fee for the transaction - used for for transactions placed on L2 chains (in base unit of the chain eg. WEI for ETH or BNB)
 
 	ApprovalRequired        bool            // Is approval required for the transaction
+	SentApprovalNonce       *hexutil.Uint64 `json:"-"` // Nonce of the approval if it is already sent
 	ApprovalAmountRequired  *hexutil.Big    // Amount required for the approval transaction
 	ApprovalContractAddress *common.Address // Address of the contract that will be used for the approval transaction, the same as UsedContractAddress. We can remove this field and use UsedContractAddress instead.
 	ApprovalPackedData      []byte          // Packed data for the approval transaction
 	ApprovalTxNonce         *hexutil.Uint64 // Nonce for the transaction
+	ApprovalTxNonceChosen   bool            `json:"-"` // By the user, not suggested
 	ApprovalGasPrice        *hexutil.Big    // Gas price for the approval transaction (in base unit of the chain eg. WEI for ETH or BNB)
 	ApprovalGasFeeMode      fees.GasFeeMode // Gas fee mode for the approval transaction
 	ApprovalMaxFeesPerGas   *hexutil.Big    // Max fees per gas (determined by client via GasFeeMode, in base unit of the chain eg. WEI for ETH or BNB)
@@ -129,6 +132,8 @@ func (p *Path) Copy() *Path {
 		TxEstimatedTime:            p.TxEstimatedTime,
 		RouteExecutionDuration:     p.RouteExecutionDuration,
 		ApprovalRequired:           p.ApprovalRequired,
+		TxNonceChosen:              p.TxNonceChosen,
+		ApprovalTxNonceChosen:      p.ApprovalTxNonceChosen,
 		ApprovalGasFeeMode:         p.ApprovalGasFeeMode,
 		ApprovalGasAmount:          p.ApprovalGasAmount,
 		ApprovalEstimatedTime:      p.ApprovalEstimatedTime,
@@ -212,6 +217,11 @@ func (p *Path) Copy() *Path {
 
 	if p.SuggestedMaxPriorityFee != nil {
 		newPath.SuggestedMaxPriorityFee = (*hexutil.Big)(big.NewInt(0).Set(p.SuggestedMaxPriorityFee.ToInt()))
+	}
+
+	if p.SentApprovalNonce != nil {
+		sentApprovalNonce := *p.SentApprovalNonce
+		newPath.SentApprovalNonce = &sentApprovalNonce
 	}
 
 	if p.SuggestedTxNonce != nil {

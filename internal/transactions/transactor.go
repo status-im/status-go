@@ -7,9 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
+	"net"
+	"regexp"
+	"sync"
 	"time"
 
+	"github.com/afex/hystrix-go/hystrix"
 	"go.uber.org/zap"
 
 	"github.com/ethereum/go-ethereum"
@@ -21,6 +26,7 @@ import (
 	"github.com/status-im/status-go/internal/accounts-management/generator"
 	"github.com/status-im/status-go/internal/crypto"
 	types "github.com/status-im/status-go/internal/crypto/types"
+	"github.com/status-im/status-go/internal/healthmanager/provider_errors"
 	"github.com/status-im/status-go/internal/logutils"
 	"github.com/status-im/status-go/internal/rpc"
 	"github.com/status-im/status-go/pkg/services/wallet/bigint"
@@ -36,10 +42,32 @@ const (
 	defaultGas = 90000
 
 	ValidSignatureSize = 65
+
+	// The network may drop a transaction we sent, so its nonce counts as taken only this long.
+	takenNonceMaxAge = time.Hour
+
+	// The same for a nonce that a node refused.
+	refusedNonceMaxAge = 10 * time.Minute
+)
+
+// Nodes word these errors differently.
+var (
+	replacementRefusedRegexp = regexp.MustCompile(`(?i)replacement transaction underpriced|could not replace existing tx|ReplacementNotAllowed`)
+	nonceTooLowRegexp        = regexp.MustCompile(`(?i)nonce too low`)
+	alreadyKnownRegexp       = regexp.MustCompile(`(?i)\balready ?known\b|\bknown transaction\b`)
 )
 
 // ErrInvalidSignatureSize is returned if a signature is not 65 bytes to avoid panic from go-ethereum
 var ErrInvalidSignatureSize = errors.New("signature size must be 65")
+
+// ErrNonceTaken means that a pending transaction already uses the nonce.
+var ErrNonceTaken = errors.New("nonce is taken by a pending transaction")
+
+type accountNonce struct {
+	chainID uint64
+	from    common.Address
+	nonce   uint64
+}
 
 type ErrBadNonce struct {
 	nonce         uint64
@@ -53,6 +81,7 @@ func (e *ErrBadNonce) Error() string {
 // Transactor is an interface that defines the methods for validating and sending transactions.
 type TransactorIface interface {
 	NextNonce(ctx context.Context, ethClientGetter rpc.EthClientGetter, chainID uint64, from types.Address) (uint64, error)
+	IsNonceFree(chainID uint64, from types.Address, nonce uint64) (bool, error)
 	EstimateGas(chainID uint64, from common.Address, to common.Address, value *big.Int, input []byte) (uint64, error)
 	SendTransactionWithChainID(chainID uint64, sendArgs wallettypes.SendTxArgs, lastUsedNonce int64, verifiedAccount *generator.Account) (hash types.Hash, nonce uint64, err error)
 	ValidateAndBuildTransaction(chainID uint64, sendArgs wallettypes.SendTxArgs, lastUsedNonce int64) (tx *gethtypes.Transaction, nonce uint64, err error)
@@ -71,6 +100,10 @@ type Transactor struct {
 	sendTxTimeout   time.Duration
 	rpcCallTimeout  time.Duration
 	logger          *zap.Logger
+
+	// when a node last refused the nonce
+	refusedNoncesMutex sync.Mutex
+	refusedNonces      map[accountNonce]time.Time
 }
 
 // NewTransactor returns a new Manager.
@@ -78,6 +111,7 @@ func NewTransactor() *Transactor {
 	return &Transactor{
 		sendTxTimeout: sendTxTimeout,
 		logger:        logutils.ZapLogger().Named("transactor"),
+		refusedNonces: make(map[accountNonce]time.Time),
 	}
 }
 
@@ -91,9 +125,68 @@ func (t *Transactor) SetEthClientGetter(ethClientGetter rpc.EthClientGetter, rpc
 	t.rpcCallTimeout = rpcCallTimeout
 }
 
+// NextNonce returns the first nonce that no pending transaction of ours uses.
 func (t *Transactor) NextNonce(ctx context.Context, ethClientGetter rpc.EthClientGetter, chainID uint64, from types.Address) (uint64, error) {
-	wrapper := newRPCWrapper(ethClientGetter, chainID)
-	return wrapper.PendingNonceAt(ctx, common.Address(from))
+	// some nodes, e.g. on Optimism, don't count pending transactions
+	nodeNonce, err := newRPCWrapper(ethClientGetter, chainID).PendingNonceAt(ctx, common.Address(from))
+	if err != nil {
+		return 0, err
+	}
+	return t.firstFreeNonce(chainID, from, nodeNonce, false)
+}
+
+// NextNonceAfter returns the first such nonce after used, without asking the node.
+func (t *Transactor) NextNonceAfter(chainID uint64, from types.Address, used uint64) (uint64, error) {
+	return t.firstFreeNonce(chainID, from, used+1, false)
+}
+
+// IsNonceFree tells if the nonce is neither mined nor used by a pending transaction of ours.
+func (t *Transactor) IsNonceFree(chainID uint64, from types.Address, nonce uint64) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), t.rpcCallTimeout)
+	defer cancel()
+	nodeNonce, err := newRPCWrapper(t.ethClientGetter, chainID).PendingNonceAt(ctx, common.Address(from))
+	if err != nil {
+		// not worth failing for, the node checks the nonce again when we send
+		t.logger.Warn("IsNonceFree: failed to get the node's nonce", zap.Uint64("chainID", chainID), zap.Error(err))
+	} else if nodeNonce > nonce {
+		return false, nil
+	}
+	free, err := t.firstFreeNonce(chainID, from, nonce, false)
+	return free == nonce, err
+}
+
+// firstFreeNonce skips nonces that are taken, with anyAge also the ones that count as free again.
+func (t *Transactor) firstFreeNonce(chainID uint64, from types.Address, start uint64, anyAge bool) (uint64, error) {
+	var pending map[uint64]time.Time
+	if t.pendingTracker != nil {
+		var err error
+		pending, err = t.pendingTracker.PendingNonces(wallet_common.ChainID(chainID), common.Address(from))
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	t.refusedNoncesMutex.Lock()
+	defer t.refusedNoncesMutex.Unlock()
+	for next := start; ; next++ {
+		sentAt, isPending := pending[next]
+		refusedAt, isRefused := t.refusedNonces[accountNonce{chainID, common.Address(from), next}]
+		// Abs: the clock may have been ahead when the transaction was sent
+		taken := isPending && (anyAge || time.Since(sentAt).Abs() < takenNonceMaxAge) ||
+			isRefused && (anyAge || time.Since(refusedAt) < refusedNonceMaxAge)
+		if !taken {
+			return next, nil
+		}
+	}
+}
+
+func (t *Transactor) markNonceRefused(chainID uint64, from types.Address, nonce uint64) {
+	t.refusedNoncesMutex.Lock()
+	defer t.refusedNoncesMutex.Unlock()
+	maps.DeleteFunc(t.refusedNonces, func(_ accountNonce, refusedAt time.Time) bool {
+		return time.Since(refusedAt) >= refusedNonceMaxAge
+	})
+	t.refusedNonces[accountNonce{chainID, common.Address(from), nonce}] = time.Now()
 }
 
 func (t *Transactor) EstimateGas(chainID uint64, from common.Address, to common.Address, value *big.Int, input []byte) (uint64, error) {
@@ -223,11 +316,47 @@ func (t *Transactor) StoreAndTrackPendingTx(txArgs *wallettypes.SendTxArgs, txWi
 	return t.pendingTracker.StoreAndTrackPendingTx(pTx)
 }
 
+// replacementRefused is false if a provider may have accepted the transaction, e.g. one that timed out.
+func replacementRefused(err error) bool {
+	return replacementRefusedRegexp.MatchString(err.Error()) && notAcceptedByAnyProvider(err)
+}
+
+func notAcceptedByAnyProvider(err error) bool {
+	switch wrapped := err.(type) { //nolint:errorlint // walks the error tree itself
+	case *net.OpError:
+		return wrapped.Op == "dial" // we never got connected
+	case interface{ Unwrap() []error }:
+		for _, inner := range wrapped.Unwrap() {
+			if !notAcceptedByAnyProvider(inner) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		if inner := wrapped.Unwrap(); inner != nil {
+			return notAcceptedByAnyProvider(inner)
+		}
+	}
+	return notAccepted(err)
+}
+
+// notAccepted is true for a provider that didn't get the transaction or rejected it for sure.
+func notAccepted(err error) bool {
+	return errors.Is(err, hystrix.ErrCircuitOpen) || errors.Is(err, hystrix.ErrMaxConcurrency) ||
+		provider_errors.IsRateLimitError(err) || provider_errors.IsNotAuthorizedError(err) || provider_errors.IsForbiddenError(err) ||
+		nonceTooLowRegexp.MatchString(err.Error()) || replacementRefusedRegexp.MatchString(err.Error())
+}
+
 func (t *Transactor) sendTransaction(rpcWrapper *rpcWrapper, txArgs *wallettypes.SendTxArgs, txWithSignature *gethtypes.Transaction) (hash types.Hash, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), t.rpcCallTimeout)
 	defer cancel()
 
-	if err := rpcWrapper.SendTransaction(ctx, txWithSignature); err != nil {
+	// already known: an earlier provider took it
+	if err := rpcWrapper.SendTransaction(ctx, txWithSignature); err != nil && !alreadyKnownRegexp.MatchString(err.Error()) {
+		if replacementRefused(err) {
+			t.markNonceRefused(rpcWrapper.chainID, txArgs.From, txWithSignature.Nonce())
+			return hash, fmt.Errorf("%w: %w", ErrNonceTaken, err)
+		}
 		return hash, err
 	}
 
@@ -261,13 +390,19 @@ func (t *Transactor) BuildTransactionWithSignature(chainID uint64, args walletty
 	defer cancel()
 
 	tx := t.buildTransaction(args)
-	expectedNonce, err := t.NextNonce(ctx, t.ethClientGetter, chainID, args.From)
+	nodeNonce, err := newRPCWrapper(t.ethClientGetter, chainID).PendingNonceAt(ctx, common.Address(args.From))
+	if err != nil {
+		return nil, err
+	}
+	// any age: the nonce may have been handed out a while ago
+	lastNonce, err := t.firstFreeNonce(chainID, args.From, nodeNonce, true)
 	if err != nil {
 		return nil, err
 	}
 
-	if tx.Nonce() != expectedNonce {
-		return nil, &ErrBadNonce{tx.Nonce(), expectedNonce}
+	// a nonce in between replaces our pending transaction
+	if tx.Nonce() < nodeNonce || tx.Nonce() > lastNonce {
+		return nil, &ErrBadNonce{tx.Nonce(), lastNonce}
 	}
 
 	txWithSignature, err := t.AddSignatureToTransaction(chainID, tx, sig)
