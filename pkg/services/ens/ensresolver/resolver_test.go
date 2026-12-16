@@ -51,6 +51,7 @@ type fakeChain struct {
 	registryCalls     int
 	ownerErr          error
 	ownerCalls        int
+	noHelper          bool
 }
 
 func (f *fakeChain) EthClient(uint64) (ethclient.EthClientInterface, error) {
@@ -89,6 +90,9 @@ func (f *fakeChain) CallContract(_ context.Context, call ethereum.CallMsg, _ *bi
 		return f.universalResolver(call.Data)
 	case universalHelperByChainID[testChainID]:
 		f.ownerCalls++
+		if f.noHelper {
+			return nil, nil
+		}
 		if f.ownerErr != nil {
 			return nil, f.ownerErr
 		}
@@ -319,4 +323,19 @@ func TestOwnerOfUnknownNameIsZeroAddress(t *testing.T) {
 	owner, err := newTestResolver(&fakeChain{}).OwnerOf(context.Background(), testChainID, "alice.eth")
 	require.NoError(t, err)
 	require.Equal(t, common.Address{}, *owner)
+}
+
+func TestOwnerOfFallsBackToRegistryWithoutHelperContract(t *testing.T) {
+	const username = "alice.eth"
+	chain := &fakeChain{noHelper: true, registryOwners: map[common.Hash]common.Address{walletCommon.NameHash(username): testAccount}}
+
+	owner, err := newTestResolver(chain).OwnerOf(context.Background(), testChainID, username)
+	require.NoError(t, err)
+	require.Equal(t, testAccount, *owner)
+}
+
+func TestUsesDefaultRegistry(t *testing.T) {
+	require.True(t, UsesDefaultRegistry(""))
+	require.True(t, UsesDefaultRegistry("0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e"))
+	require.False(t, UsesDefaultRegistry("0x5FbDB2315678afecb367f032d93F642f64180aa3"))
 }

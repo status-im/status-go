@@ -238,7 +238,7 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 		s.config.ShhextConfig.VerifyENSURL,
 		s.config.ShhextConfig.VerifyENSContractAddress,
 	)
-	if s.rpcClient != nil {
+	if s.rpcClient != nil && ensresolver.UsesDefaultRegistry(s.config.ShhextConfig.VerifyENSContractAddress) {
 		chatKeyResolver := ensresolver.NewEnsResolver(s.rpcClient)
 		ensVerifier.SetChatKeyResolver(func(ctx context.Context, name string) (string, error) {
 			return chatKeyResolver.PublicKeyOf(ctx, w_common.EthereumMainnet, name)

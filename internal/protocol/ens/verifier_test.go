@@ -255,3 +255,18 @@ func TestVerifyENSNameThroughChatKeyResolverNormalizesClaimedName(t *testing.T) 
 	require.True(t, response.Verified)
 	require.NoError(t, response.Error)
 }
+
+func TestVerifyENSNameThroughChatKeyResolverOfNonEthNameIsFinal(t *testing.T) {
+	generated, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	publicKey := hex.EncodeToString(crypto.FromECDSAPub(&generated.PublicKey))
+
+	v := &Verifier{logger: zap.NewNop()}
+	v.SetChatKeyResolver(func(context.Context, string) (string, error) {
+		t.Fatal("resolver called for a non-.eth name")
+		return "", nil
+	})
+	response := v.verifyENSName(t.Context(), Details{Name: "alice.xyz", PublicKeyString: publicKey}, nil)
+	require.False(t, response.Verified)
+	require.NoError(t, response.Error)
+}

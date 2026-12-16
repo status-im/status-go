@@ -44,6 +44,11 @@ var ensRegistryMethods = mustParseABI(ensRegistryABI)
 // source: https://docs.ens.domains/learn/deployments
 var ensRegistryAddress = common.HexToAddress("0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e")
 
+// UsesDefaultRegistry reports whether a configured ENS registry address is empty or the default one.
+func UsesDefaultRegistry(address string) bool {
+	return address == "" || common.HexToAddress(address) == ensRegistryAddress
+}
+
 var errNoRegistryResolver = errors.New("no resolver set in the ENS registry")
 
 func mustParseABI(definition string) abi.ABI {

@@ -289,7 +289,6 @@ func TestIsRevertOnlyCountsChainAnswers(t *testing.T) {
 	for _, err := range []error{
 		rpcError{3, "execution reverted: custom error"},
 		rpcError{-32000, "invalid opcode: INVALID"},
-		rpcError{-32000, "invalid opcode: opcode 0xc not defined"},
 		rpcError{-32000, "stack underflow (0 <=> 2)"},
 		rpcError{-32000, "stack limit reached 1024 (1023)"},
 		fmt.Errorf("provider: %w", rpcError{3, "reverted"}),
@@ -304,6 +303,7 @@ func TestIsRevertOnlyCountsChainAnswers(t *testing.T) {
 		rpcError{-32603, "internal error"},
 		rpcError{-32000, "header not found"},
 		rpcError{-32000, "invalid opcode: PUSH0"},
+		rpcError{-32000, "invalid opcode: opcode 0x5f not defined"},
 		fmt.Errorf("a.error: %w, b.error: %w", rpcError{-32005, "limit exceeded"}, errNoResponse),
 		fmt.Errorf("provider: %w", rpcError{429, "too many requests"}),
 		errNoResponse,

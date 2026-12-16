@@ -92,12 +92,8 @@ func isRevert(err error) bool {
 	if errors.As(err, &rpcErr) && rpcErr.ErrorCode() == revertCode {
 		return true
 	}
-	return provider_errors.IsVMError(err) || strings.Contains(err.Error(), undefinedOpcode)
+	return provider_errors.IsVMError(err)
 }
-
-// undefinedOpcode is how geth reports executing an opcode the chain doesn't define. Nodes
-// on outdated fork rules answer the same, so it isn't shared with the wallet client.
-const undefinedOpcode = "invalid opcode: opcode 0x"
 
 // ownResolver returns the resolver set on the name itself.
 func (e *EnsResolver) ownResolver(ctx context.Context, chainID uint64, username string) (common.Address, error) {
@@ -150,6 +146,9 @@ func (e *EnsResolver) v2Owner(ctx context.Context, chainID uint64, username stri
 	}
 	if err != nil {
 		return common.Address{}, err
+	}
+	if len(output) == 0 {
+		return common.Address{}, nil
 	}
 	values, err := universalHelperMethods.Unpack("findExactOwner", output)
 	if err != nil {
