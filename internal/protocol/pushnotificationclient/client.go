@@ -402,7 +402,9 @@ func (c *Client) addDefaultServers() ([]*PushNotificationServer, error) {
 
 	var dropped []*PushNotificationServer
 	for _, server := range currentServers {
-		if server.Type == ServerTypeDefault && !containsPublicKey(c.config.DefaultServers, server.PublicKey) {
+		// Type 0: the registration response used to overwrite the type, and the
+		// app adds no servers of its own, so such a server is a default one.
+		if server.Type != ServerTypeCustom && !containsPublicKey(c.config.DefaultServers, server.PublicKey) {
 			if err := c.persistence.DeleteServer(server.PublicKey); err != nil {
 				return nil, err
 			}

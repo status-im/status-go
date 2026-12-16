@@ -3,6 +3,7 @@ package pushnotificationclient
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"encoding/hex"
 	"math/rand"
 	"testing"
 	"testing/synctest"
@@ -193,6 +194,39 @@ func (s *ClientSuite) TestAddDefaultServersReplacesRetiredDefaults() {
 
 	s.requireStoredServers(append(custom, current...)...)
 	s.Require().Len(dropped, len(retired))
+}
+
+// Servers registered before the type was kept on the registration response
+// are stored with type 0.
+func (s *ClientSuite) TestAddDefaultServersReplacesUntypedServers() {
+	untyped := s.generateServerKeys(1)
+	current := s.generateServerKeys(1)
+	s.storeServers(0, untyped...)
+	s.client.config.DefaultServers = current
+
+	dropped, err := s.client.addDefaultServers()
+	s.Require().NoError(err)
+
+	s.requireStoredServers(current...)
+	s.Require().Len(dropped, 1)
+}
+
+func (s *ClientSuite) TestRegistrationResponseKeepsServerType() {
+	server := s.generateServerKeys(1)[0]
+	s.storeServers(ServerTypeDefault, server)
+	requestID := []byte{0xaa}
+	s.client.pendingRegistrations[hex.EncodeToString(requestID)] = true
+
+	err := s.client.HandlePushNotificationRegistrationResponse(server, &protobuf.PushNotificationRegistrationResponse{
+		Success:   true,
+		RequestId: requestID,
+	})
+	s.Require().NoError(err)
+
+	servers, err := s.persistence.GetServers()
+	s.Require().NoError(err)
+	s.Require().Len(servers, 1)
+	s.Require().Equal(ServerType(ServerTypeDefault), servers[0].Type)
 }
 
 func (s *ClientSuite) TestAddDefaultServersKeepsCurrentDefaults() {
