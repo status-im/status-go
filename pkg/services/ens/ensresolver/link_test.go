@@ -289,6 +289,9 @@ func TestIsRevertOnlyCountsChainAnswers(t *testing.T) {
 	for _, err := range []error{
 		rpcError{3, "execution reverted: custom error"},
 		rpcError{-32000, "invalid opcode: INVALID"},
+		rpcError{-32000, "invalid opcode: opcode 0xc not defined"},
+		rpcError{-32000, "stack underflow (0 <=> 2)"},
+		rpcError{-32000, "stack limit reached 1024 (1023)"},
 		fmt.Errorf("provider: %w", rpcError{3, "reverted"}),
 		fmt.Errorf("a.error: %w, b.error: %w", rpcError{3, "execution reverted"}, rpcError{3, "execution reverted"}),
 		errUnreachableName,
@@ -317,6 +320,26 @@ func TestStatusUsernameKeepsRegistryFailure(t *testing.T) {
 	_, err := newTestResolver(chain).PublicKeyOf(context.Background(), testChainID, "alice.stateofus.eth")
 	require.Error(t, err)
 	require.False(t, isRevert(err))
+}
+
+func TestPublicKeyOfStatusUsernameWithoutResolverCodeIsEmpty(t *testing.T) {
+	eoa := common.HexToAddress("0x9999999999999999999999999999999999999999")
+	chain := &fakeChain{
+		universalResolver: unreachable,
+		registryResolvers: map[common.Hash]common.Address{walletCommon.NameHash("alice.stateofus.eth"): eoa},
+		resolvers:         map[common.Address]*fakeResolver{eoa: {writers: map[common.Address]bool{{}: true}}},
+	}
+	chatKey, err := newTestResolver(chain).PublicKeyOf(context.Background(), testChainID, "alice.stateofus.eth")
+	require.NoError(t, err)
+	require.Empty(t, chatKey)
+}
+
+func TestV2NameWithoutResolverHasNoOwnResolver(t *testing.T) {
+	chain := v2NameChain(t, nil, ownerAccount)
+	chain.findResolver = foundResolver(common.Address{}, 0)
+	chain.registryResolvers = map[common.Hash]common.Address{walletCommon.NameHash("alice.eth"): testPublicResolver}
+	_, err := newTestResolver(chain).LinkTarget(context.Background(), testChainID, "alice.eth")
+	require.ErrorIs(t, err, ErrNoOwnResolver)
 }
 
 func TestPublicKeyOfFailsWhenProviderAnswersWithAnError(t *testing.T) {

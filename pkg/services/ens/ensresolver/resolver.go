@@ -311,12 +311,16 @@ func (e *EnsResolver) PublicKeyOf(ctx context.Context, chainID uint64, username 
 		return chatKey, err
 	}
 
-	values, err := e.resolveENSRecord(ctx, chainID, username, "pubkey")
+	output, _, err := e.resolve(ctx, chainID, username, "pubkey")
 	if isRevert(err) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
+	}
+	values, err := ensRecordMethods.Unpack("pubkey", output)
+	if err != nil {
+		return "", nil
 	}
 
 	x := *abi.ConvertType(values[0], new([32]byte)).(*[32]byte)

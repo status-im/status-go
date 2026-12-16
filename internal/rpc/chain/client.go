@@ -8,16 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/status-im/status-go/internal/circuitbreaker"
@@ -49,25 +45,6 @@ type ClientWithFallback struct {
 }
 
 // Don't mark connection as failed if we get one of these errors
-var propagateErrors = []error{
-	provider_errors.ErrInvalidOpcode,
-	vm.ErrOutOfGas,
-	vm.ErrCodeStoreOutOfGas,
-	vm.ErrDepth,
-	vm.ErrInsufficientBalance,
-	vm.ErrContractAddressCollision,
-	vm.ErrExecutionReverted,
-	vm.ErrMaxCodeSizeExceeded,
-	vm.ErrInvalidJump,
-	vm.ErrWriteProtection,
-	vm.ErrReturnDataOutOfBounds,
-	vm.ErrGasUintOverflow,
-	vm.ErrInvalidCode,
-	vm.ErrNonceUintOverflow,
-
-	// Used by balance history to check state
-	bind.ErrNoCode,
-}
 
 func NewClient(ethClients []ethclient.RPSLimitedEthClientInterface, chainID uint64, providersHealthManager *healthmanager.ProvidersHealthManager) *ClientWithFallback {
 	cbConfig := circuitbreaker.Config{
@@ -103,15 +80,7 @@ func (c *ClientWithFallback) Close() {
 }
 
 func isVMError(err error) bool {
-	if strings.Contains(err.Error(), core.ErrInsufficientFunds.Error()) {
-		return true
-	}
-	for _, vmError := range propagateErrors {
-		if strings.Contains(err.Error(), vmError.Error()) {
-			return true
-		}
-	}
-	return false
+	return provider_errors.IsVMError(err)
 }
 
 func (c *ClientWithFallback) GetConnectionStatus() rpcstatus.StatusType {

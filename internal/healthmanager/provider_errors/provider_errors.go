@@ -133,6 +133,8 @@ var ErrInvalidOpcode = errors.New("invalid opcode: INVALID")
 // Don't mark connection as failed if we get one of these errors
 var propagateErrors = []error{
 	ErrInvalidOpcode,
+	errors.New("stack underflow"),
+	errors.New("stack limit reached"),
 	vm.ErrOutOfGas,
 	vm.ErrCodeStoreOutOfGas,
 	vm.ErrDepth,
