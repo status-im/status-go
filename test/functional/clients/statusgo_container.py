@@ -394,7 +394,7 @@ class PushNotificationServerContainer(StatusGoContainer):
             "--waku-fleet",
             Config.waku_fleet,
         ]
-        super().__init__(entrypoint, container_name_suffix=f"-push-notification-server-{gorush_port}")
+        super().__init__(entrypoint, container_name_suffix=f"-push-notification-server-{gorush_port}-{identity[:8]}")
 
 
 class StatusBackendContainer(StatusGoContainer):
