@@ -13,6 +13,7 @@ import (
 	"github.com/status-im/status-go/internal/protocol/v1"
 	messagingtypes "github.com/status-im/status-go/pkg/messaging/types"
 
+	"github.com/golang/protobuf/proto"
 	"github.com/pkg/errors"
 	"go.uber.org/zap"
 )
@@ -84,6 +85,11 @@ func (m *Messenger) processMessageID(id string) (*common.RawMessage, bool, error
 	case common.ResendMethodSendPrivate:
 		err = m.handleSendPrivateMessage(rawMessage)
 	case common.ResendMethodSendPairInstallation:
+		var pairing protobuf.SyncPairInstallation
+		if proto.Unmarshal(rawMessage.Payload, &pairing) != nil || pairing.GetTargetInstallationId() == "" {
+			// Retire legacy advertisements and invalid payloads so they cannot keep retrying.
+			return rawMessage, false, m.persistence.deleteRawMessage(id)
+		}
 		*rawMessage, err = m.dispatchPairInstallationMessage(context.Background(), *rawMessage)
 	case common.ResendMethodDynamic:
 		shouldResend, err = m.handleOtherResendMethods(rawMessage)

@@ -5,12 +5,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang/protobuf/proto"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/db/multiaccounts/accounts"
 	"github.com/status-im/status-go/internal/db/multiaccounts/settings"
+	"github.com/status-im/status-go/internal/protocol/common"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/internal/protocol/requests"
 	"github.com/status-im/status-go/internal/testutils"
@@ -28,6 +30,43 @@ type MessengerPairingSuite struct {
 type pairingEnvelopeHandler struct {
 	EnvelopeSignalHandlerMock
 	expired chan string
+}
+
+func (s *MessengerPairingSuite) TestPairingResendDiscardsInvalidRecords() {
+	// Exercise the resend path directly without competing with the background watcher.
+	s.m.SetPaused(true)
+	legacyPayload, err := proto.Marshal(&protobuf.SyncPairInstallation{InstallationId: s.m.installationID})
+	s.Require().NoError(err)
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "legacy targetless advertisement", payload: legacyPayload},
+		{name: "malformed payload", payload: []byte{0xff}},
+	} {
+		s.Run(tc.name, func() {
+			id := uuid.NewString()
+			s.Require().NoError(s.m.persistence.SaveRawMessage(&common.RawMessage{
+				ID:           id,
+				Payload:      tc.payload,
+				MessageType:  protobuf.ApplicationMetadataMessage_SYNC_PAIR_INSTALLATION,
+				ResendType:   common.ResendTypeRawMessage,
+				ResendMethod: common.ResendMethodSendPairInstallation,
+				SendCount:    1,
+			}))
+			ids, err := s.m.persistence.ExpiredMessagesIDs(s.m.config.messageResendMaxCount)
+			s.Require().NoError(err)
+			s.Require().Contains(ids, id)
+
+			_, resent, err := s.m.processMessageID(id)
+			s.Require().NoError(err)
+			s.Require().False(resent)
+
+			ids, err = s.m.persistence.ExpiredMessagesIDs(s.m.config.messageResendMaxCount)
+			s.Require().NoError(err)
+			s.Require().NotContains(ids, id)
+		})
+	}
 }
 
 func (h pairingEnvelopeHandler) EnvelopeExpired(identifiers [][]byte, _ error) {
