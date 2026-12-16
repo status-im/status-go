@@ -4,6 +4,21 @@ Wakes up Status mobile apps when a message arrives for them.
 
 ## How it works
 
+```mermaid
+sequenceDiagram
+    participant R as Recipient app
+    participant S as Sender app
+    participant P as push-notification-server
+    participant G as gorush
+    participant A as APNs / FCM
+
+    R->>P: register device token (Waku)
+    S->>P: notify the recipient (Waku)
+    P->>G: POST /api/push
+    G->>A: send
+    A->>R: push
+```
+
 - The server is a Status node with a fixed **identity key**. Clients know it only
   by its public key and reach it through the Waku fleet: no IP address or domain.
 - A client registers its device token with the server.
