@@ -153,6 +153,18 @@ func (api *API) OwnerOf(ctx context.Context, chainID uint64, username string) (*
 	return api.ensResolver.OwnerOf(ctx, chainID, username)
 }
 
+// LinkStatus tells whether the name is linked to chatKey and which of accounts can link it.
+func (api *API) LinkStatus(ctx context.Context, chainID uint64, username, chatKey string, accounts []common.Address) (*ensresolver.LinkStatus, error) {
+	if err := ValidateUsername(username); err != nil {
+		return nil, err
+	}
+	key := ensresolver.ParseChatKey(chatKey)
+	if key == "" {
+		return nil, errors.New("invalid chat key")
+	}
+	return api.ensResolver.LinkStatus(ctx, chainID, username, key, accounts)
+}
+
 func (api *API) ContentHash(ctx context.Context, chainID uint64, username string) ([]byte, error) {
 	return api.ensResolver.ContentHash(ctx, chainID, username)
 }

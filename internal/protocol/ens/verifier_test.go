@@ -1,8 +1,10 @@
 package ens
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -195,4 +197,76 @@ func TestNegativeChainAnswerIsRetriedSoonBeforeItIsFinal(t *testing.T) {
 
 	negativeAnswer(v, record, 2200)
 	require.True(t, record.failedForGood())
+}
+
+func verifyWithChatKeyResolver(t *testing.T, resolve ChatKeyResolver) Response {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	publicKey := hex.EncodeToString(crypto.FromECDSAPub(&key.PublicKey))
+
+	v := &Verifier{logger: zap.NewNop()}
+	v.SetChatKeyResolver(resolve)
+	return v.verifyENSName(t.Context(), Details{Name: "alice.eth", PublicKeyString: publicKey}, nil)
+}
+
+func TestVerifyENSNameThroughChatKeyResolverWithoutLinkIsFinal(t *testing.T) {
+	response := verifyWithChatKeyResolver(t, func(_ context.Context, name string) (string, error) {
+		require.Equal(t, "alice.eth", name)
+		return "", nil
+	})
+	require.False(t, response.Verified)
+	require.NoError(t, response.Error)
+}
+
+func TestVerifyENSNameThroughChatKeyResolverMatchesKey(t *testing.T) {
+	var key string
+	v := &Verifier{logger: zap.NewNop()}
+	v.SetChatKeyResolver(func(context.Context, string) (string, error) { return key, nil })
+
+	generated, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	publicKey := hex.EncodeToString(crypto.FromECDSAPub(&generated.PublicKey))
+	key = "0x" + strings.ToUpper(publicKey)
+
+	response := v.verifyENSName(t.Context(), Details{Name: "alice.eth", PublicKeyString: publicKey}, nil)
+	require.True(t, response.Verified)
+	require.NoError(t, response.Error)
+}
+
+func TestVerifyENSNameThroughChatKeyResolverRetriesWhenChainIsUnreachable(t *testing.T) {
+	response := verifyWithChatKeyResolver(t, func(context.Context, string) (string, error) {
+		return "", errors.New("connection refused")
+	})
+	require.False(t, response.Verified)
+	require.Error(t, response.Error)
+}
+
+func TestVerifyENSNameThroughChatKeyResolverNormalizesClaimedName(t *testing.T) {
+	generated, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	publicKey := hex.EncodeToString(crypto.FromECDSAPub(&generated.PublicKey))
+
+	v := &Verifier{logger: zap.NewNop()}
+	v.SetChatKeyResolver(func(_ context.Context, name string) (string, error) {
+		require.Equal(t, "alice.eth", name)
+		return "0x" + publicKey, nil
+	})
+	response := v.verifyENSName(t.Context(), Details{Name: "Alice.eth", PublicKeyString: publicKey}, nil)
+	require.True(t, response.Verified)
+	require.NoError(t, response.Error)
+}
+
+func TestVerifyENSNameThroughChatKeyResolverOfNonEthNameIsFinal(t *testing.T) {
+	generated, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	publicKey := hex.EncodeToString(crypto.FromECDSAPub(&generated.PublicKey))
+
+	v := &Verifier{logger: zap.NewNop()}
+	v.SetChatKeyResolver(func(context.Context, string) (string, error) {
+		t.Fatal("resolver called for a non-.eth name")
+		return "", nil
+	})
+	response := v.verifyENSName(t.Context(), Details{Name: "alice.xyz", PublicKeyString: publicKey}, nil)
+	require.False(t, response.Verified)
+	require.NoError(t, response.Error)
 }
