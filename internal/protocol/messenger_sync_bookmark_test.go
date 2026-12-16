@@ -46,7 +46,7 @@ func (s *MessengerSyncBookmarkSuite) TestSyncBookmark() {
 		DeviceType: "their-device-type",
 	})
 	s.Require().NoError(err)
-	response, err := theirMessenger.SendPairInstallation(context.Background(), "", nil)
+	response, err := theirMessenger.SendPairInstallation(context.Background(), s.m.installationID, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 	s.Require().Len(response.Chats(), 1)
@@ -126,7 +126,7 @@ func (s *MessengerSyncBookmarkSuite) TestPairedInstallationsRetryIndependently()
 		s.Require().NoError(receiver.SetInstallationMetadata(receiver.installationID, &messagingtypes.InstallationMetadata{
 			Name: "paired", DeviceType: "desktop",
 		}))
-		_, err := receiver.SendPairInstallation(ctx, "", nil)
+		_, err := receiver.SendPairInstallation(ctx, origin.installationID, nil)
 		s.Require().NoError(err)
 		_, err = WaitOnMessengerResponse(origin, func(r *MessengerResponse) bool {
 			_, ok := origin.allInstallations.Load(receiver.installationID)

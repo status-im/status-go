@@ -136,7 +136,7 @@ func FindFirstByContentType(messages []*common.Message, contentType protobuf.Cha
 
 func PairDevices(s *suite.Suite, device1, device2 *Messenger) {
 	// Send pairing data
-	response, err := device1.SendPairInstallation(context.Background(), "", nil)
+	response, err := device1.SendPairInstallation(context.Background(), device2.installationID, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 	s.Len(response.Chats(), 1)
@@ -167,6 +167,8 @@ func PairDevices(s *suite.Suite, device1, device2 *Messenger) {
 	// Ensure installation is enabled
 	_, err = device2.EnableInstallation(device1.installationID)
 	s.Require().NoError(err)
+	// The fixture leaves both the device state and its pairing request settled.
+	s.Require().NoError(device2.deleteNotification(response, device1.installationID))
 }
 
 func SetSettingsAndWaitForChange(s *suite.Suite, messenger *Messenger, timeout time.Duration,
