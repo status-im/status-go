@@ -395,7 +395,12 @@ func (v *Verifier) verifyENSName(ctx context.Context, ensInfo Details, ethclient
 	}
 
 	if v.chatKeyResolver != nil {
-		chatKey, err := v.chatKeyResolver(ctx, ensName)
+		normalized, err := ens.Normalize(ensName)
+		if err != nil {
+			response.PublicKey = publicKey
+			return response
+		}
+		chatKey, err := v.chatKeyResolver(ctx, normalized)
 		if err != nil {
 			response.Error = err
 			return response

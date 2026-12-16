@@ -125,7 +125,7 @@ func publicResolverAnswer(data []byte) ([]byte, error) {
 	case bytes.HasPrefix(data, ensRecordMethods.Methods["pubkey"].ID):
 		return ensRecordMethods.Methods["pubkey"].Outputs.Pack([32]byte(testPubkeyX), [32]byte(testPubkeyY))
 	}
-	return nil, errors.New("unexpected resolver call")
+	return nil, errUnreachableName
 }
 
 func unreachable([]byte) ([]byte, error) {

@@ -127,8 +127,12 @@ func IsRateLimitError(err error) bool {
 	return false
 }
 
+// ErrInvalidOpcode is how nodes answer a call that executes the INVALID opcode (0xfe).
+var ErrInvalidOpcode = errors.New("invalid opcode: INVALID")
+
 // Don't mark connection as failed if we get one of these errors
 var propagateErrors = []error{
+	ErrInvalidOpcode,
 	vm.ErrOutOfGas,
 	vm.ErrCodeStoreOutOfGas,
 	vm.ErrDepth,

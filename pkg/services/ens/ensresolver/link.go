@@ -10,11 +10,11 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/status-im/status-go/internal/contracts/universalresolver"
 	"github.com/status-im/status-go/internal/crypto"
+	"github.com/status-im/status-go/internal/healthmanager/provider_errors"
 	"github.com/status-im/status-go/pkg/multiformat"
 	walletCommon "github.com/status-im/status-go/pkg/services/wallet/common"
 )
@@ -83,18 +83,6 @@ type LinkTarget struct {
 // revertCode is the JSON-RPC error code of a reverted eth_call.
 const revertCode = 3
 
-var vmFailures = []string{
-	vm.ErrExecutionReverted.Error(),
-	"invalid opcode",
-	vm.ErrOutOfGas.Error(),
-	vm.ErrInvalidJump.Error(),
-	vm.ErrWriteProtection.Error(),
-	vm.ErrReturnDataOutOfBounds.Error(),
-	"stack underflow",
-	"stack limit reached",
-	bind.ErrNoCode.Error(),
-}
-
 // isRevert reports an answer from the chain, as opposed to a failure to reach it.
 func isRevert(err error) bool {
 	if err == nil {
@@ -104,13 +92,7 @@ func isRevert(err error) bool {
 	if errors.As(err, &rpcErr) && rpcErr.ErrorCode() == revertCode {
 		return true
 	}
-	message := err.Error()
-	for _, failure := range vmFailures {
-		if strings.Contains(message, failure) {
-			return true
-		}
-	}
-	return false
+	return provider_errors.IsVMError(err)
 }
 
 // ownResolver returns the resolver set on the name itself.

@@ -117,10 +117,13 @@ func (e *EnsResolver) resolve(ctx context.Context, chainID uint64, username, met
 	}
 
 	result, resolverAddress, registryErr := e.resolveThroughRegistry(ctx, chainID, node, data)
-	if registryErr != nil {
+	if registryErr == nil {
+		return result, resolverAddress, nil
+	}
+	if errors.Is(registryErr, errNoRegistryResolver) || isRevert(registryErr) {
 		return nil, common.Address{}, err
 	}
-	return result, resolverAddress, nil
+	return nil, common.Address{}, registryErr
 }
 
 // resolveThroughRegistry executes a record call on the resolver the ENS registry

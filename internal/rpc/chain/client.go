@@ -22,6 +22,7 @@ import (
 
 	"github.com/status-im/status-go/internal/circuitbreaker"
 	"github.com/status-im/status-go/internal/healthmanager"
+	"github.com/status-im/status-go/internal/healthmanager/provider_errors"
 	"github.com/status-im/status-go/internal/healthmanager/rpcstatus"
 	"github.com/status-im/status-go/internal/panics"
 	ethclient "github.com/status-im/status-go/internal/rpc/chain/ethclient"
@@ -49,6 +50,7 @@ type ClientWithFallback struct {
 
 // Don't mark connection as failed if we get one of these errors
 var propagateErrors = []error{
+	provider_errors.ErrInvalidOpcode,
 	vm.ErrOutOfGas,
 	vm.ErrCodeStoreOutOfGas,
 	vm.ErrDepth,

@@ -150,3 +150,16 @@ func TestLinkStatusWithoutOwnResolver(t *testing.T) {
 	chain.v2Owners = nil
 	require.Equal(t, LinkStateNotFound, linkStatus(t, chain, ownerAccount).State)
 }
+
+func TestLinkStatusChecksEachAccountOnce(t *testing.T) {
+	chain := v2NameChain(t, nil)
+	linkStatus(t, chain, strangerAccount, strangerAccount, delegateAccount, delegateAccount)
+	require.Equal(t, 2, chain.resolvers[testResolver].writes)
+}
+
+func TestLinkStatusFailsWhenAWriteCheckFails(t *testing.T) {
+	chain := v2NameChain(t, nil)
+	chain.resolvers[testResolver].writeErr = errNoResponse
+	_, err := newTestResolver(chain).LinkStatus(context.Background(), testChainID, "alice.eth", testChatKey, []common.Address{ownerAccount})
+	require.ErrorIs(t, err, errNoResponse)
+}

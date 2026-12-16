@@ -69,6 +69,7 @@ type fakeResolver struct {
 	interfaces map[[4]byte]bool
 	writers    map[common.Address]bool
 	writes     int
+	writeErr   error
 }
 
 func (r *fakeResolver) answer(call ethereum.CallMsg) ([]byte, error) {
@@ -81,6 +82,9 @@ func (r *fakeResolver) answer(call ethereum.CallMsg) ([]byte, error) {
 		return supportsInterface.Outputs.Pack(r.interfaces[args[0].([4]byte)])
 	}
 	r.writes++
+	if r.writeErr != nil {
+		return nil, r.writeErr
+	}
 	if r.writers[call.From] {
 		return nil, nil
 	}
@@ -181,6 +185,12 @@ func linkTargetOf(t *testing.T, interfaces ...[4]byte) *LinkTarget {
 
 func TestLinkTargetKinds(t *testing.T) {
 	require.Equal(t, ResolverKindPermissioned, linkTargetOf(t, permissionedResolverInterfaceID).Kind)
+	imulticallable := [4]byte(new(big.Int).Xor(
+		new(big.Int).SetBytes(gethcrypto.Keccak256([]byte("multicall(bytes[])"))[:4]),
+		new(big.Int).SetBytes(gethcrypto.Keccak256([]byte("multicallWithNodeCheck(bytes32,bytes[])"))[:4]),
+	).FillBytes(make([]byte, 4)))
+	require.Equal(t, [4]byte{0x4f, 0xbf, 0x04, 0x33}, imulticallable)
+	require.True(t, linkTargetOf(t, pubkeyInterfaceID, textInterfaceID, imulticallable).Multicall)
 	for _, multicall := range multicallInterfaceIDs {
 		require.Equal(t, &LinkTarget{Resolver: testResolver, Kind: ResolverKindNode, Pubkey: true, Text: true, Multicall: true},
 			linkTargetOf(t, pubkeyInterfaceID, textInterfaceID, multicall))
@@ -241,6 +251,8 @@ func TestLinkTargetWithoutMulticallNotesTextRecordInUse(t *testing.T) {
 	require.True(t, target.TextInUse)
 }
 
+// Without multicall one transaction writes one record: the text record, which
+// reads prefer, so the pubkey record keeps the previous key.
 func TestLinkCalldataWithoutMulticallOverwritesTextRecordInUse(t *testing.T) {
 	data, err := LinkCalldata(&LinkTarget{Kind: ResolverKindNode, Pubkey: true, Text: true, TextInUse: true}, "alice.eth", testChatKey)
 	require.NoError(t, err)
@@ -278,6 +290,7 @@ func TestIsRevertOnlyCountsChainAnswers(t *testing.T) {
 		rpcError{3, "execution reverted: custom error"},
 		rpcError{-32000, "invalid opcode: INVALID"},
 		fmt.Errorf("provider: %w", rpcError{3, "reverted"}),
+		fmt.Errorf("a.error: %w, b.error: %w", rpcError{3, "execution reverted"}, rpcError{3, "execution reverted"}),
 		errUnreachableName,
 	} {
 		require.True(t, isRevert(err), err.Error())
@@ -287,11 +300,23 @@ func TestIsRevertOnlyCountsChainAnswers(t *testing.T) {
 		rpcError{-32005, "limit exceeded"},
 		rpcError{-32603, "internal error"},
 		rpcError{-32000, "header not found"},
+		rpcError{-32000, "invalid opcode: PUSH0"},
+		fmt.Errorf("a.error: %w, b.error: %w", rpcError{-32005, "limit exceeded"}, errNoResponse),
 		fmt.Errorf("provider: %w", rpcError{429, "too many requests"}),
 		errNoResponse,
 	} {
 		require.False(t, isRevert(err), fmt.Sprint(err))
 	}
+}
+
+func TestStatusUsernameKeepsRegistryFailure(t *testing.T) {
+	chain := &fakeChain{
+		universalResolver: unreachable,
+		registryErr:       rpcError{-32005, "limit exceeded"},
+	}
+	_, err := newTestResolver(chain).PublicKeyOf(context.Background(), testChainID, "alice.stateofus.eth")
+	require.Error(t, err)
+	require.False(t, isRevert(err))
 }
 
 func TestPublicKeyOfFailsWhenProviderAnswersWithAnError(t *testing.T) {
@@ -329,4 +354,5 @@ func TestCanWrite(t *testing.T) {
 	unreachable := common.HexToAddress("0x4444444444444444444444444444444444444444")
 	_, err = resolver.CanWrite(ctx, testChainID, writer, unreachable, []byte{1, 2, 3, 4})
 	require.Error(t, err)
+	require.False(t, isRevert(err))
 }

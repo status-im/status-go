@@ -102,7 +102,12 @@ func (e *EnsResolver) LinkStatus(ctx context.Context, chainID uint64, username, 
 
 func (e *EnsResolver) writer(ctx context.Context, chainID uint64, resolverAddress common.Address, data []byte, owner common.Address, accounts []common.Address) (*common.Address, error) {
 	ordered := make([]common.Address, 0, len(accounts))
+	seen := map[common.Address]bool{}
 	for _, account := range accounts {
+		if seen[account] {
+			continue
+		}
+		seen[account] = true
 		if account == owner {
 			ordered = append([]common.Address{account}, ordered...)
 		} else {
