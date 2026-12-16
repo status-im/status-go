@@ -108,6 +108,10 @@ func (m *Messenger) EnableInstallationAndPair(request InstallationIDProvider) (*
 
 // SendPairInstallation sends a pair installation message
 func (m *Messenger) SendPairInstallation(ctx context.Context, targetInstallationID string, rawMessageHandler RawMessageHandler) (*MessengerResponse, error) {
+	if rawMessageHandler == nil && targetInstallationID == "" {
+		return nil, errors.New("target installation ID is required for network pairing")
+	}
+
 	var err error
 	var response MessengerResponse
 

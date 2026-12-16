@@ -29,7 +29,7 @@ func (s *MessengerSyncClearHistory) pair() *Messenger {
 		DeviceType: "their-device-type",
 	})
 	s.Require().NoError(err)
-	response, err := theirMessenger.SendPairInstallation(context.Background(), "", nil)
+	response, err := theirMessenger.SendPairInstallation(context.Background(), s.m.installationID, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 

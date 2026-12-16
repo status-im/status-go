@@ -38,6 +38,29 @@ type MessengerInstallationSuite struct {
 	MessengerBaseTestSuite
 }
 
+func (s *MessengerInstallationSuite) TestIgnoreUntargetedNetworkInstallationAdvertisement() {
+	state := s.m.buildMessageState()
+	installation := &messagingtypes.Installation{ID: "other-installation"}
+	state.AllInstallations.Store(installation.ID, installation)
+	state.CurrentMessageState = &CurrentMessageState{WhisperTimestamp: 1}
+	message := &protobuf.SyncPairInstallation{
+		Clock:          1,
+		InstallationId: installation.ID,
+		Name:           "Old device",
+		DeviceType:     "mobile",
+	}
+
+	s.Require().NoError(s.m.HandleSyncPairInstallation(context.Background(), state, message, &common.StatusMessage{}))
+	s.Require().Nil(installation.InstallationMetadata)
+	_, modified := state.ModifiedInstallations.Load(installation.ID)
+	s.Require().False(modified)
+}
+
+func (s *MessengerInstallationSuite) TestRejectUntargetedNetworkInstallationSend() {
+	_, err := s.m.SendPairInstallation(context.Background(), "", nil)
+	s.Require().ErrorContains(err, "target installation ID is required")
+}
+
 func (s *MessengerInstallationSuite) TestReceiveInstallation() {
 	theirMessenger := s.anotherMessenger()
 
@@ -46,7 +69,7 @@ func (s *MessengerInstallationSuite) TestReceiveInstallation() {
 		DeviceType: "their-device-type",
 	})
 	s.Require().NoError(err)
-	response, err := theirMessenger.SendPairInstallation(context.Background(), "", nil)
+	response, err := theirMessenger.SendPairInstallation(context.Background(), s.m.installationID, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 	s.Require().Len(response.Chats(), 1)
@@ -62,6 +85,7 @@ func (s *MessengerInstallationSuite) TestReceiveInstallation() {
 	s.Require().NoError(err)
 	actualInstallation := response.Installations()[0]
 	s.Require().Equal(theirMessenger.installationID, actualInstallation.ID)
+	s.Require().False(actualInstallation.Enabled)
 	s.Require().NotNil(actualInstallation.InstallationMetadata)
 	s.Require().Equal("their-name", actualInstallation.InstallationMetadata.Name)
 	s.Require().Equal("their-device-type", actualInstallation.InstallationMetadata.DeviceType)
@@ -242,7 +266,7 @@ func (s *MessengerInstallationSuite) TestSyncInstallation() {
 		DeviceType: "their-device-type",
 	})
 	s.Require().NoError(err)
-	response, err = theirMessenger.SendPairInstallation(context.Background(), "", nil)
+	response, err = theirMessenger.SendPairInstallation(context.Background(), s.m.installationID, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 	s.Require().Len(response.Chats(), 1)
@@ -408,7 +432,7 @@ func (s *MessengerInstallationSuite) TestSyncInstallationNewMessages() {
 		DeviceType: "their-device-type",
 	})
 	s.Require().NoError(err)
-	response, err := bob2.SendPairInstallation(context.Background(), "", nil)
+	response, err := bob2.SendPairInstallation(context.Background(), bob1.installationID, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 	s.Require().Len(response.Chats(), 1)

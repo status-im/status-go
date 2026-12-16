@@ -38,7 +38,7 @@ func (s *MessengerSyncSavedAddressesSuite) SetupTest() {
 	}
 	err := s.other.SetInstallationMetadata(s.other.installationID, imOther)
 	s.Require().NoError(err)
-	response, err := s.other.SendPairInstallation(context.Background(), "", nil)
+	response, err := s.other.SendPairInstallation(context.Background(), s.main.installationID, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 
