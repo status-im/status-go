@@ -180,6 +180,21 @@ is found by its identity key. The same idea does:
 - it drops stored default servers that left the list, unregisters from them and
   registers with the new ones.
 
+```mermaid
+sequenceDiagram
+    participant O as Operators
+    participant L as Signed list (DNS / HTTPS / Waku)
+    participant A as App (pins the list key)
+    participant X as Removed server
+    participant N as New server
+
+    O->>L: publish server keys, signed
+    A->>L: fetch
+    A->>A: check the signature
+    A->>X: unregister
+    A->>N: register
+```
+
 Then a rotation, or a leak, is a new signed list, not a release. None of this is
 implemented yet.
 
