@@ -7,10 +7,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
-	"strings"
 	"time"
 
-	"github.com/adraffy/go-ens-normalize/ensip15"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multibase"
 	"github.com/multiformats/go-multihash"
@@ -44,26 +42,7 @@ func NewAPI(rpcClient *rpc.Client, accountsManager *accsmanagement.AccountsManag
 }
 
 func ValidateUsername(username string) error {
-	if !strings.HasSuffix(username, ".eth") || len(username) == len(".eth") {
-		return fmt.Errorf("user name must be a valid ENS name ending with .eth")
-	}
-	normalized, err := NormalizeName(username)
-	if err != nil {
-		return fmt.Errorf("user name must be a valid ENS name ending with .eth: %w", err)
-	}
-	if normalized != username {
-		return fmt.Errorf("user name must be normalized: %s", normalized)
-	}
-	// Make sure the username does not end with .stateofus.eth.stateofus.eth, which happens due to a bug in some older clients
-	if strings.HasSuffix(username, ".stateofus.eth.stateofus.eth") {
-		return fmt.Errorf("user name must not have a duplicated domain")
-	}
-	return nil
-}
-
-// NormalizeName returns the ENSIP-15 normalized form of an ENS name.
-func NormalizeName(name string) (string, error) {
-	return ensip15.Shared().Normalize(name)
+	return ensresolver.ValidateName(username)
 }
 
 type URI struct {
@@ -160,22 +139,12 @@ func (api *API) OwnerOf(ctx context.Context, chainID uint64, username string) (*
 }
 
 // LinkStatus tells whether the name is linked to chatKey and which of accounts can link it.
-// The name is normalized first; names ENSIP-15 rejects get LinkStateInvalidName.
 func (api *API) LinkStatus(ctx context.Context, chainID uint64, username, chatKey string, accounts []common.Address) (*ensresolver.LinkStatus, error) {
 	key := ensresolver.ParseChatKey(chatKey)
 	if key == "" {
 		return nil, errors.New("invalid chat key")
 	}
-	normalized, err := NormalizeName(username)
-	if err != nil || ValidateUsername(normalized) != nil {
-		return &ensresolver.LinkStatus{State: ensresolver.LinkStateInvalidName, Name: username}, nil
-	}
-	status, err := api.ensResolver.LinkStatus(ctx, chainID, normalized, key, accounts)
-	if err != nil {
-		return nil, err
-	}
-	status.Name = normalized
-	return status, nil
+	return api.ensResolver.LinkStatus(ctx, chainID, username, key, accounts)
 }
 
 func (api *API) ContentHash(ctx context.Context, chainID uint64, username string) ([]byte, error) {

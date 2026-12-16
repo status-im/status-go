@@ -99,6 +99,23 @@ func TestLinkStatusOfUnregisteredStatusUsernameIsAvailable(t *testing.T) {
 	require.Equal(t, LinkStateAvailable, status.State)
 }
 
+func TestLinkStatusNormalizesTheName(t *testing.T) {
+	chain := v2NameChain(t, nil, ownerAccount)
+	status, err := newTestResolver(chain).LinkStatus(context.Background(), testChainID, "Alice.eth", testChatKey, []common.Address{ownerAccount})
+	require.NoError(t, err)
+	require.Equal(t, "alice.eth", status.Name)
+	require.Equal(t, LinkStateLinkable, status.State)
+	require.Equal(t, ownerAccount, status.Owner)
+}
+
+func TestLinkStatusOfInvalidNameNeedsNoLookup(t *testing.T) {
+	for _, username := range []string{"a_b.eth", "a b.eth", "alice.com", "a..eth", "alice.stateofus.eth.stateofus.eth"} {
+		status, err := newTestResolver(&fakeChain{}).LinkStatus(context.Background(), testChainID, username, testChatKey, nil)
+		require.NoError(t, err, username)
+		require.Equal(t, LinkStateInvalidName, status.State, username)
+	}
+}
+
 func TestLinkStatusOfStatusUsernameTheRegistrarWouldSlash(t *testing.T) {
 	for username, want := range map[string]NotRegistrableReason{
 		"ab.stateofus.eth":             NotRegistrableTooShort,

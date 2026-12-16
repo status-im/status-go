@@ -63,13 +63,20 @@ type LinkStatus struct {
 }
 
 // LinkStatus tells how the name relates to chatKey (uncompressed hex) and which of
-// accounts can link it.
+// accounts can link it. The name is normalized first; names ENSIP-15 rejects get
+// LinkStateInvalidName.
 func (e *EnsResolver) LinkStatus(ctx context.Context, chainID uint64, username, chatKey string, accounts []common.Address) (*LinkStatus, error) {
+	normalized, err := NormalizeName(username)
+	if err != nil || ValidateName(normalized) != nil {
+		return &LinkStatus{State: LinkStateInvalidName, Name: username}, nil
+	}
+	username = normalized
+
 	currentKey, err := e.PublicKeyOf(ctx, chainID, username)
 	if err != nil {
 		return nil, err
 	}
-	status := &LinkStatus{}
+	status := &LinkStatus{Name: username}
 	if currentKey != "" && strings.EqualFold(currentKey, chatKey) {
 		status.State = LinkStateLinked
 		return status, nil
