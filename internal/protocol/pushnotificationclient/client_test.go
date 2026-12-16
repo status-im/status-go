@@ -139,12 +139,84 @@ func (s *ClientSuite) TestAddDefaultServersDoesNotStartRegistration() {
 	s.Require().NoError(err)
 	s.client.config.DefaultServers = []*ecdsa.PublicKey{&serverKey.PublicKey}
 
-	s.Require().NoError(s.client.addDefaultServers())
+	_, err = s.client.addDefaultServers()
+	s.Require().NoError(err)
 
 	servers, err := s.persistence.GetServers()
 	s.Require().NoError(err)
 	s.Require().Len(servers, 1)
 	s.Require().Nil(s.client.registrationLoopQuitChan)
+}
+
+func (s *ClientSuite) generateServerKeys(n int) []*ecdsa.PublicKey {
+	keys := make([]*ecdsa.PublicKey, n)
+	for i := range keys {
+		key, err := crypto.GenerateKey()
+		s.Require().NoError(err)
+		keys[i] = &key.PublicKey
+	}
+	return keys
+}
+
+func (s *ClientSuite) storeServers(serverType ServerType, keys ...*ecdsa.PublicKey) {
+	for _, key := range keys {
+		s.Require().NoError(s.persistence.UpsertServer(&PushNotificationServer{PublicKey: key, Type: serverType, Registered: true}))
+	}
+}
+
+func (s *ClientSuite) requireStoredServers(expected ...*ecdsa.PublicKey) {
+	servers, err := s.persistence.GetServers()
+	s.Require().NoError(err)
+	actual := make([]string, len(servers))
+	for i, server := range servers {
+		actual[i] = types.EncodeHex(crypto.CompressPubkey(server.PublicKey))
+	}
+	wanted := make([]string, len(expected))
+	for i, key := range expected {
+		wanted[i] = types.EncodeHex(crypto.CompressPubkey(key))
+	}
+	s.Require().ElementsMatch(wanted, actual)
+}
+
+// An installation that registered with older default servers moves to the
+// current ones and keeps the servers its user added.
+func (s *ClientSuite) TestAddDefaultServersReplacesRetiredDefaults() {
+	retired := s.generateServerKeys(3)
+	custom := s.generateServerKeys(1)
+	current := s.generateServerKeys(3)
+	s.storeServers(ServerTypeDefault, retired...)
+	s.storeServers(ServerTypeCustom, custom...)
+	s.client.config.DefaultServers = current
+
+	dropped, err := s.client.addDefaultServers()
+	s.Require().NoError(err)
+
+	s.requireStoredServers(append(custom, current...)...)
+	s.Require().Len(dropped, len(retired))
+}
+
+func (s *ClientSuite) TestAddDefaultServersKeepsCurrentDefaults() {
+	current := s.generateServerKeys(3)
+	s.storeServers(ServerTypeDefault, current[0])
+	s.client.config.DefaultServers = current
+
+	dropped, err := s.client.addDefaultServers()
+	s.Require().NoError(err)
+
+	s.requireStoredServers(current[0])
+	s.Require().Empty(dropped)
+}
+
+// Without a default list there is nothing to compare with, so nothing is dropped.
+func (s *ClientSuite) TestAddDefaultServersWithoutDefaultsKeepsStoredServers() {
+	stored := s.generateServerKeys(1)
+	s.storeServers(ServerTypeDefault, stored...)
+
+	dropped, err := s.client.addDefaultServers()
+	s.Require().NoError(err)
+
+	s.requireStoredServers(stored...)
+	s.Require().Empty(dropped)
 }
 
 func (s *ClientSuite) TestBuildPushNotificationRegisterMessage() {

@@ -336,6 +336,11 @@ func (p *Persistence) UpsertServer(server *PushNotificationServer) error {
 
 }
 
+func (p *Persistence) DeleteServer(publicKey *ecdsa.PublicKey) error {
+	_, err := p.db.Exec(`DELETE FROM push_notification_client_servers WHERE public_key = ?`, crypto.CompressPubkey(publicKey))
+	return err
+}
+
 func (p *Persistence) GetServers() ([]*PushNotificationServer, error) {
 	rows, err := p.db.Query(`SELECT public_key, registered, registered_at,access_token,last_retried_at, retry_count, server_type FROM push_notification_client_servers`)
 	if err != nil {
