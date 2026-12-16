@@ -191,7 +191,7 @@ func (r *Router) GetBestRouteAndAssociatedInputParams() (routes.Route, requests.
 }
 
 // GetBestRouteForBuild re-estimates stale gas and returns a copy of the active route.
-func (r *Router) GetBestRouteForBuild(approvalPlaced func(processorName string) bool, now time.Time) (routes.Route, requests.RouteInputParams) {
+func (r *Router) GetBestRouteForBuild(approvalPlaced func(path *routes.Path) bool, now time.Time) (routes.Route, requests.RouteInputParams) {
 	r.refreshActiveRouteGas(now, func(route routes.Route) []*gasRefresh {
 		return staleGasRefreshes(route, approvalPlaced, now, r.txGasEstimator, r.approvalGasEstimator)
 	})
@@ -294,8 +294,12 @@ func (r *Router) setCustomTxDetails(ctx context.Context, pathTxIdentity *request
 		zap.Bool("noBaseFee", noBaseFee),
 		zap.Bool("noPriorityFee", noPriorityFee))
 
+	usedNonces := make(map[uint64]uint64)
 	for _, path := range r.activeRoutes.Route {
 		if path.PathIdentity() != pathTxIdentity.PathIdentity() {
+			if path.SuggestedTxNonce != nil {
+				usedNonces[path.FromChain.ChainID] = uint64(*path.SuggestedTxNonce)
+			}
 			continue
 		}
 		r.logger.Debug("setCustomTxDetails: matched path",
@@ -309,11 +313,15 @@ func (r *Router) setCustomTxDetails(ctx context.Context, pathTxIdentity *request
 		if r.lastInputParams.PathTxCustomParams == nil {
 			r.lastInputParams.PathTxCustomParams = make(map[string]*requests.PathTxCustomParams)
 		}
-		r.lastInputParams.PathTxCustomParams[pathTxIdentity.TxIdentityKey()] = pathTxCustomParams
+		txKey := pathTxIdentity.TxIdentityKey()
+		if previous := r.lastInputParams.PathTxCustomParams[txKey]; previous != nil &&
+			pathTxCustomParams.GasFeeMode == fees.GasFeeCustom && pathTxCustomParams.Nonce == nil {
+			pathTxCustomParams.Nonce = previous.Nonce
+		}
+		r.lastInputParams.PathTxCustomParams[txKey] = pathTxCustomParams
 		r.lastInputParamsMutex.Unlock()
 
 		// update the path details
-		usedNonces := make(map[uint64]uint64)
 		err = r.evaluateAndUpdatePathDetails(ctx, path, fetchedFees, usedNonces, noBaseFee, noPriorityFee)
 		if err != nil {
 			r.logger.Error("setCustomTxDetails: evaluateAndUpdatePathDetails failed",
@@ -376,7 +384,9 @@ func (r *Router) SetCustomTxDetails(ctx context.Context, pathTxIdentity *request
 }
 
 // ReevaluateRouterPath reevaluates the tx-fields from the router path that matches the provided pathTxIdentity and sends signal.SuggestedRoutes.
-func (r *Router) ReevaluateRouterPath(ctx context.Context, pathTxIdentity *requests.PathTxIdentity) error {
+// An approval that is already sent keeps its nonce.
+func (r *Router) ReevaluateRouterPath(ctx context.Context, pathTxIdentity *requests.PathTxIdentity,
+	sentApprovalNonce func(path *routes.Path) *hexutil.Uint64) error {
 	if pathTxIdentity == nil {
 		r.logger.Error("ReevaluateRouterPath: tx identity not provided")
 		return ErrTxIdentityNotProvided
@@ -481,6 +491,7 @@ func (r *Router) ReevaluateRouterPath(ctx context.Context, pathTxIdentity *reque
 			path.TxGasEstimatedValue = (*hexutil.Big)(new(big.Int).Set(processorInputParams.AmountIn))
 
 			// update the path details
+			path.SentApprovalNonce = sentApprovalNonce(path)
 			usedNonces := make(map[uint64]uint64)
 			if path.ApprovalRequired {
 				usedNonces[path.FromChain.ChainID] = uint64(*path.ApprovalTxNonce) - 1

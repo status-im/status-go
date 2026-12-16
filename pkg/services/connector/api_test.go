@@ -418,6 +418,7 @@ func TestNewAPI_WithRestoredSessions(t *testing.T) {
 		walletDb,
 		nil,
 		nil,
+		nil,
 		networkManager,
 		&Config{},
 	)

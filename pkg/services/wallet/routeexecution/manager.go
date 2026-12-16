@@ -55,7 +55,7 @@ func (m *Manager) ClearLocalRouteData() {
 }
 
 func (m *Manager) ReevaluateRouterPath(ctx context.Context, pathTxIdentity *requests.PathTxIdentity) error {
-	return m.router.ReevaluateRouterPath(ctx, pathTxIdentity)
+	return m.router.ReevaluateRouterPath(ctx, pathTxIdentity, m.transactionManager.SentApprovalNonceForPath)
 }
 
 func (m *Manager) BuildTransactionsFromRoute(ctx context.Context, uuid string) {

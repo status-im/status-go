@@ -2,12 +2,19 @@ package transactions
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"math"
 	"math/big"
+	"net"
+	"os"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/afex/hystrix-go/hystrix"
 	"github.com/brianvoe/gofakeit/v7"
 
 	accsmanagement "github.com/status-im/status-go/internal/accounts-management"
@@ -15,10 +22,13 @@ import (
 	accsmanagementtypes "github.com/status-im/status-go/internal/accounts-management/types"
 	"github.com/status-im/status-go/internal/crypto"
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
+	"github.com/status-im/status-go/internal/db/walletdb"
 	"github.com/status-im/status-go/internal/rpc/chain"
 	"github.com/status-im/status-go/internal/rpc/chain/ethclient"
+	mock_ethclient "github.com/status-im/status-go/internal/rpc/chain/ethclient/mock/client/ethclient"
 	"github.com/status-im/status-go/internal/rpc/chain/rpclimiter"
 	mock_rpcclient "github.com/status-im/status-go/internal/rpc/mock/client"
+	"github.com/status-im/status-go/internal/testutils"
 	fake "github.com/status-im/status-go/internal/transactions/fake"
 
 	"github.com/stretchr/testify/suite"
@@ -28,11 +38,14 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	gethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/event"
 	gethparams "github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/status-im/status-go/params"
+	"github.com/status-im/status-go/pkg/services/wallet/pendingtxtracker"
+	mock_pendingtxtracker "github.com/status-im/status-go/pkg/services/wallet/pendingtxtracker/mock"
 	"github.com/status-im/status-go/pkg/services/wallet/wallettypes"
 )
 
@@ -466,6 +479,265 @@ func (s *TransactorSuite) TestStoreAndTrackPendingTx() {
 	s.NoError(err)
 }
 
+func (s *TransactorSuite) trackPendingTx(db *sql.DB, from cryptotypes.Address, nonce uint64, age time.Duration) {
+	to := common.HexToAddress("0x2")
+	signer := gethtypes.NewLondonSigner(new(big.Int).SetUint64(s.nodeConfig.NetworkID))
+	key, err := gethcrypto.GenerateKey()
+	s.Require().NoError(err)
+	tx, err := gethtypes.SignNewTx(key, signer, &gethtypes.DynamicFeeTx{
+		ChainID: signer.ChainID(), Nonce: nonce, To: &to, Value: big.NewInt(1),
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(s.manager.StoreAndTrackPendingTx(&wallettypes.SendTxArgs{From: from}, tx))
+	_, err = db.Exec("UPDATE pending_transactions SET timestamp = ? WHERE hash = ?", time.Now().Add(-age).Unix(), tx.Hash())
+	s.Require().NoError(err)
+}
+
+func (s *TransactorSuite) setupPendingTracker() *sql.DB {
+	db, err := testutils.SetupTestMemorySQLDB(walletdb.DbInitializer{})
+	s.Require().NoError(err)
+	statusFetcher := mock_pendingtxtracker.NewMockTxStatusFetcher(s.txServiceMockCtrl)
+	statusFetcher.EXPECT().FetchTxStatus(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	tracker := pendingtxtracker.NewPendingTxTracker(db, statusFetcher, &event.Feed{}, time.Hour)
+	s.manager.SetPendingTracker(tracker)
+	s.T().Cleanup(func() {
+		s.NoError(tracker.Stop())
+		s.NoError(db.Close())
+	})
+	return db
+}
+
+func (s *TransactorSuite) TestNextNonce_CountsOwnPendingTransactions() {
+	from := cryptotypes.HexToAddress("0x1")
+	otherAccount := cryptotypes.HexToAddress("0x3")
+
+	type pendingTx struct {
+		from  cryptotypes.Address
+		nonce uint64
+		age   time.Duration
+	}
+
+	for _, tc := range []struct {
+		name      string
+		nodeNonce uint64
+		pending   []pendingTx
+		expected  uint64
+	}{
+		{name: "nothing pending", nodeNonce: 178, expected: 178},
+		{name: "node does not count our pending tx", nodeNonce: 178, pending: []pendingTx{{from: from, nonce: 178}}, expected: 179},
+		{name: "node counts our pending tx", nodeNonce: 179, pending: []pendingTx{{from: from, nonce: 178}}, expected: 179},
+		{name: "several pending", nodeNonce: 178, pending: []pendingTx{{from: from, nonce: 178}, {from: from, nonce: 179}}, expected: 180},
+		{name: "a gap is filled first", nodeNonce: 178, pending: []pendingTx{{from: from, nonce: 179}}, expected: 178},
+		{name: "pending on another account", nodeNonce: 178, pending: []pendingTx{{from: otherAccount, nonce: 178}}, expected: 178},
+		{name: "sent within the last hour", nodeNonce: 178, pending: []pendingTx{{from: from, nonce: 178, age: 59 * time.Minute}}, expected: 179},
+		{name: "old enough to have been dropped", nodeNonce: 178, pending: []pendingTx{{from: from, nonce: 178, age: 61 * time.Minute}}, expected: 178},
+		{name: "clock set back a little", nodeNonce: 178, pending: []pendingTx{{from: from, nonce: 178, age: -time.Minute}}, expected: 179},
+		{name: "clock was far ahead", nodeNonce: 178, pending: []pendingTx{{from: from, nonce: 178, age: -2 * time.Hour}}, expected: 178},
+	} {
+		s.Run(tc.name, func() {
+			db := s.setupPendingTracker()
+			for _, tx := range tc.pending {
+				s.trackPendingTx(db, tx.from, tx.nonce, tx.age)
+			}
+			nodeNonce := hexutil.Uint64(tc.nodeNonce)
+			s.txServiceMock.EXPECT().GetTransactionCount(gomock.Any(), common.Address(from), gethrpc.PendingBlockNumber).Return(&nodeNonce, nil)
+
+			nonce, err := s.manager.NextNonce(context.Background(), s.manager.ethClientGetter, s.nodeConfig.NetworkID, from)
+			s.Require().NoError(err)
+			s.Equal(tc.expected, nonce)
+		})
+	}
+}
+
+func (s *TransactorSuite) TestNextNonce_AfterRejectedReplacement() {
+	for _, tc := range []struct {
+		name     string
+		sendErr  error
+		expected uint64
+		taken    bool
+	}{
+		{name: "replacement underpriced", sendErr: errors.New("replacement transaction underpriced"), expected: 179, taken: true},
+		{name: "Besu's replacement underpriced", sendErr: errors.New("Replacement transaction underpriced"), expected: 179, taken: true},
+		{name: "Erigon's replacement underpriced", sendErr: errors.New("INTERNAL_ERROR: could not replace existing tx"), expected: 179, taken: true},
+		{name: "old Nethermind's replacement underpriced", sendErr: errors.New("ReplacementNotAllowed"), expected: 179, taken: true},
+		{name: "another error", sendErr: errors.New("insufficient funds for gas * price + value"), expected: 178},
+	} {
+		s.Run(tc.name, func() {
+			privKey, err := crypto.GenerateKey()
+			s.Require().NoError(err)
+			from := crypto.PubkeyToAddress(privKey.PublicKey)
+			to := common.HexToAddress("0x2")
+			s.trackPendingTx(s.setupPendingTracker(), from, 178, 2*time.Hour)
+
+			nodeNonce := hexutil.Uint64(178)
+			s.txServiceMock.EXPECT().GetTransactionCount(gomock.Any(), common.Address(from), gethrpc.PendingBlockNumber).Return(&nodeNonce, nil).AnyTimes()
+			s.txServiceMock.EXPECT().SendRawTransaction(gomock.Any(), gomock.Any()).Return(common.Hash{}, tc.sendErr)
+
+			signer := gethtypes.NewLondonSigner(new(big.Int).SetUint64(s.nodeConfig.NetworkID))
+			tx, err := gethtypes.SignNewTx(privKey, signer, &gethtypes.DynamicFeeTx{ChainID: signer.ChainID(), Nonce: 178, To: &to, Value: big.NewInt(1)})
+			s.Require().NoError(err)
+			_, err = s.manager.SendTransactionWithSignature(&wallettypes.SendTxArgs{From: from}, tx)
+			s.Require().ErrorContains(err, tc.sendErr.Error())
+			s.Equal(tc.taken, errors.Is(err, ErrNonceTaken))
+
+			nonce, err := s.manager.NextNonce(context.Background(), s.manager.ethClientGetter, s.nodeConfig.NetworkID, from)
+			s.Require().NoError(err)
+			s.Equal(tc.expected, nonce)
+		})
+	}
+}
+
+func (s *TransactorSuite) TestNextNonce_RefusalIsForgotten() {
+	from := cryptotypes.HexToAddress("0x1")
+	nodeNonce := hexutil.Uint64(178)
+	s.txServiceMock.EXPECT().GetTransactionCount(gomock.Any(), common.Address(from), gethrpc.PendingBlockNumber).Return(&nodeNonce, nil).AnyTimes()
+
+	nextNonce := func(refusedAgo time.Duration) uint64 {
+		s.manager.refusedNonces = map[accountNonce]time.Time{
+			{s.nodeConfig.NetworkID, common.Address(from), 178}: time.Now().Add(-refusedAgo),
+		}
+		nonce, err := s.manager.NextNonce(context.Background(), s.manager.ethClientGetter, s.nodeConfig.NetworkID, from)
+		s.Require().NoError(err)
+		return nonce
+	}
+	s.Equal(uint64(179), nextNonce(9*time.Minute))
+	s.Equal(uint64(178), nextNonce(11*time.Minute))
+
+	s.manager.markNonceRefused(s.nodeConfig.NetworkID, from, 200)
+	s.Len(s.manager.refusedNonces, 1, "expired refusals are deleted")
+}
+
+func (s *TransactorSuite) TestIsNonceFree() {
+	from := cryptotypes.HexToAddress("0x1")
+	db := s.setupPendingTracker()
+	s.trackPendingTx(db, from, 180, 0)
+
+	for _, tc := range []struct {
+		name    string
+		nonce   uint64
+		node    hexutil.Uint64
+		nodeErr error
+		free    bool
+	}{
+		{name: "next", nonce: 178, node: 178, free: true},
+		{name: "after an approval built with it", nonce: 179, node: 178, free: true},
+		{name: "mined", nonce: 178, node: 179},
+		{name: "our pending", nonce: 180, node: 178},
+		{name: "node doesn't answer", nonce: 178, nodeErr: errors.New("timeout"), free: true},
+		{name: "our pending, node doesn't answer", nonce: 180, nodeErr: errors.New("timeout")},
+	} {
+		s.Run(tc.name, func() {
+			s.txServiceMock.EXPECT().GetTransactionCount(gomock.Any(), common.Address(from), gethrpc.PendingBlockNumber).Return(&tc.node, tc.nodeErr)
+			free, err := s.manager.IsNonceFree(s.nodeConfig.NetworkID, from, tc.nonce)
+			s.Require().NoError(err)
+			s.Equal(tc.free, free)
+		})
+	}
+}
+
+func (s *TransactorSuite) TestNextNonceAfter() {
+	from := cryptotypes.HexToAddress("0x1")
+	db := s.setupPendingTracker()
+	s.trackPendingTx(db, from, 179, 0)
+
+	for used, expected := range map[uint64]uint64{176: 177, 177: 178, 178: 180, 179: 180, math.MaxUint64: 0} {
+		nonce, err := s.manager.NextNonceAfter(s.nodeConfig.NetworkID, from, used)
+		s.Require().NoError(err)
+		s.Equal(expected, nonce, "after %d", used)
+	}
+}
+
+func (s *TransactorSuite) TestSendTransactionWithSignature_AlreadyKnown() {
+	for _, tc := range []struct {
+		message string
+		sent    bool
+	}{
+		{message: "a.error: context deadline exceeded, b.error: already known", sent: true},
+		{message: "Known transaction", sent: true},
+		{message: "AlreadyKnown", sent: true},
+		{message: "known transaction. transaction with hash 0x1 is already in the system", sent: true},
+		{message: "a.error: replacement transaction underpriced, b.error: already known", sent: true},
+		{message: "unknown transaction type"},
+		{message: "context deadline exceeded"},
+	} {
+		s.Run(tc.message, func() {
+			privKey, err := crypto.GenerateKey()
+			s.Require().NoError(err)
+			from := crypto.PubkeyToAddress(privKey.PublicKey)
+			to := common.HexToAddress("0x2")
+			s.setupPendingTracker()
+
+			nodeNonce := hexutil.Uint64(178)
+			s.txServiceMock.EXPECT().GetTransactionCount(gomock.Any(), common.Address(from), gethrpc.PendingBlockNumber).Return(&nodeNonce, nil).AnyTimes()
+			s.txServiceMock.EXPECT().SendRawTransaction(gomock.Any(), gomock.Any()).Return(common.Hash{}, errors.New(tc.message))
+
+			signer := gethtypes.NewLondonSigner(new(big.Int).SetUint64(s.nodeConfig.NetworkID))
+			tx, err := gethtypes.SignNewTx(privKey, signer, &gethtypes.DynamicFeeTx{ChainID: signer.ChainID(), Nonce: 178, To: &to, Value: big.NewInt(1)})
+			s.Require().NoError(err)
+			hash, err := s.manager.SendTransactionWithSignature(&wallettypes.SendTxArgs{From: from}, tx)
+
+			expected := uint64(178)
+			if tc.sent {
+				s.Require().NoError(err)
+				s.Equal(cryptotypes.Hash(tx.Hash()), hash)
+				expected = 179
+			} else {
+				s.Require().ErrorContains(err, tc.message)
+			}
+			nonce, err := s.manager.NextNonce(context.Background(), s.manager.ethClientGetter, s.nodeConfig.NetworkID, from)
+			s.Require().NoError(err)
+			s.Equal(expected, nonce)
+		})
+	}
+}
+
+func (s *TransactorSuite) TestNextNonce_OldTransactionsBehindARefusedOne() {
+	from := cryptotypes.HexToAddress("0x1")
+	db := s.setupPendingTracker()
+	s.trackPendingTx(db, from, 178, 3*time.Hour)
+	s.trackPendingTx(db, from, 179, 2*time.Hour)
+
+	nextNonce := func(nodeNonce uint64) uint64 {
+		node := hexutil.Uint64(nodeNonce)
+		s.txServiceMock.EXPECT().GetTransactionCount(gomock.Any(), common.Address(from), gethrpc.PendingBlockNumber).Return(&node, nil)
+		nonce, err := s.manager.NextNonce(context.Background(), s.manager.ethClientGetter, s.nodeConfig.NetworkID, from)
+		s.Require().NoError(err)
+		return nonce
+	}
+
+	s.Equal(uint64(178), nextNonce(178))
+	s.manager.markNonceRefused(s.nodeConfig.NetworkID, from, 178)
+	s.Equal(uint64(179), nextNonce(178), "179 may have been dropped")
+	s.manager.markNonceRefused(s.nodeConfig.NetworkID, from, 179)
+	s.Equal(uint64(180), nextNonce(178))
+}
+
+func (s *TransactorSuite) TestBuildTransactionWithSignature_NonceWithOwnPending() {
+	privKey, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+	from := crypto.PubkeyToAddress(privKey.PublicKey)
+	to := cryptotypes.HexToAddress("0x2")
+	db := s.setupPendingTracker()
+	s.trackPendingTx(db, from, 178, 2*time.Hour)
+	s.trackPendingTx(db, from, 179, 0)
+	s.manager.refusedNonces[accountNonce{s.nodeConfig.NetworkID, common.Address(from), 180}] = time.Now().Add(-time.Hour)
+
+	nodeNonce := hexutil.Uint64(178)
+	s.txServiceMock.EXPECT().GetTransactionCount(gomock.Any(), common.Address(from), gethrpc.PendingBlockNumber).Return(&nodeNonce, nil).AnyTimes()
+
+	// 181 was handed out before 178 and the refusal of 180 got old
+	for nonce, valid := range map[uint64]bool{177: false, 178: true, 180: true, 181: true, 182: false} {
+		s.Run(fmt.Sprintf("nonce %d", nonce), func() {
+			txNonce, gas := hexutil.Uint64(nonce), hexutil.Uint64(21000)
+			_, err := s.manager.BuildTransactionWithSignature(s.nodeConfig.NetworkID, wallettypes.SendTxArgs{
+				From: from, To: &to, Gas: &gas, GasPrice: testGasPrice, Value: testGasPrice, Nonce: &txNonce,
+			}, make([]byte, ValidSignatureSize))
+			var badNonce *ErrBadNonce
+			s.Equal(!valid, errors.As(err, &badNonce), "unexpected result: %v", err)
+		})
+	}
+}
+
 func (s *TransactorSuite) TestEstimateTransactionGas() {
 	chainID := s.nodeConfig.NetworkID
 	from := cryptotypes.HexToAddress("0x1")
@@ -525,4 +797,53 @@ func (s *TransactorSuite) TestEstimateTransactionGas() {
 		s.Require().NoError(err)
 		s.Require().Equal(uint64(1_500_000), gas)
 	})
+}
+
+func (s *TransactorSuite) TestSendTransactionWithSignature_SeveralProviders() {
+	refused := errors.New("replacement transaction underpriced")
+	for _, tc := range []struct {
+		name          string
+		first, second error
+		taken         bool
+	}{
+		{name: "both refused", first: refused, second: refused, taken: true},
+		{name: "the first may have accepted it", first: errors.New("context deadline exceeded"), second: refused},
+		{name: "the second may have accepted it", first: refused, second: errors.New("context deadline exceeded")},
+		{name: "the second failed with a server error", first: refused, second: gethrpc.HTTPError{StatusCode: 502}},
+		{name: "the first wasn't asked", first: hystrix.ErrCircuitOpen, second: refused, taken: true},
+		{name: "the first has no capacity", first: hystrix.ErrMaxConcurrency, second: refused, taken: true},
+		{name: "the first is over our request limit", first: rpclimiter.ErrRequestsOverLimit, second: refused, taken: true},
+		{name: "the first is rate-limited", first: gethrpc.HTTPError{StatusCode: 429}, second: refused, taken: true},
+		{name: "the first needs authorization", first: gethrpc.HTTPError{StatusCode: 401}, second: refused, taken: true},
+		{name: "the first is forbidden", first: gethrpc.HTTPError{StatusCode: 403}, second: refused, taken: true},
+		{name: "the first refused the connection", first: &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, second: refused, taken: true},
+		{name: "the first dropped the connection", first: &net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.ECONNRESET)}, second: refused},
+		{name: "the first can't be reached in time", first: &net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded}, second: refused, taken: true},
+		{name: "the first wasn't found", first: &net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host"}}, second: refused, taken: true},
+		{name: "the first is ahead", first: errors.New("nonce too low"), second: refused, taken: true},
+		{name: "none refused", first: errors.New("nonce too low"), second: hystrix.ErrCircuitOpen},
+	} {
+		s.Run(tc.name, func() {
+			provider := func(name string, err error) ethclient.RPSLimitedEthClientInterface {
+				client := mock_ethclient.NewMockRPSLimitedEthClientInterface(s.txServiceMockCtrl)
+				client.EXPECT().GetCircuitName().Return(s.T().Name() + name).AnyTimes()
+				client.EXPECT().GetProviderName().Return(name).AnyTimes()
+				client.EXPECT().ExecuteWithRPSLimit(gomock.Any(), gomock.Any()).Return(nil, err)
+				return client
+			}
+			providers := []ethclient.RPSLimitedEthClientInterface{provider("a", tc.first), provider("b", tc.second)}
+			ethClientGetter := mock_rpcclient.NewMockEthClientGetter(s.txServiceMockCtrl)
+			ethClientGetter.EXPECT().EthClient(gomock.Any()).Return(chain.NewClient(providers, s.nodeConfig.NetworkID, nil), nil).AnyTimes()
+			s.manager = NewTransactor()
+			s.manager.SetEthClientGetter(ethClientGetter, time.Second)
+
+			to := common.HexToAddress("0x2")
+			tx := gethtypes.NewTx(&gethtypes.DynamicFeeTx{ChainID: new(big.Int).SetUint64(s.nodeConfig.NetworkID), Nonce: 178, To: &to})
+			_, err := s.manager.SendTransactionWithSignature(&wallettypes.SendTxArgs{}, tx)
+			s.Require().ErrorContains(err, tc.first.Error())
+			s.Require().ErrorContains(err, tc.second.Error())
+			s.Equal(tc.taken, errors.Is(err, ErrNonceTaken))
+			s.Equal(tc.taken, len(s.manager.refusedNonces) == 1)
+		})
+	}
 }

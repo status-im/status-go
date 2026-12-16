@@ -317,7 +317,9 @@ func (h *HopBridgeProcessor) sendOrBuildV2(sendArgs *wallettypes.SendTxArgs, sig
 	}
 
 	var nonce uint64
-	if lastUsedNonce < 0 {
+	if sendArgs.Nonce != nil {
+		nonce = uint64(*sendArgs.Nonce)
+	} else if lastUsedNonce < 0 {
 		nonce, err = h.transactor.NextNonce(context.Background(), h.ethClientGetter, fromChain.ChainID, sendArgs.From)
 		if err != nil {
 			return tx, createBridgeHopErrorResponse(err)

@@ -98,11 +98,11 @@ func dueGasRefreshes(route routes.Route, chainID uint64, now time.Time, txEstima
 // staleGasRefreshes picks the build's re-estimates: estimates older than GasEstimateMaxAge (the
 // update loop may have stopped). Confirmed gas is never changed; the build refuses it if it is below
 // the new estimate.
-func staleGasRefreshes(route routes.Route, approvalPlaced func(processorName string) bool, now time.Time,
+func staleGasRefreshes(route routes.Route, approvalPlaced func(path *routes.Path) bool, now time.Time,
 	txEstimator, approvalEstimator gasEstimatorFactory) []*gasRefresh {
 	var refreshes []*gasRefresh
 	for i, path := range route {
-		approval := path.ApprovalRequired && !approvalPlaced(path.ProcessorName)
+		approval := path.ApprovalRequired && !approvalPlaced(path)
 		if !path.GasEstimateFresh(approval, now) {
 			refreshes = append(refreshes, newGasRefresh(i, path, approval, txEstimator, approvalEstimator))
 		}

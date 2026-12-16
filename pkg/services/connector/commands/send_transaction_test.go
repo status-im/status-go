@@ -14,7 +14,6 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 
 	"github.com/status-im/status-go/internal/crypto/types"
-	mock_client "github.com/status-im/status-go/internal/rpc/chain/mock/client"
 	"github.com/status-im/status-go/internal/signal"
 	"github.com/status-im/status-go/pkg/services/wallet/router/fees"
 	"github.com/status-im/status-go/pkg/services/wallet/wallettypes"
@@ -84,9 +83,7 @@ func TestSendTransactionWithSignalTimout(t *testing.T) {
 	backupWalletResponseMaxInterval := WalletResponseMaxInterval
 	WalletResponseMaxInterval = 1 * time.Millisecond
 
-	mockedChainClient := mock_client.NewMockClientInterface(state.mockCtrl)
-	mockedChainClient.EXPECT().PendingNonceAt(gomock.Any(), common.Address(accountAddress)).Times(1).Return(uint64(10), nil)
-	state.ethClientGetter.EXPECT().EthClient(uint64(1)).AnyTimes().Return(mockedChainClient, nil)
+	state.nonceGetter.EXPECT().NextNonce(gomock.Any(), gomock.Any(), uint64(1), accountAddress).Times(1).Return(uint64(10), nil)
 	state.feeManager.EXPECT().SuggestedFees(gomock.Any(), uint64(1), common.Address(accountAddress)).Times(1).Return(
 		&fees.SuggestedFees{
 			GasPrice:             big.NewInt(1),
@@ -144,9 +141,7 @@ func TestSendTransactionWithSignalAccepted(t *testing.T) {
 	}))
 	t.Cleanup(signal.ResetHandler)
 
-	mockedChainClient := mock_client.NewMockClientInterface(state.mockCtrl)
-	mockedChainClient.EXPECT().PendingNonceAt(gomock.Any(), common.Address(accountAddress)).Times(1).Return(uint64(10), nil)
-	state.ethClientGetter.EXPECT().EthClient(uint64(1)).AnyTimes().Return(mockedChainClient, nil)
+	state.nonceGetter.EXPECT().NextNonce(gomock.Any(), gomock.Any(), uint64(1), accountAddress).Times(1).Return(uint64(10), nil)
 	state.feeManager.EXPECT().SuggestedFees(gomock.Any(), uint64(1), common.Address(accountAddress)).Times(1).Return(
 		&fees.SuggestedFees{
 			GasPrice:             big.NewInt(1),
@@ -201,9 +196,7 @@ func TestSendTransactionWithSignalRejected(t *testing.T) {
 	}))
 	t.Cleanup(signal.ResetHandler)
 
-	mockedChainClient := mock_client.NewMockClientInterface(state.mockCtrl)
-	mockedChainClient.EXPECT().PendingNonceAt(gomock.Any(), common.Address(accountAddress)).Times(1).Return(uint64(10), nil)
-	state.ethClientGetter.EXPECT().EthClient(uint64(1)).AnyTimes().Return(mockedChainClient, nil)
+	state.nonceGetter.EXPECT().NextNonce(gomock.Any(), gomock.Any(), uint64(1), accountAddress).Times(1).Return(uint64(10), nil)
 	state.feeManager.EXPECT().SuggestedFees(gomock.Any(), uint64(1), common.Address(accountAddress)).Times(1).Return(
 		&fees.SuggestedFees{
 			GasPrice:             big.NewInt(1),

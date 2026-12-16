@@ -58,6 +58,7 @@ type testState struct {
 	handler         *ClientSideHandler
 	mockCtrl        *gomock.Controller
 	ethClientGetter *mock_chainutils.MockEthClientGetter
+	nonceGetter     *mock_chainutils.MockNonceGetter
 	feeManager      *mock_chainutils.MockFeeManager
 	networkManager  *networks.Manager
 }
@@ -95,6 +96,7 @@ func setupCommand(t *testing.T, method string) (state testState, close func()) {
 
 	state.mockCtrl = gomock.NewController(t)
 	state.ethClientGetter = mock_chainutils.NewMockEthClientGetter(state.mockCtrl)
+	state.nonceGetter = mock_chainutils.NewMockNonceGetter(state.mockCtrl)
 	state.feeManager = mock_chainutils.NewMockFeeManager(state.mockCtrl)
 
 	wcSessionDisconnector := NewWCSessionDisconnector(state.walletDb, nil)
@@ -115,7 +117,7 @@ func setupCommand(t *testing.T, method string) (state testState, close func()) {
 	case Method_SignTypedDataV4:
 		state.cmd = NewSignCommand(state.walletDb, state.handler)
 	case Method_EthSendTransaction:
-		state.cmd = NewSendTransactionCommand(state.walletDb, state.ethClientGetter, state.feeManager, state.handler)
+		state.cmd = NewSendTransactionCommand(state.walletDb, state.ethClientGetter, state.nonceGetter, state.feeManager, state.handler)
 	case Method_RequestPermissions:
 		state.cmd = NewRequestPermissionsCommand(state.walletDb, state.handler)
 	case Method_RevokePermissions:

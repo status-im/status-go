@@ -431,6 +431,28 @@ func (tm *PendingTxTracker) GetAllPending() ([]*PendingTransaction, error) {
 	return rowsToTransactions(rows)
 }
 
+// PendingNonces maps the account's pending nonces to the time they were sent.
+func (tm *PendingTxTracker) PendingNonces(chainID common.ChainID, from eth.Address) (map[uint64]time.Time, error) {
+	rows, err := tm.db.Query(`SELECT nonce, timestamp FROM pending_transactions
+		WHERE network_id = ? AND from_address = ? AND status = ? AND nonce IS NOT NULL`,
+		chainID, from, ac.Pending)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	nonces := make(map[uint64]time.Time)
+	for rows.Next() {
+		var nonce uint64
+		var timestamp int64
+		if err := rows.Scan(&nonce, &timestamp); err != nil {
+			return nil, err
+		}
+		nonces[nonce] = time.Unix(timestamp, 0)
+	}
+	return nonces, rows.Err()
+}
+
 // StoreAndTrackPendingTx store the details of a pending transaction and track it until it is mined
 func (tm *PendingTxTracker) StoreAndTrackPendingTx(transaction *PendingTransaction) error {
 	err := tm.addPendingAndNotify(transaction)

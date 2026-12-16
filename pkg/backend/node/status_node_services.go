@@ -195,6 +195,7 @@ func (b *StatusNode) connectorService() *connector.Service {
 			logger,
 			b.walletDB,
 			b.rpcClient,
+			b.transactor,
 			fees.NewFeeManager(b.rpcClient, logger.Named("feeManager")),
 			b.networkManager,
 			&connector.Config{

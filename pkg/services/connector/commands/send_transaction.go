@@ -28,15 +28,17 @@ var (
 
 type SendTransactionCommand struct {
 	ethClientGetter chainutils.EthClientGetter
+	nonceGetter     chainutils.NonceGetter
 	feeManager      chainutils.FeeManager
 	db              *sql.DB
 	clientHandler   ClientSideHandlerInterface
 }
 
-func NewSendTransactionCommand(db *sql.DB, ethClientGetter chainutils.EthClientGetter, feeManager chainutils.FeeManager, clientHandler ClientSideHandlerInterface) *SendTransactionCommand {
+func NewSendTransactionCommand(db *sql.DB, ethClientGetter chainutils.EthClientGetter, nonceGetter chainutils.NonceGetter, feeManager chainutils.FeeManager, clientHandler ClientSideHandlerInterface) *SendTransactionCommand {
 	return &SendTransactionCommand{
 		db:              db,
 		ethClientGetter: ethClientGetter,
+		nonceGetter:     nonceGetter,
 		feeManager:      feeManager,
 		clientHandler:   clientHandler,
 	}
@@ -117,12 +119,7 @@ func (c *SendTransactionCommand) Execute(ctx context.Context, request RPCRequest
 	}
 
 	if params.Nonce == nil {
-		ethClient, err := c.ethClientGetter.EthClient(dApp.ChainID)
-		if err != nil {
-			return "", err
-		}
-
-		nonce, err := ethClient.PendingNonceAt(ctx, common.Address(dApp.SharedAccount))
+		nonce, err := c.nonceGetter.NextNonce(ctx, c.ethClientGetter, dApp.ChainID, dApp.SharedAccount)
 		if err != nil {
 			return "", err
 		}

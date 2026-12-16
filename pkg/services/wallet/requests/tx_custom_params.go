@@ -18,7 +18,7 @@ var (
 
 type PathTxCustomParams struct {
 	GasFeeMode    fees.GasFeeMode `json:"gasFeeMode" validate:"gasFeeModeValid"`
-	Nonce         uint64          `json:"nonce"`
+	Nonce         *uint64         `json:"nonce"` // only if the user chose it
 	GasAmount     uint64          `json:"gasAmount"`
 	MaxFeesPerGas *hexutil.Big    `json:"maxFeesPerGas"`
 	PriorityFee   *hexutil.Big    `json:"priorityFee"`
