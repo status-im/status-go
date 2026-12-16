@@ -28,6 +28,7 @@ replace github.com/mutecomm/go-sqlcipher/v4 v4.4.2 => github.com/status-im/go-sq
 replace github.com/libp2p/go-libp2p-pubsub v0.13.1 => github.com/waku-org/go-libp2p-pubsub v0.13.1-gowaku
 
 require (
+	github.com/adraffy/go-ens-normalize v0.1.1
 	github.com/anacrolix/torrent v1.41.0
 	github.com/beevik/ntp v0.3.0
 	github.com/cenkalti/backoff/v3 v3.2.2
@@ -125,8 +126,6 @@ require (
 	go.opentelemetry.io/otel/sdk v1.37.0
 	go.opentelemetry.io/otel/trace v1.37.0
 )
-
-require github.com/adraffy/go-ens-normalize v0.1.1 // indirect
 
 require (
 	4d63.com/gocheckcompilerdirectives v1.3.0 // indirect
