@@ -44,8 +44,6 @@ type ClientWithFallback struct {
 	closed atomic.Bool    // flag to track if client is closed
 }
 
-// Don't mark connection as failed if we get one of these errors
-
 func NewClient(ethClients []ethclient.RPSLimitedEthClientInterface, chainID uint64, providersHealthManager *healthmanager.ProvidersHealthManager) *ClientWithFallback {
 	cbConfig := circuitbreaker.Config{
 		Timeout:               20000,

@@ -124,7 +124,7 @@ func (v *Verifier) verifyLoop() {
 	pt := pausable.NewPausableTicker(pausable.PausableTickerConfig{
 		Interval: ensVerifyInterval,
 		OnTick: func() {
-			if !v.online || v.rpcEndpoint == "" || v.contractAddress == "" {
+			if !v.online || (v.chatKeyResolver == nil && (v.rpcEndpoint == "" || v.contractAddress == "")) {
 				return
 			}
 			if err := v.verify(context.Background(), v.rpcEndpoint, v.contractAddress); err != nil {

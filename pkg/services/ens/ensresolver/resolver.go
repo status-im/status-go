@@ -285,8 +285,11 @@ func (e *EnsResolver) resolveWrappedOwner(ctx context.Context, chainID uint64, n
 	tokenId := new(big.Int).SetBytes(nameHash.Bytes())
 
 	owner, err := nameWrapper.OwnerOf(callOpts, tokenId)
+	if isRevert(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, nil // treat as unowned
+		return nil, err
 	}
 
 	return &owner, nil
