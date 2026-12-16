@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/adraffy/go-ens-normalize/ensip15"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -395,7 +396,7 @@ func (v *Verifier) verifyENSName(ctx context.Context, ensInfo Details, ethclient
 	}
 
 	if v.chatKeyResolver != nil {
-		normalized, err := ens.Normalize(ensName)
+		normalized, err := ensip15.Shared().Normalize(ensName)
 		if err != nil || !strings.HasSuffix(normalized, ".eth") {
 			response.PublicKey = publicKey
 			return response

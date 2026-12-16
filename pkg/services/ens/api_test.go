@@ -179,6 +179,34 @@ func TestValidateUsername(t *testing.T) {
 			expectedErr: false,
 		},
 		{
+			name:        "valid emoji username",
+			username:    "💩.eth",
+			expectedErr: false,
+		},
+		{
+			name:        "valid short unicode username",
+			username:    "ö.eth",
+			expectedErr: false,
+		},
+		{
+			name:        "invalid - not normalized",
+			username:    "Alice.eth",
+			expectedErr: true,
+			errContains: "must be normalized: alice.eth",
+		},
+		{
+			name:        "invalid - disallowed character",
+			username:    "a_b.eth",
+			expectedErr: true,
+			errContains: "user name must be a valid ENS name ending with .eth",
+		},
+		{
+			name:        "invalid - empty label",
+			username:    "a..eth",
+			expectedErr: true,
+			errContains: "user name must be a valid ENS name ending with .eth",
+		},
+		{
 			name:        "invalid - no .eth suffix",
 			username:    "invalidusername",
 			expectedErr: true,

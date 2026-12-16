@@ -7,10 +7,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/adraffy/go-ens-normalize/ensip15"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multibase"
 	"github.com/multiformats/go-multihash"
@@ -44,20 +44,26 @@ func NewAPI(rpcClient *rpc.Client, accountsManager *accsmanagement.AccountsManag
 }
 
 func ValidateUsername(username string) error {
-	// Validate ENS name format: allows subdomains (e.g., subdomain.domain.eth)
-	ensPattern := `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.eth$`
-	matched, err := regexp.MatchString(ensPattern, username)
-	if err != nil {
-		return fmt.Errorf("failed to validate username: %w", err)
-	}
-	if !matched {
+	if !strings.HasSuffix(username, ".eth") || len(username) == len(".eth") {
 		return fmt.Errorf("user name must be a valid ENS name ending with .eth")
+	}
+	normalized, err := NormalizeName(username)
+	if err != nil {
+		return fmt.Errorf("user name must be a valid ENS name ending with .eth: %w", err)
+	}
+	if normalized != username {
+		return fmt.Errorf("user name must be normalized: %s", normalized)
 	}
 	// Make sure the username does not end with .stateofus.eth.stateofus.eth, which happens due to a bug in some older clients
 	if strings.HasSuffix(username, ".stateofus.eth.stateofus.eth") {
 		return fmt.Errorf("user name must not have a duplicated domain")
 	}
 	return nil
+}
+
+// NormalizeName returns the ENSIP-15 normalized form of an ENS name.
+func NormalizeName(name string) (string, error) {
+	return ensip15.Shared().Normalize(name)
 }
 
 type URI struct {
@@ -98,6 +104,11 @@ func (api *API) unixTime() uint64 {
 func (api *API) GetEnsUsernames(ctx context.Context) ([]*UsernameDetail, error) {
 	removed := false
 	return api.db.GetEnsUsernames(&removed)
+}
+
+// NormalizeName returns the ENSIP-15 normalized form of an ENS name, or why it isn't a valid one.
+func (api *API) NormalizeName(ctx context.Context, username string) (string, error) {
+	return NormalizeName(username)
 }
 
 func (api *API) Add(ctx context.Context, chainID uint64, username string) error {
