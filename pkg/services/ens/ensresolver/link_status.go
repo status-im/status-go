@@ -33,7 +33,7 @@ const (
 
 type LinkStatus struct {
 	State LinkState `json:"state"`
-	// Owner is the name's current owner, zero when unknown.
+	// Owner is the name's current owner, zero when unknown or when the name is linked.
 	Owner common.Address `json:"ownerAddress"`
 	// Writer is the account to link the name from: the owner when it can, else
 	// the first account that can.
@@ -43,25 +43,25 @@ type LinkStatus struct {
 // LinkStatus tells how the name relates to chatKey (uncompressed hex) and which of
 // accounts can link it.
 func (e *EnsResolver) LinkStatus(ctx context.Context, chainID uint64, username, chatKey string, accounts []common.Address) (*LinkStatus, error) {
-	ownerAddress, err := e.OwnerOf(ctx, chainID, username)
+	currentKey, err := e.PublicKeyOf(ctx, chainID, username)
 	if err != nil {
 		return nil, err
 	}
 	status := &LinkStatus{}
+	if currentKey != "" && strings.EqualFold(currentKey, chatKey) {
+		status.State = LinkStateLinked
+		return status, nil
+	}
+
+	ownerAddress, err := e.OwnerOf(ctx, chainID, username)
+	if err != nil {
+		return nil, err
+	}
 	if ownerAddress != nil {
 		status.Owner = *ownerAddress
 	}
 	if isStatusUsername(username) && status.Owner == (common.Address{}) {
 		status.State = LinkStateAvailable
-		return status, nil
-	}
-
-	currentKey, err := e.PublicKeyOf(ctx, chainID, username)
-	if err != nil {
-		return nil, err
-	}
-	if currentKey != "" && strings.EqualFold(currentKey, chatKey) {
-		status.State = LinkStateLinked
 		return status, nil
 	}
 

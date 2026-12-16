@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/status-im/status-go/internal/contracts"
+	"github.com/status-im/status-go/internal/contracts/registrar"
 	"github.com/status-im/status-go/internal/contracts/universalresolver"
 	"github.com/status-im/status-go/internal/rpc/chain/ethclient"
 	walletCommon "github.com/status-im/status-go/pkg/services/wallet/common"
@@ -48,6 +49,8 @@ type fakeChain struct {
 	wrappedOwners     map[common.Hash]common.Address
 	registryErr       error
 	registryCalls     int
+	ownerErr          error
+	ownerCalls        int
 }
 
 func (f *fakeChain) EthClient(uint64) (ethclient.EthClientInterface, error) {
@@ -69,6 +72,11 @@ func (f *fakeChain) CallContract(_ context.Context, call ethereum.CallMsg, _ *bi
 		return nil, err
 	}
 
+	registrarAddr, err := registrar.ContractAddress(testChainID)
+	if err != nil {
+		return nil, err
+	}
+
 	if resolver, ok := f.resolvers[*call.To]; ok {
 		return resolver.answer(call)
 	}
@@ -80,6 +88,10 @@ func (f *fakeChain) CallContract(_ context.Context, call ethereum.CallMsg, _ *bi
 		}
 		return f.universalResolver(call.Data)
 	case universalHelperByChainID[testChainID]:
+		f.ownerCalls++
+		if f.ownerErr != nil {
+			return nil, f.ownerErr
+		}
 		args, err := universalHelperMethods.Methods["findExactOwner"].Inputs.Unpack(call.Data[4:])
 		if err != nil {
 			return nil, err
@@ -100,6 +112,8 @@ func (f *fakeChain) CallContract(_ context.Context, call ethereum.CallMsg, _ *bi
 		return common.LeftPadBytes(f.wrappedOwners[node].Bytes(), 32), nil
 	case testPublicResolver:
 		return publicResolverAnswer(call.Data)
+	case registrarAddr:
+		return common.LeftPadBytes(nil, 32), nil
 	}
 	return nil, errors.New("unexpected call to " + call.To.Hex())
 }

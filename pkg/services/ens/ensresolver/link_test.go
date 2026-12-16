@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -67,6 +68,7 @@ func (f *fakeChain) answerFindResolver(data []byte) ([]byte, error) {
 type fakeResolver struct {
 	interfaces map[[4]byte]bool
 	writers    map[common.Address]bool
+	writes     int
 }
 
 func (r *fakeResolver) answer(call ethereum.CallMsg) ([]byte, error) {
@@ -78,6 +80,7 @@ func (r *fakeResolver) answer(call ethereum.CallMsg) ([]byte, error) {
 		}
 		return supportsInterface.Outputs.Pack(r.interfaces[args[0].([4]byte)])
 	}
+	r.writes++
 	if r.writers[call.From] {
 		return nil, nil
 	}
@@ -122,7 +125,7 @@ func TestParseChatKey(t *testing.T) {
 	} {
 		require.Equal(t, testChatKey, ParseChatKey(value), value)
 	}
-	for _, value := range []string{"", "alice", "zQ3notakey", "0x04abcd", testChatKey[:len(testChatKey)-2]} {
+	for _, value := range []string{"", "alice", "zQ3notakey", "0x04abcd", testChatKey[:len(testChatKey)-2], testChatKey + "zz", testChatKey + "<script>", testChatKey + "00"} {
 		require.Empty(t, ParseChatKey(value), value)
 	}
 }
@@ -166,8 +169,9 @@ func linkTargetOf(t *testing.T, interfaces ...[4]byte) *LinkTarget {
 		supported[id] = true
 	}
 	chain := &fakeChain{
-		findResolver: foundResolver(testResolver, 0),
-		resolvers:    map[common.Address]*fakeResolver{testResolver: {interfaces: supported}},
+		universalResolver: records(t, nil, nil),
+		findResolver:      foundResolver(testResolver, 0),
+		resolvers:         map[common.Address]*fakeResolver{testResolver: {interfaces: supported}},
 	}
 	target, err := newTestResolver(chain).LinkTarget(context.Background(), testChainID, "alice.eth")
 	require.NoError(t, err)
@@ -177,10 +181,14 @@ func linkTargetOf(t *testing.T, interfaces ...[4]byte) *LinkTarget {
 
 func TestLinkTargetKinds(t *testing.T) {
 	require.Equal(t, ResolverKindPermissioned, linkTargetOf(t, permissionedResolverInterfaceID).Kind)
-	require.Equal(t, &LinkTarget{Resolver: testResolver, Kind: ResolverKindNode, Pubkey: true, Text: true, Multicall: true},
-		linkTargetOf(t, pubkeyInterfaceID, textInterfaceID, multicallInterfaceID))
+	for _, multicall := range multicallInterfaceIDs {
+		require.Equal(t, &LinkTarget{Resolver: testResolver, Kind: ResolverKindNode, Pubkey: true, Text: true, Multicall: true},
+			linkTargetOf(t, pubkeyInterfaceID, textInterfaceID, multicall))
+	}
+	require.Equal(t, &LinkTarget{Resolver: testResolver, Kind: ResolverKindNode, Pubkey: true, Text: true},
+		linkTargetOf(t, pubkeyInterfaceID, textInterfaceID))
 	require.Equal(t, &LinkTarget{Resolver: testResolver, Kind: ResolverKindNode, Pubkey: true}, linkTargetOf(t, pubkeyInterfaceID))
-	require.Equal(t, ResolverKindUnsupported, linkTargetOf(t, multicallInterfaceID).Kind)
+	require.Equal(t, ResolverKindUnsupported, linkTargetOf(t, multicallInterfaceIDs[0]).Kind)
 	require.Equal(t, ResolverKindUnsupported, linkTargetOf(t).Kind)
 }
 
@@ -218,6 +226,79 @@ func TestLinkCalldataWithoutMulticallKeepsPubkeyRecord(t *testing.T) {
 	data, err := LinkCalldata(&LinkTarget{Kind: ResolverKindNode, Pubkey: true, Text: true}, "alice.eth", testChatKey)
 	require.NoError(t, err)
 	require.Equal(t, nodeResolverMethods.Methods["setPubkey"].ID, data[:4])
+}
+
+func TestLinkTargetWithoutMulticallNotesTextRecordInUse(t *testing.T) {
+	chain := &fakeChain{
+		universalResolver: records(t, ptr(compressed(t, otherChatKey)), nil),
+		findResolver:      foundResolver(testResolver, 0),
+		resolvers: map[common.Address]*fakeResolver{testResolver: {
+			interfaces: map[[4]byte]bool{pubkeyInterfaceID: true, textInterfaceID: true},
+		}},
+	}
+	target, err := newTestResolver(chain).LinkTarget(context.Background(), testChainID, "alice.eth")
+	require.NoError(t, err)
+	require.True(t, target.TextInUse)
+}
+
+func TestLinkCalldataWithoutMulticallOverwritesTextRecordInUse(t *testing.T) {
+	data, err := LinkCalldata(&LinkTarget{Kind: ResolverKindNode, Pubkey: true, Text: true, TextInUse: true}, "alice.eth", testChatKey)
+	require.NoError(t, err)
+	require.Equal(t, nodeResolverMethods.Methods["setText"].ID, data[:4])
+}
+
+func TestPublicKeyOfFallsBackToPubkeyWhenTextAnswerIsUndecodable(t *testing.T) {
+	chain := &fakeChain{universalResolver: func(data []byte) ([]byte, error) {
+		ur := universalResolverABI(t)
+		args, err := ur.Methods["resolve"].Inputs.Unpack(data[4:])
+		require.NoError(t, err)
+		if bytes.HasPrefix(args[1].([]byte), ensRecordMethods.Methods["text"].ID) {
+			return ur.Methods["resolve"].Outputs.Pack([]byte{}, testResolver)
+		}
+		return records(t, nil, &[2][32]byte{testPubkeyX, testPubkeyY})(data)
+	}}
+
+	chatKey, err := newTestResolver(chain).PublicKeyOf(context.Background(), testChainID, "alice.eth")
+	require.NoError(t, err)
+	require.Equal(t, testChatKey, chatKey)
+}
+
+// rpcError is an error answered by a JSON-RPC node.
+type rpcError struct {
+	code    int
+	message string
+}
+
+func (e rpcError) Error() string          { return e.message }
+func (e rpcError) ErrorCode() int         { return e.code }
+func (e rpcError) ErrorData() interface{} { return "0x" }
+
+func TestIsRevertOnlyCountsChainAnswers(t *testing.T) {
+	for _, err := range []error{
+		rpcError{3, "execution reverted: custom error"},
+		rpcError{-32000, "invalid opcode: INVALID"},
+		fmt.Errorf("provider: %w", rpcError{3, "reverted"}),
+		errUnreachableName,
+	} {
+		require.True(t, isRevert(err), err.Error())
+	}
+	for _, err := range []error{
+		nil,
+		rpcError{-32005, "limit exceeded"},
+		rpcError{-32603, "internal error"},
+		rpcError{-32000, "header not found"},
+		fmt.Errorf("provider: %w", rpcError{429, "too many requests"}),
+		errNoResponse,
+	} {
+		require.False(t, isRevert(err), fmt.Sprint(err))
+	}
+}
+
+func TestPublicKeyOfFailsWhenProviderAnswersWithAnError(t *testing.T) {
+	chain := &fakeChain{universalResolver: func([]byte) ([]byte, error) { return nil, rpcError{-32005, "limit exceeded"} }}
+
+	_, err := newTestResolver(chain).PublicKeyOf(context.Background(), testChainID, "alice.eth")
+	require.Error(t, err)
 }
 
 func TestLinkCalldataForTextOnlyNodeResolverSetsText(t *testing.T) {

@@ -9,6 +9,8 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/status-im/status-go/internal/contracts/universalresolver"
@@ -29,7 +31,7 @@ var ErrUnsupportedResolver = errors.New("the name's resolver cannot hold a chat 
 var (
 	pubkeyInterfaceID               = [4]byte{0xc8, 0x69, 0x02, 0x33}
 	textInterfaceID                 = [4]byte{0x59, 0xd1, 0xd4, 0x3c}
-	multicallInterfaceID            = [4]byte{0xac, 0x96, 0x50, 0xd8}
+	multicallInterfaceIDs           = [][4]byte{{0x4f, 0xbf, 0x04, 0x33}, {0xac, 0x96, 0x50, 0xd8}}
 	permissionedResolverInterfaceID = [4]byte{0x8c, 0x24, 0x27, 0xcc}
 )
 
@@ -74,6 +76,23 @@ type LinkTarget struct {
 	Pubkey    bool
 	Text      bool
 	Multicall bool
+	// TextInUse is set when the `app.status` record holds a chat key, which reads prefer over pubkey.
+	TextInUse bool
+}
+
+// revertCode is the JSON-RPC error code of a reverted eth_call.
+const revertCode = 3
+
+var vmFailures = []string{
+	vm.ErrExecutionReverted.Error(),
+	"invalid opcode",
+	vm.ErrOutOfGas.Error(),
+	vm.ErrInvalidJump.Error(),
+	vm.ErrWriteProtection.Error(),
+	vm.ErrReturnDataOutOfBounds.Error(),
+	"stack underflow",
+	"stack limit reached",
+	bind.ErrNoCode.Error(),
 }
 
 // isRevert reports an answer from the chain, as opposed to a failure to reach it.
@@ -81,11 +100,17 @@ func isRevert(err error) bool {
 	if err == nil {
 		return false
 	}
-	var dataErr rpc.DataError
-	if errors.As(err, &dataErr) {
+	var rpcErr rpc.Error
+	if errors.As(err, &rpcErr) && rpcErr.ErrorCode() == revertCode {
 		return true
 	}
-	return strings.Contains(err.Error(), "execution reverted")
+	message := err.Error()
+	for _, failure := range vmFailures {
+		if strings.Contains(message, failure) {
+			return true
+		}
+	}
+	return false
 }
 
 // ownResolver returns the resolver set on the name itself.
@@ -148,12 +173,16 @@ func (e *EnsResolver) call(ctx context.Context, chainID uint64, msg ethereum.Cal
 
 // textChatKey returns the chat key held by the name's `app.status` text record, or "".
 func (e *EnsResolver) textChatKey(ctx context.Context, chainID uint64, username string) (string, error) {
-	values, err := e.resolveENSRecord(ctx, chainID, username, "text", AppStatusTextKey)
+	output, _, err := e.resolve(ctx, chainID, username, "text", AppStatusTextKey)
 	if isRevert(err) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
+	}
+	values, err := ensRecordMethods.Unpack("text", output)
+	if err != nil {
+		return "", nil
 	}
 	return ParseChatKey(*abi.ConvertType(values[0], new(string)).(*string)), nil
 }
@@ -177,11 +206,14 @@ func ParseChatKey(value string) string {
 	if !strings.HasPrefix(value, "0x04") {
 		return ""
 	}
-	raw := common.FromHex(value)
+	raw, err := hexutil.Decode(value)
+	if err != nil {
+		return ""
+	}
 	if _, err := crypto.UnmarshalPubkey(raw); err != nil {
 		return ""
 	}
-	return value
+	return hexutil.Encode(raw)
 }
 
 // LinkTarget returns the resolver the name's chat key record is written to, and how.
@@ -211,14 +243,28 @@ func (e *EnsResolver) LinkTarget(ctx context.Context, chainID uint64, username s
 	}{
 		{pubkeyInterfaceID, &target.Pubkey},
 		{textInterfaceID, &target.Text},
-		{multicallInterfaceID, &target.Multicall},
 	} {
 		if *profile.supported, err = e.supportsInterface(ctx, chainID, resolverAddress, profile.id); err != nil {
 			return nil, err
 		}
 	}
+	for _, id := range multicallInterfaceIDs {
+		if target.Multicall {
+			break
+		}
+		if target.Multicall, err = e.supportsInterface(ctx, chainID, resolverAddress, id); err != nil {
+			return nil, err
+		}
+	}
 	if target.Pubkey || target.Text {
 		target.Kind = ResolverKindNode
+	}
+	if target.Pubkey && target.Text && !target.Multicall {
+		textKey, err := e.textChatKey(ctx, chainID, username)
+		if err != nil {
+			return nil, err
+		}
+		target.TextInUse = textKey != ""
 	}
 	return target, nil
 }
@@ -256,9 +302,12 @@ func LinkCalldata(target *LinkTarget, username, chatKey string) ([]byte, error) 
 		return permissionedResolverMethods.Pack("setText", universalresolver.DNSEncode(username), AppStatusTextKey, compressedKey)
 	}
 
+	writeText := target.Text && (target.Multicall || !target.Pubkey || target.TextInUse)
+	writePubkey := target.Pubkey && (target.Multicall || !writeText)
+
 	node := [32]byte(walletCommon.NameHash(username))
 	var calls [][]byte
-	if target.Pubkey {
+	if writePubkey {
 		x, y := walletCommon.ExtractCoordinates(chatKey)
 		setPubkey, err := nodeResolverMethods.Pack("setPubkey", node, x, y)
 		if err != nil {
@@ -266,7 +315,7 @@ func LinkCalldata(target *LinkTarget, username, chatKey string) ([]byte, error) 
 		}
 		calls = append(calls, setPubkey)
 	}
-	if target.Text && (len(calls) == 0 || target.Multicall) {
+	if writeText {
 		setText, err := nodeResolverMethods.Pack("setText", node, AppStatusTextKey, compressedKey)
 		if err != nil {
 			return nil, err

@@ -238,10 +238,12 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 		s.config.ShhextConfig.VerifyENSURL,
 		s.config.ShhextConfig.VerifyENSContractAddress,
 	)
-	chatKeyResolver := ensresolver.NewEnsResolver(s.rpcClient)
-	ensVerifier.SetChatKeyResolver(func(ctx context.Context, name string) (string, error) {
-		return chatKeyResolver.PublicKeyOf(ctx, w_common.EthereumMainnet, name)
-	})
+	if s.rpcClient != nil {
+		chatKeyResolver := ensresolver.NewEnsResolver(s.rpcClient)
+		ensVerifier.SetChatKeyResolver(func(ctx context.Context, name string) (string, error) {
+			return chatKeyResolver.PublicKeyOf(ctx, w_common.EthereumMainnet, name)
+		})
+	}
 
 	options, err := buildMessengerOptions(s.config, params.Identity, params.AppDB, params.WalletDB, params.HTTPServer,
 		s.rpcClient, s.multiAccountsDB, params.Account, envelopeEventsConfig, s.accountsDB, params.WalletService,

@@ -3,6 +3,7 @@ package pathprocessor
 import (
 	"context"
 	"math/big"
+	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -53,8 +54,13 @@ func (s *ENSPublicKeyProcessor) CalculateFees(params ProcessorInputParams) (*big
 	return walletCommon.ZeroBigIntValue(), walletCommon.ZeroBigIntValue(), nil
 }
 
+// ensLookupTimeout bounds the chain reads that find where a name's chat key is written.
+const ensLookupTimeout = 30 * time.Second
+
 func (s *ENSPublicKeyProcessor) PackTxInputData(params ProcessorInputParams) ([]byte, error) {
-	target, err := s.ensResolver.LinkTarget(context.Background(), params.FromChain.ChainID, params.Username)
+	ctx, cancel := context.WithTimeout(context.Background(), ensLookupTimeout)
+	defer cancel()
+	target, err := s.ensResolver.LinkTarget(ctx, params.FromChain.ChainID, params.Username)
 	if err != nil {
 		return []byte{}, createENSPublicKeyErrorResponse(err)
 	}
@@ -101,7 +107,9 @@ func (s *ENSPublicKeyProcessor) CalculateAmountOut(params ProcessorInputParams) 
 }
 
 func (s *ENSPublicKeyProcessor) GetContractAddress(params ProcessorInputParams) (common.Address, error) {
-	addr, err := s.ensResolver.Resolver(context.Background(), params.FromChain.ChainID, params.Username)
+	ctx, cancel := context.WithTimeout(context.Background(), ensLookupTimeout)
+	defer cancel()
+	addr, err := s.ensResolver.Resolver(ctx, params.FromChain.ChainID, params.Username)
 	if err != nil {
 		return common.Address{}, createENSPublicKeyErrorResponse(err)
 	}

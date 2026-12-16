@@ -9,6 +9,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/status-im/status-go/internal/contracts/universalresolver"
+	walletCommon "github.com/status-im/status-go/pkg/services/wallet/common"
 )
 
 var (
@@ -39,10 +40,76 @@ func linkStatus(t *testing.T, chain *fakeChain, accounts ...common.Address) *Lin
 	return status
 }
 
-func TestLinkStatusLinked(t *testing.T) {
-	status := linkStatus(t, v2NameChain(t, ptr(compressed(t, testChatKey)), ownerAccount), ownerAccount)
+func v1NameChain(t *testing.T, text *string, pubkey *[2][32]byte, interfaces ...[4]byte) *fakeChain {
+	supported := map[[4]byte]bool{}
+	for _, id := range interfaces {
+		supported[id] = true
+	}
+	node := walletCommon.NameHash("alice.eth")
+	return &fakeChain{
+		registryOwners:    map[common.Hash]common.Address{node: ownerAccount},
+		registryResolvers: map[common.Hash]common.Address{node: testResolver},
+		universalResolver: records(t, text, pubkey),
+		resolvers: map[common.Address]*fakeResolver{testResolver: {
+			interfaces: supported,
+			writers:    map[common.Address]bool{ownerAccount: true},
+		}},
+	}
+}
+
+func TestLinkStatusLinkedNeedsNoOwnerNorWriteCheck(t *testing.T) {
+	chain := v2NameChain(t, ptr(compressed(t, testChatKey)), ownerAccount)
+	status := linkStatus(t, chain, ownerAccount)
 	require.Equal(t, LinkStateLinked, status.State)
+	require.Zero(t, chain.ownerCalls)
+	require.Zero(t, chain.resolvers[testResolver].writes)
+}
+
+func TestLinkStatusLinkedThroughPubkeyRecord(t *testing.T) {
+	chain := v1NameChain(t, nil, &[2][32]byte{testPubkeyX, testPubkeyY}, pubkeyInterfaceID)
+	require.Equal(t, LinkStateLinked, linkStatus(t, chain, ownerAccount).State)
+}
+
+func TestLinkStatusOfV1NameWithMulticall(t *testing.T) {
+	chain := v1NameChain(t, nil, nil, pubkeyInterfaceID, textInterfaceID, multicallInterfaceIDs[0])
+	status := linkStatus(t, chain, ownerAccount)
+	require.Equal(t, LinkStateLinkable, status.State)
+	require.Equal(t, &ownerAccount, status.Writer)
 	require.Equal(t, ownerAccount, status.Owner)
+}
+
+func TestLinkStatusOfV1NameWhoseTextRecordHoldsAnotherKey(t *testing.T) {
+	chain := v1NameChain(t, ptr(compressed(t, otherChatKey)), &[2][32]byte{testPubkeyX, testPubkeyY}, pubkeyInterfaceID, textInterfaceID)
+	resolver := newTestResolver(chain)
+	status, err := resolver.LinkStatus(context.Background(), testChainID, "alice.eth", testChatKey, []common.Address{ownerAccount})
+	require.NoError(t, err)
+	require.Equal(t, LinkStateLinkedOtherKey, status.State)
+
+	target, err := resolver.LinkTarget(context.Background(), testChainID, "alice.eth")
+	require.NoError(t, err)
+	data, err := LinkCalldata(target, "alice.eth", testChatKey)
+	require.NoError(t, err)
+	require.Equal(t, nodeResolverMethods.Methods["setText"].ID, data[:4])
+}
+
+func TestLinkStatusOfUnregisteredStatusUsernameIsAvailable(t *testing.T) {
+	chain := &fakeChain{universalResolver: records(t, nil, nil)}
+	status, err := newTestResolver(chain).LinkStatus(context.Background(), testChainID, "alice.stateofus.eth", testChatKey, []common.Address{ownerAccount})
+	require.NoError(t, err)
+	require.Equal(t, LinkStateAvailable, status.State)
+}
+
+func TestLinkStatusFailsWhenAnyLookupFails(t *testing.T) {
+	chain := v2NameChain(t, nil, ownerAccount)
+	chain.ownerErr = errNoResponse
+	_, err := newTestResolver(chain).LinkStatus(context.Background(), testChainID, "alice.eth", testChatKey, []common.Address{ownerAccount})
+	require.ErrorIs(t, err, errNoResponse)
+
+	chain = v2NameChain(t, nil, ownerAccount)
+	chain.resolvers = map[common.Address]*fakeResolver{}
+	chain.findResolver = foundResolver(common.HexToAddress("0x4444444444444444444444444444444444444444"), 0)
+	_, err = newTestResolver(chain).LinkStatus(context.Background(), testChainID, "alice.eth", testChatKey, []common.Address{ownerAccount})
+	require.Error(t, err)
 }
 
 func TestLinkStatusLinkablePrefersOwner(t *testing.T) {
