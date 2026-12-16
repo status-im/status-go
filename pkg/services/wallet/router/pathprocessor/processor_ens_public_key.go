@@ -3,10 +3,8 @@ package pathprocessor
 import (
 	"context"
 	"math/big"
-	"strings"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	ethTypes "github.com/ethereum/go-ethereum/core/types"
 
@@ -19,10 +17,8 @@ import (
 	"github.com/status-im/status-go/pkg/services/wallet/wallettypes"
 )
 
-// setPubkeyABI is the single public-resolver method used to attach a chat key to
-// an ENS name: `setPubkey(bytes32 node, bytes32 x, bytes32 y)`.
-const setPubkeyABI = `[{"name":"setPubkey","inputs":[{"type":"bytes32"},{"type":"bytes32"},{"type":"bytes32"}],"outputs":[],"stateMutability":"nonpayable","type":"function"}]`
-
+// ENSPublicKeyProcessor links an ENS name to a chat key: it writes the name's
+// chat key records, in the form its resolver takes.
 type ENSPublicKeyProcessor struct {
 	contractMaker   *contracts.ContractMaker
 	ethClientGetter rpc.EthClientGetter
@@ -58,13 +54,16 @@ func (s *ENSPublicKeyProcessor) CalculateFees(params ProcessorInputParams) (*big
 }
 
 func (s *ENSPublicKeyProcessor) PackTxInputData(params ProcessorInputParams) ([]byte, error) {
-	resolverABI, err := abi.JSON(strings.NewReader(setPubkeyABI))
+	target, err := s.ensResolver.LinkTarget(context.Background(), params.FromChain.ChainID, params.Username)
 	if err != nil {
 		return []byte{}, createENSPublicKeyErrorResponse(err)
 	}
 
-	x, y := walletCommon.ExtractCoordinates(params.PublicKey)
-	return resolverABI.Pack("setPubkey", walletCommon.NameHash(params.Username), x, y)
+	data, err := ensresolver.LinkCalldata(target, params.Username, params.PublicKey)
+	if err != nil {
+		return []byte{}, createENSPublicKeyErrorResponse(err)
+	}
+	return data, nil
 }
 
 func (s *ENSPublicKeyProcessor) EstimateGas(params ProcessorInputParams, input []byte) (uint64, error) {

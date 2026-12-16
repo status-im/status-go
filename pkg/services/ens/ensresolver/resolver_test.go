@@ -40,6 +40,9 @@ type fakeChain struct {
 	ethclient.EthClientInterface
 
 	universalResolver func(data []byte) ([]byte, error)
+	findResolver      func(dnsName []byte) (common.Address, int64, error)
+	v2Owners          map[string]common.Address
+	resolvers         map[common.Address]*fakeResolver
 	registryResolvers map[common.Hash]common.Address
 	registryOwners    map[common.Hash]common.Address
 	wrappedOwners     map[common.Hash]common.Address
@@ -66,9 +69,22 @@ func (f *fakeChain) CallContract(_ context.Context, call ethereum.CallMsg, _ *bi
 		return nil, err
 	}
 
+	if resolver, ok := f.resolvers[*call.To]; ok {
+		return resolver.answer(call)
+	}
+
 	switch *call.To {
 	case universalResolverAddr:
+		if bytes.HasPrefix(call.Data, universalResolverABI(nil).Methods["findResolver"].ID) {
+			return f.answerFindResolver(call.Data)
+		}
 		return f.universalResolver(call.Data)
+	case universalHelperByChainID[testChainID]:
+		args, err := universalHelperMethods.Methods["findExactOwner"].Inputs.Unpack(call.Data[4:])
+		if err != nil {
+			return nil, err
+		}
+		return common.LeftPadBytes(f.v2Owners[string(args[0].([]byte))].Bytes(), 32), nil
 	case ensRegistryAddress:
 		f.registryCalls++
 		if f.registryErr != nil {
@@ -104,7 +120,9 @@ func unreachable([]byte) ([]byte, error) {
 
 func universalResolverABI(t *testing.T) abi.ABI {
 	parsed, err := abi.JSON(strings.NewReader(universalresolver.UniversalResolverABI))
-	require.NoError(t, err)
+	if t != nil {
+		require.NoError(t, err)
+	}
 	return parsed
 }
 
@@ -200,11 +218,10 @@ func TestPublicKeyOfNameWithoutChatKeyIsEmpty(t *testing.T) {
 	require.Empty(t, pubkey)
 }
 
-func TestResolverIsReadFromRegistryBeforeUniversalResolver(t *testing.T) {
+func TestResolverOfNameServedFromV1RegistryIsRegistryResolver(t *testing.T) {
 	const username = "alice.eth"
-	readOnlyWrapper := common.HexToAddress("0x394d8eb4a4fdf599384deab25f31d111d755c398")
 	chain := &fakeChain{
-		universalResolver: universalResolverAnswering(t, "addr", readOnlyWrapper, testAccount),
+		findResolver:      foundResolver(ensV1ResolverByChainID[testChainID], 0),
 		registryResolvers: registryWith(username),
 	}
 
@@ -213,24 +230,51 @@ func TestResolverIsReadFromRegistryBeforeUniversalResolver(t *testing.T) {
 	require.Equal(t, testPublicResolver, *resolverAddr)
 }
 
-func TestResolverFallsBackToUniversalResolverForNamesUnknownToRegistry(t *testing.T) {
+func TestResolverOfV2NameIsFoundByUniversalResolver(t *testing.T) {
 	v2Resolver := common.HexToAddress("0x086b5a8efe7d765282d0eeb7f837e8f1c56a4ff5")
-	chain := &fakeChain{universalResolver: universalResolverAnswering(t, "addr", v2Resolver, testAccount)}
+	chain := &fakeChain{findResolver: foundResolver(v2Resolver, 0), registryResolvers: registryWith("alice.eth")}
 
 	resolverAddr, err := newTestResolver(chain).Resolver(context.Background(), testChainID, "alice.eth")
 	require.NoError(t, err)
 	require.Equal(t, v2Resolver, *resolverAddr)
+	require.Zero(t, chain.registryCalls)
+}
+
+func TestResolverInheritedFromParentIsNotTheNamesOwn(t *testing.T) {
+	v2Resolver := common.HexToAddress("0x086b5a8efe7d765282d0eeb7f837e8f1c56a4ff5")
+	chain := &fakeChain{findResolver: foundResolver(v2Resolver, 6)}
+
+	_, err := newTestResolver(chain).Resolver(context.Background(), testChainID, "alice.eth")
+	require.ErrorIs(t, err, ErrNoOwnResolver)
+}
+
+func TestResolverFallsBackToRegistryWhereUniversalResolverCannotFindResolvers(t *testing.T) {
+	chain := &fakeChain{registryResolvers: registryWith(testStatusUsername)}
+
+	resolverAddr, err := newTestResolver(chain).Resolver(context.Background(), testChainID, testStatusUsername)
+	require.NoError(t, err)
+	require.Equal(t, testPublicResolver, *resolverAddr)
 }
 
 func TestResolverDoesNotFallBackWhenRegistryIsUnreachable(t *testing.T) {
-	readOnlyWrapper := common.HexToAddress("0x394d8eb4a4fdf599384deab25f31d111d755c398")
 	chain := &fakeChain{
-		universalResolver: universalResolverAnswering(t, "addr", readOnlyWrapper, testAccount),
-		registryErr:       errors.New("rpc unavailable"),
+		findResolver: foundResolver(ensV1ResolverByChainID[testChainID], 0),
+		registryErr:  errors.New("rpc unavailable"),
 	}
 
 	_, err := newTestResolver(chain).Resolver(context.Background(), testChainID, "alice.eth")
 	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrNoOwnResolver)
+}
+
+func TestOwnerOfV2NameIsV2Owner(t *testing.T) {
+	const username = "alice.eth"
+	chain := &fakeChain{v2Owners: map[string]common.Address{string(universalresolver.DNSEncode(username)): testAccount}}
+
+	owner, err := newTestResolver(chain).OwnerOf(context.Background(), testChainID, username)
+	require.NoError(t, err)
+	require.Equal(t, testAccount, *owner)
+	require.Zero(t, chain.registryCalls)
 }
 
 func TestOwnerOfUnwrappedNameIsRegistryOwner(t *testing.T) {

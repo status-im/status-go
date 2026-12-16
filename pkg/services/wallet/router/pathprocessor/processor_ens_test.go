@@ -20,6 +20,7 @@ import (
 	mock_ethclient "github.com/status-im/status-go/internal/rpc/chain/ethclient/mock/client/ethclient"
 	mock_rpcclient "github.com/status-im/status-go/internal/rpc/mock/client"
 	"github.com/status-im/status-go/params"
+	"github.com/status-im/status-go/pkg/services/ens/ensresolver"
 	walletCommon "github.com/status-im/status-go/pkg/services/wallet/common"
 )
 
@@ -29,6 +30,7 @@ type fakeEnsResolver struct {
 	registrarErr     error
 	resolverAddress  *common.Address
 	resolverErr      error
+	linkTarget       *ensresolver.LinkTarget
 }
 
 func (f *fakeEnsResolver) GetRegistrarAddress(_ context.Context, _ uint64) (common.Address, error) {
@@ -37,6 +39,10 @@ func (f *fakeEnsResolver) GetRegistrarAddress(_ context.Context, _ uint64) (comm
 
 func (f *fakeEnsResolver) Resolver(_ context.Context, _ uint64, _ string) (*common.Address, error) {
 	return f.resolverAddress, f.resolverErr
+}
+
+func (f *fakeEnsResolver) LinkTarget(_ context.Context, _ uint64, _ string) (*ensresolver.LinkTarget, error) {
+	return f.linkTarget, f.resolverErr
 }
 
 func TestENSReleaseProcessor_EstimateGas(t *testing.T) {
@@ -102,7 +108,7 @@ func TestENSPublicKeyProcessor_EstimateGas(t *testing.T) {
 		FromChain: &mainnet,
 		FromAddr:  testFromAddr,
 		Username:  "myname.eth",
-		PublicKey: "0x04bb2024ce5d72e45d4a4f8589ae657ef9745855006996115a23a1af88d5708fbd652d0bc616376bf90a87f7d4e3ca73043f3746e017119a3f36cbf711b8c0dd25",
+		PublicKey: "0x0468c2095d750b905f1e6482190748db0b8695dd840b0a6ce4040ca7dea9dae406e379dffb98963e540582ac48b9368a37ad66d9adfcd2993f9958097efe1be6bc",
 	}
 
 	t.Run("estimates against the resolver contract", func(t *testing.T) {
@@ -112,7 +118,10 @@ func TestENSPublicKeyProcessor_EstimateGas(t *testing.T) {
 		mockRPCClient := mock_rpcclient.NewMockClientInterface(ctrl)
 		mockEthClient := mock_ethclient.NewMockEthClientInterface(ctrl)
 		processor := NewENSPublicKeyProcessor(mockRPCClient, nil, nil)
-		processor.ensResolver = &fakeEnsResolver{resolverAddress: &resolverAddress}
+		processor.ensResolver = &fakeEnsResolver{
+			resolverAddress: &resolverAddress,
+			linkTarget:      &ensresolver.LinkTarget{Resolver: resolverAddress, Kind: ensresolver.ResolverKindPermissioned},
+		}
 
 		input, err := processor.PackTxInputData(params)
 		require.NoError(t, err)
@@ -128,6 +137,14 @@ func TestENSPublicKeyProcessor_EstimateGas(t *testing.T) {
 		estimation, err := processor.EstimateGas(params, input)
 		require.NoError(t, err)
 		assert.Equal(t, uint64(70000), estimation)
+	})
+
+	t.Run("unsupported resolver is an error", func(t *testing.T) {
+		processor := NewENSPublicKeyProcessor(nil, nil, nil)
+		processor.ensResolver = &fakeEnsResolver{linkTarget: &ensresolver.LinkTarget{Resolver: resolverAddress}}
+
+		_, err := processor.PackTxInputData(params)
+		require.ErrorContains(t, err, ensresolver.ErrUnsupportedResolver.Error())
 	})
 
 	t.Run("zero resolver address is an error", func(t *testing.T) {

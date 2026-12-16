@@ -26,7 +26,8 @@ import (
 const ensRecordABI = `[` +
 	`{"name":"addr","inputs":[{"type":"bytes32"}],"outputs":[{"type":"address"}],"stateMutability":"view","type":"function"},` +
 	`{"name":"pubkey","inputs":[{"type":"bytes32"}],"outputs":[{"name":"x","type":"bytes32"},{"name":"y","type":"bytes32"}],"stateMutability":"view","type":"function"},` +
-	`{"name":"contenthash","inputs":[{"type":"bytes32"}],"outputs":[{"type":"bytes"}],"stateMutability":"view","type":"function"}` +
+	`{"name":"contenthash","inputs":[{"type":"bytes32"}],"outputs":[{"type":"bytes"}],"stateMutability":"view","type":"function"},` +
+	`{"name":"text","inputs":[{"type":"bytes32"},{"type":"string"}],"outputs":[{"type":"string"}],"stateMutability":"view","type":"function"}` +
 	`]`
 
 var ensRecordMethods = mustParseABI(ensRecordABI)
@@ -82,8 +83,8 @@ func (e *EnsResolver) GetRegistrarAddress(ctx context.Context, chainID uint64) (
 
 // resolveENSRecord executes a public-resolver record call (e.g. `addr`, `pubkey`,
 // `contenthash`) for the given username and returns the decoded output values.
-func (e *EnsResolver) resolveENSRecord(ctx context.Context, chainID uint64, username, method string) ([]interface{}, error) {
-	result, _, err := e.resolve(ctx, chainID, username, method)
+func (e *EnsResolver) resolveENSRecord(ctx context.Context, chainID uint64, username, method string, args ...interface{}) ([]interface{}, error) {
+	result, _, err := e.resolve(ctx, chainID, username, method, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +94,7 @@ func (e *EnsResolver) resolveENSRecord(ctx context.Context, chainID uint64, user
 
 // resolve executes a record call through the ENS Universal Resolver. Status usernames
 // it cannot resolve are read from the ENS registry instead.
-func (e *EnsResolver) resolve(ctx context.Context, chainID uint64, username, method string) ([]byte, common.Address, error) {
+func (e *EnsResolver) resolve(ctx context.Context, chainID uint64, username, method string, args ...interface{}) ([]byte, common.Address, error) {
 	if err := walletCommon.ValidateENSUsername(username); err != nil {
 		return nil, common.Address{}, err
 	}
@@ -104,7 +105,7 @@ func (e *EnsResolver) resolve(ctx context.Context, chainID uint64, username, met
 	}
 
 	node := walletCommon.NameHash(username)
-	data, err := ensRecordMethods.Pack(method, [32]byte(node))
+	data, err := ensRecordMethods.Pack(method, append([]interface{}{[32]byte(node)}, args...)...)
 	if err != nil {
 		return nil, common.Address{}, err
 	}
@@ -178,27 +179,18 @@ func isStatusUsername(username string) bool {
 	return strings.HasSuffix(username, "."+walletCommon.StatusDomain)
 }
 
-// Resolver returns the resolver that holds the name's records, which is also the
-// contract that accepts record updates such as setPubkey. The Universal Resolver
-// may answer through a read-only wrapper, so the ENS registry is asked first.
+// Resolver returns the resolver set on the name itself, the contract that accepts
+// its record updates. Names ENSv2 serves from the ENS v1 registry are answered by
+// the v1 registry.
 func (e *EnsResolver) Resolver(ctx context.Context, chainID uint64, username string) (*common.Address, error) {
 	if err := walletCommon.ValidateENSUsername(username); err != nil {
 		return nil, err
 	}
 
-	resolverAddress, err := e.registryResolver(ctx, chainID, walletCommon.NameHash(username))
-	if err == nil {
-		return &resolverAddress, nil
-	}
-	if !errors.Is(err, errNoRegistryResolver) {
-		return nil, err
-	}
-
-	_, resolverAddress, err = e.resolve(ctx, chainID, username, "addr")
+	resolverAddress, err := e.ownResolver(ctx, chainID, username)
 	if err != nil {
 		return nil, err
 	}
-
 	return &resolverAddress, nil
 }
 
@@ -230,10 +222,18 @@ func (e *EnsResolver) OwnerOf(ctx context.Context, chainID uint64, username stri
 		return e.statusUsernameOwner(ctx, chainID, username)
 	}
 
+	owner, err := e.v2Owner(ctx, chainID, username)
+	if err != nil {
+		return nil, err
+	}
+	if owner != (common.Address{}) {
+		return &owner, nil
+	}
+
 	// The ENS registry holds the owner of unwrapped names; for wrapped names it
 	// holds the NameWrapper, which in turn knows the real owner.
 	node := walletCommon.NameHash(username)
-	owner, err := e.registryLookup(ctx, chainID, "owner", node)
+	owner, err = e.registryLookup(ctx, chainID, "owner", node)
 	if err != nil {
 		return nil, err
 	}
@@ -300,8 +300,18 @@ func (e *EnsResolver) ContentHash(ctx context.Context, chainID uint64, username 
 	return contentHash, nil
 }
 
+// PublicKeyOf returns the chat key linked to the name: the `app.status` text record,
+// else the pubkey record. A name without either answers "".
 func (e *EnsResolver) PublicKeyOf(ctx context.Context, chainID uint64, username string) (string, error) {
+	chatKey, err := e.textChatKey(ctx, chainID, username)
+	if err != nil || chatKey != "" {
+		return chatKey, err
+	}
+
 	values, err := e.resolveENSRecord(ctx, chainID, username, "pubkey")
+	if isRevert(err) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}

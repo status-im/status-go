@@ -11,6 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/status-im/status-go/params"
+	"github.com/status-im/status-go/pkg/services/ens/ensresolver"
 	"github.com/status-im/status-go/pkg/services/wallet/requests"
 	tokentypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
 	"github.com/status-im/status-go/pkg/services/wallet/wallettypes"
@@ -54,6 +55,7 @@ type ApprovalPendingGasEstimator interface {
 type ensResolverIface interface {
 	GetRegistrarAddress(ctx context.Context, chainID uint64) (common.Address, error)
 	Resolver(ctx context.Context, chainID uint64, username string) (*common.Address, error)
+	LinkTarget(ctx context.Context, chainID uint64, username string) (*ensresolver.LinkTarget, error)
 }
 
 type ProcessorInputParams struct {

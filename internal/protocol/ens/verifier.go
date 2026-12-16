@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,7 +37,12 @@ const ensVerifyInterval = 30 * time.Second
 
 const verifyBatchTimeout = 15 * time.Second
 
+// ChatKeyResolver returns the chat key linked to an ENS name as uncompressed hex,
+// "" when it has none. It fails only when the chain could not be asked.
+type ChatKeyResolver func(ctx context.Context, name string) (string, error)
+
 type Verifier struct {
+	chatKeyResolver ChatKeyResolver
 	online          bool
 	persistence     *Persistence
 	logger          *zap.Logger
@@ -63,6 +69,12 @@ func New(logger *zap.Logger, timesource timesource.Provider, db *sql.DB, rpcEndp
 		quit:            make(chan struct{}),
 		batchTimeout:    verifyBatchTimeout,
 	}
+}
+
+// SetChatKeyResolver makes the verifier read chat key records through r instead
+// of its own RPC endpoint.
+func (v *Verifier) SetChatKeyResolver(r ChatKeyResolver) {
+	v.chatKeyResolver = r
 }
 
 func (v *Verifier) Start() error {
@@ -247,13 +259,15 @@ func (v *Verifier) verify(ctx context.Context, rpcEndpoint, contractAddress stri
 		}
 	}()
 
-	rpcClient, err := dialRPC(ctx, rpcEndpoint)
-	if err != nil {
-		return errors.Wrap(err, "failed to dial rpc endpoint")
+	var ethClient *ethclient.Client
+	if v.chatKeyResolver == nil {
+		rpcClient, err := dialRPC(ctx, rpcEndpoint)
+		if err != nil {
+			return errors.Wrap(err, "failed to dial rpc endpoint")
+		}
+		defer rpcClient.Close()
+		ethClient = ethclient.NewClient(rpcClient)
 	}
-	defer rpcClient.Close()
-
-	ethClient := ethclient.NewClient(rpcClient)
 
 	// Buffered so that lookups finishing after the timeout never block.
 	results := make(chan Response, len(batch))
@@ -377,6 +391,17 @@ func (v *Verifier) verifyENSName(ctx context.Context, ensInfo Details, ethclient
 	publicKey, err := crypto.UnmarshalPubkey(expectedPubKeyBytes)
 	if err != nil {
 		response.Error = err
+		return response
+	}
+
+	if v.chatKeyResolver != nil {
+		chatKey, err := v.chatKeyResolver(ctx, ensName)
+		if err != nil {
+			response.Error = err
+			return response
+		}
+		response.PublicKey = publicKey
+		response.Verified = strings.EqualFold(chatKey, "0x"+publicKeyStr)
 		return response
 	}
 
