@@ -20,7 +20,10 @@ class PushNotificationServer:
         assert self.data_dir != ""
 
     def logs(self) -> str:
-        return self.container.container.logs().decode("utf-8", errors="replace")
+        container = self.container.container if self.container else None
+        if container is None:
+            raise RuntimeError("Push notification server container is not running")
+        return container.logs().decode("utf-8", errors="replace")
 
     def shutdown(self):
         if self.container:
