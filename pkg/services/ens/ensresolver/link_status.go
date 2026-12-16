@@ -5,7 +5,11 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+
+	"github.com/status-im/status-go/internal/contracts/registrar"
+	walletCommon "github.com/status-im/status-go/pkg/services/wallet/common"
 )
 
 // LinkState tells whether a name is a linked ENS name for a chat key, and whether
@@ -29,10 +33,28 @@ const (
 	LinkStateNoResolver LinkState = "noResolver"
 	// LinkStateUnsupportedResolver is a name whose resolver cannot hold a chat key record.
 	LinkStateUnsupportedResolver LinkState = "unsupportedResolver"
+	// LinkStateInvalidName is a name ENSIP-15 rejects.
+	LinkStateInvalidName LinkState = "invalidName"
+	// LinkStateNotRegistrable is a free Status username the registrar would let anyone slash.
+	LinkStateNotRegistrable LinkState = "notRegistrable"
+)
+
+// NotRegistrableReason tells which Status registrar rule a username breaks.
+type NotRegistrableReason string
+
+const (
+	NotRegistrableTooShort          NotRegistrableReason = "tooShort"
+	NotRegistrableInvalidCharacters NotRegistrableReason = "invalidCharacters"
+	NotRegistrableAddressLike       NotRegistrableReason = "addressLike"
 )
 
 type LinkStatus struct {
 	State LinkState `json:"state"`
+	// Name is the ENSIP-15 normalized name the status is for.
+	Name string `json:"name"`
+	// Reason and MinLength explain LinkStateNotRegistrable.
+	Reason    NotRegistrableReason `json:"reason,omitempty"`
+	MinLength uint64               `json:"minLength,omitempty"`
 	// Owner is the name's current owner, zero when unknown or when the name is linked.
 	Owner common.Address `json:"ownerAddress"`
 	// Writer is the account to link the name from: the owner when it can, else
@@ -62,6 +84,13 @@ func (e *EnsResolver) LinkStatus(ctx context.Context, chainID uint64, username, 
 	}
 	if isStatusUsername(username) && status.Owner == (common.Address{}) {
 		status.State = LinkStateAvailable
+		status.Reason, status.MinLength, err = e.statusUsernameSlashReason(ctx, chainID, username)
+		if err != nil {
+			return nil, err
+		}
+		if status.Reason != "" {
+			status.State = LinkStateNotRegistrable
+		}
 		return status, nil
 	}
 
@@ -124,4 +153,56 @@ func (e *EnsResolver) writer(ctx context.Context, chainID uint64, resolverAddres
 		}
 	}
 	return nil, nil
+}
+
+// statusUsernameSlashReason returns the Status registrar rule a new username would break,
+// with the registrar's minimum length, or "" when it can be registered safely.
+func (e *EnsResolver) statusUsernameSlashReason(ctx context.Context, chainID uint64, username string) (NotRegistrableReason, uint64, error) {
+	label := strings.TrimSuffix(username, "."+walletCommon.StatusDomain)
+	for i := 0; i < len(label); i++ {
+		if !isLowerAlphanumeric(label[i]) {
+			return NotRegistrableInvalidCharacters, 0, nil
+		}
+	}
+	if looksLikeAddress(label) {
+		return NotRegistrableAddressLike, 0, nil
+	}
+
+	registrarAddr, err := registrar.ContractAddress(chainID)
+	if err != nil {
+		return "", 0, err
+	}
+	usernameRegistrar, err := e.contractMaker.NewUsernameRegistrar(chainID, registrarAddr)
+	if err != nil {
+		return "", 0, err
+	}
+	minLength, err := usernameRegistrar.UsernameMinLength(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return "", 0, err
+	}
+	if !minLength.IsUint64() {
+		return "", 0, errors.New("invalid username minimum length")
+	}
+	if uint64(len(label)) < minLength.Uint64() {
+		return NotRegistrableTooShort, minLength.Uint64(), nil
+	}
+	return "", 0, nil
+}
+
+func isLowerAlphanumeric(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z')
+}
+
+// looksLikeAddress matches the registrar's slashAddressLikeUsername rule.
+func looksLikeAddress(label string) bool {
+	if len(label) <= 12 || !strings.HasPrefix(label, "0x") {
+		return false
+	}
+	for i := 2; i < 7; i++ {
+		b := label[i]
+		if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) {
+			return false
+		}
+	}
+	return true
 }

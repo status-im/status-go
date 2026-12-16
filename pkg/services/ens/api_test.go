@@ -10,12 +10,15 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/status-im/status-go/internal/db/appdatabase"
 	statusRPC "github.com/status-im/status-go/internal/rpc"
 	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/internal/transactions/fake"
+	"github.com/status-im/status-go/pkg/services/ens/ensresolver"
 	"github.com/status-im/status-go/pkg/services/networks"
 )
 
@@ -255,5 +258,18 @@ func TestValidateUsername(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+func TestLinkStatusOfInvalidNameNeedsNoLookup(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	chatKey := hexutil.Encode(crypto.FromECDSAPub(&key.PublicKey))
+
+	api := &API{}
+	for _, username := range []string{"a_b.eth", "a b.eth", "alice.com", "a..eth"} {
+		status, err := api.LinkStatus(context.Background(), 1, username, chatKey, nil)
+		require.NoError(t, err, username)
+		require.Equal(t, ensresolver.LinkStateInvalidName, status.State, username)
 	}
 }

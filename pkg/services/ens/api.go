@@ -106,11 +106,6 @@ func (api *API) GetEnsUsernames(ctx context.Context) ([]*UsernameDetail, error) 
 	return api.db.GetEnsUsernames(&removed)
 }
 
-// NormalizeName returns the ENSIP-15 normalized form of an ENS name, or why it isn't a valid one.
-func (api *API) NormalizeName(ctx context.Context, username string) (string, error) {
-	return NormalizeName(username)
-}
-
 func (api *API) Add(ctx context.Context, chainID uint64, username string) error {
 	ud, err := api.saveUsername(chainID, username)
 	if err != nil {
@@ -165,15 +160,22 @@ func (api *API) OwnerOf(ctx context.Context, chainID uint64, username string) (*
 }
 
 // LinkStatus tells whether the name is linked to chatKey and which of accounts can link it.
+// The name is normalized first; names ENSIP-15 rejects get LinkStateInvalidName.
 func (api *API) LinkStatus(ctx context.Context, chainID uint64, username, chatKey string, accounts []common.Address) (*ensresolver.LinkStatus, error) {
-	if err := ValidateUsername(username); err != nil {
-		return nil, err
-	}
 	key := ensresolver.ParseChatKey(chatKey)
 	if key == "" {
 		return nil, errors.New("invalid chat key")
 	}
-	return api.ensResolver.LinkStatus(ctx, chainID, username, key, accounts)
+	normalized, err := NormalizeName(username)
+	if err != nil || ValidateUsername(normalized) != nil {
+		return &ensresolver.LinkStatus{State: ensresolver.LinkStateInvalidName, Name: username}, nil
+	}
+	status, err := api.ensResolver.LinkStatus(ctx, chainID, normalized, key, accounts)
+	if err != nil {
+		return nil, err
+	}
+	status.Name = normalized
+	return status, nil
 }
 
 func (api *API) ContentHash(ctx context.Context, chainID uint64, username string) ([]byte, error) {
