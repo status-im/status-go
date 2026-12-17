@@ -36,14 +36,21 @@ func (c *failingHitsCache) Hits(ids []string) (map[string]bool, error) {
 	return c.ProcessedMessageIDsCachePersistence.Hits(ids)
 }
 
-func TestRetrieveRawAllKeepsBufferWhenDrainFails(t *testing.T) {
+type drainFixture struct {
+	tr      *Transport
+	cache   *failingHitsCache
+	filter  *Filter
+	receive func(hash []byte, payload []byte)
+}
+
+func newDrainFixture(t *testing.T) *drainFixture {
 	db, err := testutils.SetupTestMemorySQLDB(testutils.NewTestDBInitializer([]*bindata.AssetSource{
 		{Names: migrations.AssetNames(), AssetFunc: migrations.Asset},
 	}))
 	require.NoError(t, err)
 
 	logger := testutils.MustCreateTestLogger()
-	defer func() { _ = logger.Sync() }()
+	t.Cleanup(func() { _ = logger.Sync() })
 
 	wakuNode, err := waku.New(nil, &waku.DefaultConfig, logger, nil)
 	require.NoError(t, err)
@@ -73,17 +80,29 @@ func TestRetrieveRawAllKeepsBufferWhenDrainFails(t *testing.T) {
 			Timestamp:    time.Now().UnixNano(),
 		})
 	}
+	return &drainFixture{tr: tr, cache: cache, filter: filter, receive: receive}
+}
 
+func (f *drainFixture) payloads(t *testing.T) [][]byte {
+	result, err := f.tr.RetrieveRawAll()
+	require.NoError(t, err)
+	var got [][]byte
+	for _, m := range result[*f.filter] {
+		got = append(got, m.Payload)
+	}
+	return got
+}
+
+func TestRetrieveRawAllKeepsBufferAndSchedulesRetryWhenDrainFails(t *testing.T) {
+	f := newDrainFixture(t)
 	payload := []byte("must survive a failed drain")
-	arrived := []byte("arrived during the failed drain")
-	receive([]byte{0xde, 0xad}, payload)
+	f.receive([]byte{0xde, 0xad}, payload)
 
-	matched := tr.SubscribeFilterMatched()
-	defer tr.UnsubscribeFilterMatched(matched)
+	matched := f.tr.SubscribeFilterMatched()
+	defer f.tr.UnsubscribeFilterMatched(matched)
 
-	cache.failNext = true
-	cache.onFail = func() { receive([]byte{0xbe, 0xef}, arrived) }
-	_, err = tr.RetrieveRawAll()
+	f.cache.failNext = true
+	_, err := f.tr.RetrieveRawAll()
 	require.Error(t, err)
 
 	select {
@@ -91,12 +110,19 @@ func TestRetrieveRawAllKeepsBufferWhenDrainFails(t *testing.T) {
 	default:
 		require.Fail(t, "a failed drain must schedule another drain")
 	}
+	require.Equal(t, [][]byte{payload}, f.payloads(t))
+}
 
-	result, err := tr.RetrieveRawAll()
-	require.NoError(t, err)
-	var got [][]byte
-	for _, m := range result[*filter] {
-		got = append(got, m.Payload)
-	}
-	require.ElementsMatch(t, [][]byte{payload, arrived}, got)
+func TestRetrieveRawAllKeepsMessagesArrivedDuringFailedDrain(t *testing.T) {
+	f := newDrainFixture(t)
+	payload := []byte("must survive a failed drain")
+	arrived := []byte("arrived during the failed drain")
+	f.receive([]byte{0xde, 0xad}, payload)
+
+	f.cache.failNext = true
+	f.cache.onFail = func() { f.receive([]byte{0xbe, 0xef}, arrived) }
+	_, err := f.tr.RetrieveRawAll()
+	require.Error(t, err)
+
+	require.ElementsMatch(t, [][]byte{payload, arrived}, f.payloads(t))
 }
