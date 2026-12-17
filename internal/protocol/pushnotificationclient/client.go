@@ -384,26 +384,65 @@ func (c *Client) pickDefaultServers(servers []*ecdsa.PublicKey) []*ecdsa.PublicK
 	return shuffledServers[:min]
 }
 
-// addDefaultServers falls back on the default servers when there are none.
+// addDefaultServers drops stored default servers that are no longer in the
+// default list and returns them, then falls back on the default servers when
+// there are none left or some were dropped. Servers the user added stay.
 // It does not start the registration loop: Register calls it before it has
 // built the registration, so the loop would send the previous one (an empty
 // one, version 0, on a first registration), which the server rejects, and the
 // retry backoff of that attempt would then delay the real registration.
-func (c *Client) addDefaultServers() error {
+func (c *Client) addDefaultServers() ([]*PushNotificationServer, error) {
+	if len(c.config.DefaultServers) == 0 {
+		return nil, nil
+	}
 	currentServers, err := c.persistence.GetServers()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if len(currentServers) == 0 && len(c.config.DefaultServers) != 0 {
-		c.config.Logger.Debug("servers empty, checking default servers")
-		for _, s := range c.pickDefaultServers(c.config.DefaultServers) {
-			err = c.addServer(s, ServerTypeDefault)
-			if err != nil {
-				return err
+
+	var dropped []*PushNotificationServer
+	for _, server := range currentServers {
+		// Type 0: the registration response used to overwrite the type, and the
+		// app adds no servers of its own, so such a server is a default one.
+		if server.Type != ServerTypeCustom && !containsPublicKey(c.config.DefaultServers, server.PublicKey) {
+			if err := c.persistence.DeleteServer(server.PublicKey); err != nil {
+				return nil, err
 			}
+			dropped = append(dropped, server)
 		}
 	}
-	return nil
+
+	if len(currentServers) != 0 && len(dropped) == 0 {
+		return nil, nil
+	}
+	c.config.Logger.Debug("adding default servers", zap.Int("dropped", len(dropped)))
+	for _, s := range c.pickDefaultServers(c.config.DefaultServers) {
+		if containsServer(currentServers, s) {
+			continue
+		}
+		if err := c.addServer(s, ServerTypeDefault); err != nil {
+			return nil, err
+		}
+	}
+	return dropped, nil
+}
+
+func containsPublicKey(keys []*ecdsa.PublicKey, key *ecdsa.PublicKey) bool {
+	for _, k := range keys {
+		if crypto.IsPubKeyEqual(k, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsServer(servers []*PushNotificationServer, key *ecdsa.PublicKey) bool {
+	for _, server := range servers {
+		if crypto.IsPubKeyEqual(server.PublicKey, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // Register registers with all the servers
@@ -413,10 +452,11 @@ func (c *Client) Register(deviceToken, apnTopic string, tokenType protobuf.PushN
 
 	c.config.RemoteNotificationsEnabled = true
 
-	err := c.addDefaultServers()
+	dropped, err := c.addDefaultServers()
 	if err != nil {
 		return err
 	}
+	c.unregisterFromServers(dropped)
 
 	// reset servers
 	err = c.resetServers()
@@ -1397,16 +1437,26 @@ func (c *Client) registerWithServer(registration *protobuf.PushNotificationRegis
 
 	registration.Grant = grant
 
-	// marshal message
-	marshaledRegistration, err := proto.Marshal(registration)
+	requestID, err := c.sendRegistration(registration, server.PublicKey)
 	if err != nil {
 		return err
 	}
 
-	// encrypt and dispatch message
-	encryptedRegistration, err := c.encryptRegistration(server.PublicKey, marshaledRegistration)
+	c.pendingRegistrations[requestID] = true
+	return nil
+}
+
+// sendRegistration encrypts the registration for the server and sends it,
+// returning the request ID the server's response carries.
+func (c *Client) sendRegistration(registration *protobuf.PushNotificationRegistration, serverKey *ecdsa.PublicKey) (string, error) {
+	marshaledRegistration, err := proto.Marshal(registration)
 	if err != nil {
-		return err
+		return "", err
+	}
+
+	encryptedRegistration, err := c.encryptRegistration(serverKey, marshaledRegistration)
+	if err != nil {
+		return "", err
 	}
 	rawMessage := common.RawMessage{
 		Payload:     encryptedRegistration,
@@ -1416,14 +1466,22 @@ func (c *Client) registerWithServer(registration *protobuf.PushNotificationRegis
 		SkipEncryptionLayer: true,
 	}
 
-	_, err = c.sender.SendPrivate(context.Background(), server.PublicKey, &rawMessage)
-
+	_, err = c.sender.SendPrivate(context.Background(), serverKey, &rawMessage)
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	c.pendingRegistrations[hex.EncodeToString(common.Shake256(encryptedRegistration))] = true
-	return nil
+	return hex.EncodeToString(common.Shake256(encryptedRegistration)), nil
+}
+
+// unregisterFromServers asks servers the client no longer uses to drop its
+// registration. It is best effort: a server that misses it keeps a stale one.
+func (c *Client) unregisterFromServers(servers []*PushNotificationServer) {
+	for _, server := range servers {
+		if _, err := c.sendRegistration(c.buildPushNotificationUnregisterMessage(), server.PublicKey); err != nil {
+			c.config.Logger.Warn("failed to unregister from a dropped push notification server", zap.Error(err))
+		}
+	}
 }
 
 // SendNotification sends an actual notification to the push notification server.

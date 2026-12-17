@@ -173,7 +173,7 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
     def health(self):
         return self.api_request("health", data=[], url=self.base_url, quiet=True, timeout=(1, 5))
 
-    def init_status_backend(self):
+    def init_status_backend(self, push_fleets_config=None):
         if Config.logout:
             logging.warning("automatically logging out before InitializeApplication")
             try:
@@ -190,7 +190,7 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
             "logLevel": "DEBUG",
             "apiLoggingEnabled": True,
             "wakuFleetsConfigFilePath": Config.waku_fleets_config,
-            "pushFleetsConfigFilePath": Config.push_fleets_config,
+            "pushFleetsConfigFilePath": push_fleets_config or Config.push_fleets_config,
             "mediaServerAddress": (
                 f"{'[::]' if self.ipv6 else '0.0.0.0'}:{self.container.ports.media_server.container_port}"
                 if self.container
