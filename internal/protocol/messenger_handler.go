@@ -1288,6 +1288,11 @@ func (m *Messenger) HandleContactUpdate(ctx context.Context, state *ReceivedMess
 }
 
 func (m *Messenger) HandleSyncPairInstallation(ctx context.Context, state *ReceivedMessageState, message *protobuf.SyncPairInstallation, statusMessage *common.StatusMessage) error {
+	// QR pairing transfers this payload locally and can omit the target installation.
+	if statusMessage != nil && message.GetTargetInstallationId() == "" {
+		return nil
+	}
+
 	logger := m.logger.With(zap.String("site", "HandlePairInstallation"))
 	if err := ValidateReceivedPairInstallation(message, state.CurrentMessageState.WhisperTimestamp); err != nil {
 		logger.Warn("failed to validate message", zap.Error(err))

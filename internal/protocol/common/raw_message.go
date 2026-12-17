@@ -76,4 +76,6 @@ const (
 	ResendMethodSendPrivate ResendMethod = 1
 	// ResendMethodSendCommunityMessage corresponding function MessageSender#SendCommunityMessage
 	ResendMethodSendCommunityMessage ResendMethod = 2
+	// ResendMethodSendPairInstallation retries the DH send used before both installations are paired.
+	ResendMethodSendPairInstallation ResendMethod = 3
 )

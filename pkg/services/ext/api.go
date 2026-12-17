@@ -941,10 +941,6 @@ func (api *PublicAPI) VerifiedUntrustworthy(ctx context.Context, request *reques
 	return api.service.messenger.VerifiedUntrustworthy(ctx, request)
 }
 
-func (api *PublicAPI) SendPairInstallation(ctx context.Context) (*protocol.MessengerResponse, error) {
-	return api.service.messenger.SendPairInstallation(ctx, "", nil)
-}
-
 func (api *PublicAPI) SyncDevices(ctx context.Context, name, picture string) error {
 	return api.service.messenger.SyncDevices(ctx, name, picture, false, nil)
 }

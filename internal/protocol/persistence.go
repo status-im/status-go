@@ -1045,6 +1045,11 @@ func (db sqlitePersistence) UpdateContactChatIdentity(contactID string, chatIden
 	return
 }
 
+func (db sqlitePersistence) deleteRawMessage(id string) error {
+	_, err := db.db.Exec("DELETE FROM raw_messages WHERE id = ?", id)
+	return err
+}
+
 func (db sqlitePersistence) ExpiredMessagesIDs(maxSendCount int) ([]string, error) {
 	ids := []string{}
 

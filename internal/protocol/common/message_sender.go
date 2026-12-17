@@ -455,11 +455,11 @@ func (s *MessageSender) SendCommunity(
 	return messageID, nil
 }
 
-// sendPairInstallation sends data to the recipients, using DH
+// SendPairInstallation sends data to the recipient using DH.
 func (s *MessageSender) SendPairInstallation(
 	ctx context.Context,
 	recipient *ecdsa.PublicKey,
-	rawMessage RawMessage,
+	rawMessage *RawMessage,
 ) ([]byte, error) {
 	ctx, span := s.tracer.Start(ctx, "MessageSender.SendPairInstallation")
 	defer span.End()
@@ -470,18 +470,23 @@ func (s *MessageSender) SendPairInstallation(
 		rawMessage.Sender = s.identity
 	}
 
-	wrappedMessage, err := wrapIntoAppLayerMessage(&rawMessage)
+	wrappedMessage, err := wrapIntoAppLayerMessage(rawMessage)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to wrap message")
 	}
 
 	messageID := messagingtypes.MessageID(&s.identity.PublicKey, wrappedMessage)
-	err = setMessageID(messageID, &rawMessage)
-	if err != nil {
+	if err = setMessageID(messageID, rawMessage); err != nil {
 		return nil, err
 	}
 
-	s.notifyOnScheduledMessage(recipient, &rawMessage)
+	if rawMessage.BeforeDispatch != nil {
+		if err := rawMessage.BeforeDispatch(rawMessage); err != nil {
+			return nil, err
+		}
+	}
+
+	s.notifyOnScheduledMessage(recipient, rawMessage)
 
 	err = s.messaging.SendPrivate(ctx, messagingtypes.SendPrivateParams{
 		Sender:     s.identity,
@@ -494,7 +499,7 @@ func (s *MessageSender) SendPairInstallation(
 	}
 
 	if s.tracer.Enabled() {
-		linkSpanWithMessage(span, &rawMessage)
+		linkSpanWithMessage(span, rawMessage)
 	}
 
 	s.messaging.MetricsPushSentMessage(

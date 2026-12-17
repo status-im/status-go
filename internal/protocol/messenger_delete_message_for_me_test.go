@@ -33,7 +33,7 @@ func (s *MessengerDeleteMessageForMeSuite) Pair() {
 		DeviceType: "alice2",
 	})
 	s.Require().NoError(err)
-	response, err := s.m2.SendPairInstallation(context.Background(), "", nil)
+	response, err := s.m2.SendPairInstallation(context.Background(), s.m.installationID, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 	s.Require().Len(response.Chats(), 1)
