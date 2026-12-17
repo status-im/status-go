@@ -14,6 +14,9 @@ class EnsService(Service):
     def get_ens_usernames(self):
         return self.rpc_request("getEnsUsernames")
 
+    def get_pending_usernames(self):
+        return self.rpc_request("getPendingUsernames")
+
     def get_registrar_address(self, chain_id):
         return self.rpc_request("getRegistrarAddress", [chain_id])
 

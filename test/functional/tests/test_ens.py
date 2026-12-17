@@ -106,6 +106,49 @@ def sync_registry_to_well_known(foundry, registry_addr, username):
 
 
 @contextmanager
+def anvil_manual_mine(foundry):
+    """Pause automine so a router transaction can stay pending until evm_mine."""
+    with anvil_lock():
+        cast_rpc(foundry, "evm_setAutomine", ["false"])
+        try:
+            yield
+        finally:
+            cast_rpc(foundry, "evm_setAutomine", ["true"])
+
+
+def broadcast_router_transaction(rpc_client, **kwargs):
+    """Send a router transaction and return its hash without waiting for confirmation."""
+    with anvil_lock():
+        routes = wallet_utils.get_suggested_routes(rpc_client, **kwargs)
+        assert "Route" in routes, f"No route found: {routes}"
+
+        build_tx = wallet_utils.build_transactions_from_route(rpc_client, kwargs.get("uuid"))
+        tx_signatures = wallet_utils.sign_messages(rpc_client, build_tx["signingDetails"]["hashes"], kwargs.get("addrFrom"))
+
+        with rpc_client.expect_signal(SignalType.WALLET_ROUTER_TRANSACTIONS_SENT, timeout=60) as sent_exp:
+            rpc_client.wallet_service.send_router_transactions_with_signatures(routes["Uuid"], tx_signatures)
+
+        event = sent_exp.result.get("event") or {}
+        error_response = (event.get("sendDetails") or {}).get("errorResponse") or event.get("errorResponse")
+        assert not error_response, f"Router failed to send transactions: {error_response}"
+
+        hashes = [str(tx["hash"]).lower() for tx in event.get("sentTransactions", []) if tx.get("hash")]
+        assert hashes, f"Router reported success without transaction hashes: {event}"
+        return hashes
+
+
+def wait_for_pending_username(backend, full_name, present=True, timeout=10):
+    names = []
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        names = [u.get("username") for u in backend.ens_service.get_pending_usernames() or []]
+        if (full_name in names) == present:
+            return
+        time.sleep(0.2)
+    raise AssertionError(f"{full_name} pending={full_name in names}, expected {present}: {names}")
+
+
+@contextmanager
 def anvil_snapshot(foundry):
     """Snapshot Anvil state and revert on exit. Use around evm_increaseTime
     to prevent permanent timestamp drift from affecting other tests."""
@@ -462,7 +505,12 @@ class TestEnsRegistration:
         logger.info(f"Expiration timestamp: {expire_time}")
 
         label = cast_keccak(self.foundry, username)
-        creation_raw = cast_call(self.foundry, self.ens_addresses["registrar"], "getCreationTime(bytes32)(uint256)", [label])
+        creation_raw = cast_call(
+            self.foundry,
+            self.ens_addresses["registrar"],
+            "getCreationTime(bytes32)(uint256)",
+            [label],
+        )
         creation_time = int(creation_raw.strip().split()[0])
         expected_expire = creation_time + one_year_seconds
         assert expire_time == expected_expire, f"Expiration {expire_time} != creation {creation_time} + 1 year ({expected_expire})"
@@ -599,6 +647,60 @@ class TestEnsRouterRegistration:
 
         wait_for_saved_username(backend, full_name)
 
+    def test_register_stays_pending_until_mined(self, backend):
+        """An unconfirmed router registration is listed as pending and is not saved yet."""
+        username = random_ens_username()
+        full_name = f"{username}.stateofus.eth"
+
+        public_key = backend.public_key
+        assert public_key, "Backend public key not available"
+
+        price_hex = backend.ens_service.price(CHAIN_ID)
+        assert price_hex, "ens_price returned empty"
+        amount_in = f"0x{price_hex}"
+
+        token_address = self.ens_addresses["token"]
+        cast_send(
+            self.foundry,
+            token_address,
+            "generateTokens(address,uint256)",
+            [constants.user_1.address, int(price_hex, 16)],
+        )
+
+        token_key = wallet_utils.get_token_key(CHAIN_ID, token_address)
+        with anvil_manual_mine(self.foundry):
+            sent_hashes = broadcast_router_transaction(
+                backend,
+                uuid=str(uuid.uuid4()),
+                sendType=1,  # ENSRegister
+                addrFrom=constants.user_1.address,
+                addrTo=constants.user_1.address,
+                amountIn=amount_in,
+                amountOut="0x0",
+                tokenKey=token_key,
+                tokenIDIsOwnerToken=False,
+                toTokenKey=token_key,
+                fromChainID=CHAIN_ID,
+                toChainID=CHAIN_ID,
+                gasFeeMode=1,
+                username=username,
+                publicKey=public_key,
+            )
+
+            wait_for_pending_username(backend, full_name, present=True)
+            saved = [u.get("username") for u in backend.ens_service.get_ens_usernames() or [] if not u.get("removed")]
+            assert full_name not in saved
+
+            wallet_utils.wait_for_router_terminal_status(
+                backend,
+                sent_hashes,
+                timeout=60,
+                mine_block=lambda: cast_rpc(self.foundry, "evm_mine"),
+            )
+
+        wait_for_saved_username(backend, full_name, timeout=30)
+        wait_for_pending_username(backend, full_name, present=False)
+
     def test_connect_existing_name_via_router(self, backend):
         """Link an owned name that has no chat key to the profile (production connect flow)."""
         username = random_ens_username()
@@ -606,7 +708,13 @@ class TestEnsRouterRegistration:
         no_chat_key = "0x04" + "0" * 128
 
         with anvil_lock():
-            register_ens_name(self.foundry, self.ens_addresses, username, constants.user_1.address, no_chat_key)
+            register_ens_name(
+                self.foundry,
+                self.ens_addresses,
+                username,
+                constants.user_1.address,
+                no_chat_key,
+            )
             sync_registry_to_well_known(self.foundry, self.ens_addresses["registry"], username)
 
         assert backend.ens_service.public_key_of(CHAIN_ID, full_name) == "", "a name without a chat key must resolve to no key"

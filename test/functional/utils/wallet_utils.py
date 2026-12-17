@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 import uuid as uuid_lib
 
 import resources.constants as constants
@@ -159,7 +160,10 @@ def _record_terminal_status(signal: dict, sent_hashes: list[str], statuses: dict
     if not sent_hashes or tx_status is None:
         return False
     tx_hash = str(tx_status.get("hash", "")).lower()
-    if tx_hash not in sent_hashes or tx_status.get("status") not in (WalletPendingTxStatus.SUCCESS, WalletPendingTxStatus.FAILED):
+    if tx_hash not in sent_hashes or tx_status.get("status") not in (
+        WalletPendingTxStatus.SUCCESS,
+        WalletPendingTxStatus.FAILED,
+    ):
         return False
     statuses[tx_hash] = tx_status
     return set(sent_hashes) <= set(statuses)
@@ -199,6 +203,25 @@ def send_router_transactions_with_signatures(rpc_client, uuid, tx_signatures):
     failed = [statuses[tx_hash] for tx_hash in sent_hashes if statuses[tx_hash].get("status") != WalletPendingTxStatus.SUCCESS]
     assert not failed, failed
     return statuses[sent_hashes[-1]]
+
+
+def wait_for_router_terminal_status(rpc_client, sent_hashes, *, timeout=60, mine_block=None):
+    """Wait until every router transaction hash reaches a terminal wallet status."""
+    sent_hashes = [str(tx_hash).lower() for tx_hash in sent_hashes]
+    statuses: dict[str, dict] = {}
+    deadline = time.time() + timeout
+    with rpc_client.expect_signal(
+        SignalType.WALLET,
+        timeout=timeout,
+        accept_fn=lambda signal: _record_terminal_status(signal, sent_hashes, statuses),
+    ):
+        while set(sent_hashes) - set(statuses) and time.time() < deadline:
+            if mine_block is not None:
+                mine_block()
+            time.sleep(0.3)
+    assert set(sent_hashes) <= set(statuses), f"Missing terminal statuses for {sent_hashes}: {statuses}"
+    failed = [statuses[tx_hash] for tx_hash in sent_hashes if statuses[tx_hash].get("status") != WalletPendingTxStatus.SUCCESS]
+    assert not failed, failed
 
 
 def collectible_token_key(chain_id, contract_address, token_id):
