@@ -2439,11 +2439,15 @@ func (o *Community) editChat(chatID string, chat *protobuf.CommunityChat) error 
 		return err
 	}
 
-	if o.config.CommunityDescription.Chats == nil {
-		o.config.CommunityDescription.Chats = make(map[string]*protobuf.CommunityChat)
-	}
-	if _, exists := o.config.CommunityDescription.Chats[chatID]; !exists {
+	oldChat, exists := o.config.CommunityDescription.Chats[chatID]
+	if !exists {
 		return ErrChatNotFound
+	}
+
+	// Existing duplicate names can be kept when editing other fields.
+	name := chat.Identity.DisplayName
+	if oldChat.GetIdentity().GetDisplayName() != name && o.isChatNameTaken(chatID, name) {
+		return ErrInvalidCommunityDescriptionDuplicatedName
 	}
 
 	o.config.CommunityDescription.Chats[chatID] = chat
@@ -2464,10 +2468,8 @@ func (o *Community) createChat(chatID string, chat *protobuf.CommunityChat) erro
 		return ErrChatAlreadyExists
 	}
 
-	for _, c := range o.config.CommunityDescription.Chats {
-		if chat.Identity.DisplayName == c.Identity.DisplayName {
-			return ErrInvalidCommunityDescriptionDuplicatedName
-		}
+	if o.isChatNameTaken(chatID, chat.Identity.DisplayName) {
+		return ErrInvalidCommunityDescriptionDuplicatedName
 	}
 
 	// Sets the chat position to be the last within its category
@@ -2481,6 +2483,15 @@ func (o *Community) createChat(chatID string, chat *protobuf.CommunityChat) erro
 	o.config.CommunityDescription.Chats[chatID] = chat
 
 	return nil
+}
+
+func (o *Community) isChatNameTaken(excludedChatID, name string) bool {
+	for id, chat := range o.config.CommunityDescription.Chats {
+		if id != excludedChatID && chat.GetIdentity().GetDisplayName() == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (o *Community) deleteChat(chatID string) *CommunityChanges {
