@@ -18,14 +18,19 @@ import (
 )
 
 // failingHitsCache fails the next Hits call, then delegates to the real cache.
+// onFail runs inside the failing call, after the buffer was drained.
 type failingHitsCache struct {
 	ProcessedMessageIDsCachePersistence
 	failNext bool
+	onFail   func()
 }
 
 func (c *failingHitsCache) Hits(ids []string) (map[string]bool, error) {
 	if c.failNext {
 		c.failNext = false
+		if c.onFail != nil {
+			c.onFail()
+		}
 		return nil, errors.New("hits failed")
 	}
 	return c.ProcessedMessageIDsCachePersistence.Hits(ids)
@@ -56,23 +61,28 @@ func TestRetrieveRawAllKeepsBufferWhenDrainFails(t *testing.T) {
 	symKey, ok := tr.filters.SymKey(filter.FilterID)
 	require.True(t, ok)
 
-	payload := []byte("must survive a failed drain")
-	encoded, err := rfc26.Encode(payload, symKey, nil, identity)
-	require.NoError(t, err)
+	receive := func(hash []byte, payload []byte) {
+		encoded, err := rfc26.Encode(payload, symKey, nil, identity)
+		require.NoError(t, err)
+		tr.handleReceivedMessage(&wakutypes.ReceivedMessage{
+			Hash:         hash,
+			ContentTopic: filter.ContentTopic.ContentTopic(),
+			PubsubTopic:  waku.DefaultShardPubsubTopic(),
+			Payload:      encoded,
+			Version:      1,
+			Timestamp:    time.Now().UnixNano(),
+		})
+	}
 
-	tr.handleReceivedMessage(&wakutypes.ReceivedMessage{
-		Hash:         []byte{0xde, 0xad},
-		ContentTopic: filter.ContentTopic.ContentTopic(),
-		PubsubTopic:  waku.DefaultShardPubsubTopic(),
-		Payload:      encoded,
-		Version:      1,
-		Timestamp:    time.Now().UnixNano(),
-	})
+	payload := []byte("must survive a failed drain")
+	arrived := []byte("arrived during the failed drain")
+	receive([]byte{0xde, 0xad}, payload)
 
 	matched := tr.SubscribeFilterMatched()
 	defer tr.UnsubscribeFilterMatched(matched)
 
 	cache.failNext = true
+	cache.onFail = func() { receive([]byte{0xbe, 0xef}, arrived) }
 	_, err = tr.RetrieveRawAll()
 	require.Error(t, err)
 
@@ -84,7 +94,9 @@ func TestRetrieveRawAllKeepsBufferWhenDrainFails(t *testing.T) {
 
 	result, err := tr.RetrieveRawAll()
 	require.NoError(t, err)
-	msgs := result[*filter]
-	require.Len(t, msgs, 1)
-	require.Equal(t, payload, msgs[0].Payload)
+	var got [][]byte
+	for _, m := range result[*filter] {
+		got = append(got, m.Payload)
+	}
+	require.ElementsMatch(t, [][]byte{payload, arrived}, got)
 }
