@@ -1501,6 +1501,15 @@ func TestLocalBackupRestoresProfileName(t *testing.T) {
 	db, err := accounts.NewDB(source.appDB)
 	require.NoError(t, err)
 	require.NoError(t, db.SaveSettingField(settings.PreferredName, ensName))
+	require.Eventually(t, func() bool {
+		clock, err := db.GetSettingLastSynced(settings.PreferredName)
+		require.NoError(t, err)
+		return clock > 0
+	}, 5*time.Second, 10*time.Millisecond)
+	ensClock, err := db.GetSettingLastSynced(settings.PreferredName)
+	require.NoError(t, err)
+	// the display name is the newest change
+	require.NoError(t, db.SaveSyncSetting(settings.DisplayName, "Alice B", ensClock+1))
 	backupFile, err := source.StatusNode().PerformLocalBackup()
 	require.NoError(t, err)
 	require.NoError(t, source.Logout())
@@ -1520,7 +1529,7 @@ func TestLocalBackupRestoresProfileName(t *testing.T) {
 	require.NoError(t, err)
 	displayName, err := db.DisplayName()
 	require.NoError(t, err)
-	require.Equal(t, "Alice", displayName)
+	require.Equal(t, "Alice B", displayName)
 }
 
 func TestAcceptTerms(t *testing.T) {

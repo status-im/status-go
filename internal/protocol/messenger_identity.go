@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
 	"github.com/status-im/status-go/internal/db/multiaccounts/settings"
 	"github.com/status-im/status-go/internal/httpserver"
 	protocolcommon "github.com/status-im/status-go/internal/protocol/common"
@@ -50,10 +52,7 @@ func (m *Messenger) SetDisplayName(displayName string) error {
 		return err
 	}
 
-	err = m.refreshProfileName()
-	if err != nil {
-		return err
-	}
+	m.refreshProfileName()
 
 	err = m.UpdateKeypairName(m.account.KeyUID, displayName)
 	if err != nil {
@@ -74,12 +73,20 @@ func (m *Messenger) SaveSyncDisplayName(displayName string, clock uint64) error 
 		return err
 	}
 
-	return m.refreshProfileName()
+	m.refreshProfileName()
+	return nil
 }
 
 // refreshProfileName stores the name shown on the login screen, where the settings can't be read:
-// the preferred ENS name, else the display name, else the generated name.
-func (m *Messenger) refreshProfileName() error {
+// the preferred ENS name, else the display name, else the generated name. It is a copy that every
+// login rebuilds, so a failure is only logged.
+func (m *Messenger) refreshProfileName() {
+	if err := m.storeProfileName(); err != nil {
+		m.logger.Error("failed to refresh profile name", zap.Error(err))
+	}
+}
+
+func (m *Messenger) storeProfileName() error {
 	if m.account == nil || m.multiAccounts == nil {
 		return nil
 	}

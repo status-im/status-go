@@ -800,9 +800,7 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 		}
 	}
 
-	if err := m.refreshProfileName(); err != nil {
-		m.logger.Warn("failed to refresh profile name", zap.Error(err))
-	}
+	m.refreshProfileName()
 
 	if featureflags.EnableSDSPeriodicSync {
 		m.startSDSPeriodicSync()
@@ -1705,6 +1703,9 @@ func (m *Messenger) Shutdown() (err error) {
 		}
 	default:
 	}
+
+	// The settings loop may not have handled the last change yet.
+	m.refreshProfileName()
 
 	if !m.isPaused() {
 		m.advanceHistoryCursors(m.historicSyncNow())

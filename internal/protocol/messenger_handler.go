@@ -2744,9 +2744,7 @@ func (m *Messenger) HandleSyncSetting(ctx context.Context, messageState *Receive
 
 	switch message.GetType() {
 	case protobuf.SyncSetting_DISPLAY_NAME:
-		if err := m.refreshProfileName(); err != nil {
-			return err
-		}
+		m.refreshProfileName()
 	case protobuf.SyncSetting_MNEMONIC_REMOVED:
 		if message.GetValueBool() {
 			if err := m.settings.DeleteMnemonic(); err != nil {
