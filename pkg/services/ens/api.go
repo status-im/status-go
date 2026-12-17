@@ -7,8 +7,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/ipfs/go-cid"
@@ -44,20 +42,7 @@ func NewAPI(rpcClient *rpc.Client, accountsManager *accsmanagement.AccountsManag
 }
 
 func ValidateUsername(username string) error {
-	// Validate ENS name format: allows subdomains (e.g., subdomain.domain.eth)
-	ensPattern := `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.eth$`
-	matched, err := regexp.MatchString(ensPattern, username)
-	if err != nil {
-		return fmt.Errorf("failed to validate username: %w", err)
-	}
-	if !matched {
-		return fmt.Errorf("user name must be a valid ENS name ending with .eth")
-	}
-	// Make sure the username does not end with .stateofus.eth.stateofus.eth, which happens due to a bug in some older clients
-	if strings.HasSuffix(username, ".stateofus.eth.stateofus.eth") {
-		return fmt.Errorf("user name must not have a duplicated domain")
-	}
-	return nil
+	return ensresolver.ValidateName(username)
 }
 
 type URI struct {
@@ -155,9 +140,6 @@ func (api *API) OwnerOf(ctx context.Context, chainID uint64, username string) (*
 
 // LinkStatus tells whether the name is linked to chatKey and which of accounts can link it.
 func (api *API) LinkStatus(ctx context.Context, chainID uint64, username, chatKey string, accounts []common.Address) (*ensresolver.LinkStatus, error) {
-	if err := ValidateUsername(username); err != nil {
-		return nil, err
-	}
 	key := ensresolver.ParseChatKey(chatKey)
 	if key == "" {
 		return nil, errors.New("invalid chat key")

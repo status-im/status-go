@@ -270,3 +270,18 @@ func TestVerifyENSNameThroughChatKeyResolverOfNonEthNameIsFinal(t *testing.T) {
 	require.False(t, response.Verified)
 	require.NoError(t, response.Error)
 }
+
+func TestVerifyENSNameThroughChatKeyResolverAcceptsEmojiName(t *testing.T) {
+	generated, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	publicKey := hex.EncodeToString(crypto.FromECDSAPub(&generated.PublicKey))
+
+	v := &Verifier{logger: zap.NewNop()}
+	v.SetChatKeyResolver(func(_ context.Context, name string) (string, error) {
+		require.Equal(t, "💩.eth", name)
+		return "0x" + publicKey, nil
+	})
+	response := v.verifyENSName(t.Context(), Details{Name: "💩.eth", PublicKeyString: publicKey}, nil)
+	require.True(t, response.Verified)
+	require.NoError(t, response.Error)
+}

@@ -52,6 +52,7 @@ type fakeChain struct {
 	ownerErr          error
 	ownerCalls        int
 	noHelper          bool
+	usernameMinLength int64
 }
 
 func (f *fakeChain) EthClient(uint64) (ethclient.EthClientInterface, error) {
@@ -117,6 +118,9 @@ func (f *fakeChain) CallContract(_ context.Context, call ethereum.CallMsg, _ *bi
 	case testPublicResolver:
 		return publicResolverAnswer(call.Data)
 	case registrarAddr:
+		if bytes.HasPrefix(call.Data, common.FromHex("0x59ad0209")) {
+			return common.LeftPadBytes(big.NewInt(f.usernameMinLength).Bytes(), 32), nil
+		}
 		return common.LeftPadBytes(nil, 32), nil
 	}
 	return nil, errors.New("unexpected call to " + call.To.Hex())
