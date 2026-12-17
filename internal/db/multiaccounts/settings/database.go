@@ -593,6 +593,18 @@ func (db *Database) DisplayName() (string, error) {
 	return db.makeSelectString(DisplayName)
 }
 
+// ProfileName returns the name the profile is shown under: the preferred ENS name, else the
+// display name, else the generated name.
+func (db *Database) ProfileName() (string, error) {
+	for _, field := range []SettingField{PreferredName, DisplayName, Name} {
+		name, err := db.makeSelectString(field)
+		if err != nil || name != "" {
+			return name, err
+		}
+	}
+	return "", nil
+}
+
 func (db *Database) Bio() (string, error) {
 	return db.makeSelectString(Bio)
 }

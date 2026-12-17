@@ -141,6 +141,7 @@ type Messenger struct {
 	multiAccounts              *multiaccounts.Database
 	settings                   *accounts.Database
 	account                    *multiaccounts.Account
+	profileNameMutex           sync.Mutex
 	mailserversDatabase        *mailserversDB.Database
 	browserDatabase            *browsers.Database
 	httpServer                 *media.Server
@@ -798,6 +799,8 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 			m.logger.Warn("error setting display name", zap.Error(err))
 		}
 	}
+
+	m.refreshProfileName()
 
 	if featureflags.EnableSDSPeriodicSync {
 		m.startSDSPeriodicSync()
@@ -1700,6 +1703,9 @@ func (m *Messenger) Shutdown() (err error) {
 		}
 	default:
 	}
+
+	// The settings loop may not have handled the last change yet.
+	m.refreshProfileName()
 
 	if !m.isPaused() {
 		m.advanceHistoryCursors(m.historicSyncNow())

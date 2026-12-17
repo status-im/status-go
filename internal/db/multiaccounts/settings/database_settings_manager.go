@@ -60,6 +60,7 @@ type DatabaseSettingsManager interface {
 	ENSName() (string, error)
 	DeviceName() (string, error)
 	DisplayName() (string, error)
+	ProfileName() (string, error)
 	Bio() (string, error)
 	Mnemonic() (string, error)
 	MnemonicRemoved() (result bool, err error)

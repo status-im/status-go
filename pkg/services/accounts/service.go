@@ -61,16 +61,14 @@ type Service struct {
 	mdb         *multiaccounts.Database
 	manager     *accsmanagement.AccountsManager
 	config      *params.NodeConfig
-	account     *multiaccounts.Account
 	messenger   *protocol.Messenger
 	mediaServer *media.Server
 	publisher   *pubsub.Publisher
 	logger      *zap.Logger
 }
 
-func (s *Service) Init(messenger *protocol.Messenger, account *multiaccounts.Account) {
+func (s *Service) Init(messenger *protocol.Messenger) {
 	s.messenger = messenger
-	s.account = account
 }
 
 // Start a service.
@@ -205,25 +203,7 @@ func (s *Service) handleBackedUpSettings(message *protobuf.SyncSetting) error {
 		return nil
 	}
 
-	if settingField != nil && s.account != nil {
-		if message.GetType() == protobuf.SyncSetting_PREFERRED_NAME && message.GetValueString() != "" {
-			displayNameClock, err := s.db.GetSettingLastSynced(settings.DisplayName)
-			if err != nil {
-				s.logger.Warn("failed to get last synced clock for display name", zap.Error(err))
-				return nil
-			}
-			// there is a race condition between display name and preferred name on updating m.account.Name, so we need to check the clock
-			// there is also a similar check within SaveSyncDisplayName
-			if displayNameClock < message.GetClock() {
-				s.account.Name = message.GetValueString()
-				err = s.mdb.SaveAccount(*s.account)
-				if err != nil {
-					s.logger.Warn("[HandleBackedUpSettings] failed to save account", zap.Error(err))
-					return nil
-				}
-			}
-		}
-
+	if settingField != nil && s.messenger != nil {
 		// TODO use a new feed for accounts service events
 		s.messenger.PublishSettingEvent(settingField)
 	}

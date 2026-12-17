@@ -158,10 +158,7 @@ type Settings struct {
 	// When PreferredName is set, it takes precedence over the DisplayName for displaying the user's name.
 	// If PreferredName is empty or doesn't match any of the user's ENS names, the DisplayName is used instead.
 	//
-	// There is a race condition between updating DisplayName and PreferredName, where the account.Name field
-	// could be incorrectly updated based on the order in which the backup messages (BackedUpProfile/BackedUpSettings) arrive.
-	// To handle this race condition, the code checks the LastSynced clock value for both DisplayName and PreferredName,
-	// and updates account.Name with the value that has the latest clock
+	// account.Name follows the same order, see Database.ProfileName.
 	PreferredName  *string `json:"preferred-name,omitempty"`
 	PreviewPrivacy bool    `json:"preview-privacy?"`
 	PublicKey      string  `json:"public-key"`

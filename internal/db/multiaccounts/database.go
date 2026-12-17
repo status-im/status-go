@@ -369,8 +369,8 @@ func (db *Database) saveAccount(account Account, onlyIfFirst bool) error {
 	return db.StoreIdentityImages(account.KeyUID, account.Images, false)
 }
 
-func (db *Database) UpdateDisplayName(keyUID string, displayName string) error {
-	_, err := db.db.Exec("UPDATE accounts SET name = ? WHERE keyUid = ?", displayName, keyUID)
+func (db *Database) UpdateName(keyUID string, name string) error {
+	_, err := db.db.Exec("UPDATE accounts SET name = ? WHERE keyUid = ?", name, keyUID)
 	return err
 }
 
