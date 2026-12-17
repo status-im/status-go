@@ -2956,12 +2956,17 @@ func (m *Messenger) SyncVerificationRequest(ctx context.Context, vr *verificatio
 // RetrieveAll retrieves messages from all filters, processes them and returns a
 // MessengerResponse to the client
 func (m *Messenger) RetrieveAll() (*MessengerResponse, error) {
-	chatWithMessages, err := m.messaging.RetrieveRawAll()
+	chatWithMessages, restore, err := m.messaging.RetrieveRawBatch()
 	if err != nil {
 		return nil, err
 	}
 
-	return m.handleRetrievedMessages(chatWithMessages, true, false)
+	response, err := m.handleRetrievedMessages(chatWithMessages, true, false)
+	if err != nil {
+		restore()
+		return nil, err
+	}
+	return response, nil
 }
 
 func (m *Messenger) StartRetrieveMessagesLoop(_ time.Duration, cancel <-chan struct{}) {

@@ -15,15 +15,23 @@ func (a *API) SetSDSAuthorizer(authorizer sds.Authorizer) error {
 }
 
 func (a *API) RetrieveRawAll() (map[types.ChatFilter][]*types.ReceivedMessage, error) {
-	filters, err := a.core.stack.Transport.RetrieveRawAll()
+	chatFilters, _, err := a.RetrieveRawBatch()
+	return chatFilters, err
+}
+
+// RetrieveRawBatch is RetrieveRawAll plus a restore function that puts the
+// batch back into the receive buffer when the caller fails to process it.
+func (a *API) RetrieveRawBatch() (map[types.ChatFilter][]*types.ReceivedMessage, func(), error) {
+	transport := a.core.stack.Transport
+	filters, err := transport.RetrieveRawAll()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	chatFilters := make(map[types.ChatFilter][]*types.ReceivedMessage)
 	for k, v := range filters {
 		chatFilters[*adapters.FromTransportFilter(&k)] = adapters.FromWakuMessages(v)
 	}
-	return chatFilters, nil
+	return chatFilters, func() { transport.RestoreRaw(filters) }, nil
 }
 
 func (a *API) HandleReceivedMessages(msg *types.ReceivedMessage) (*types.HandleMessageResponse, error) {

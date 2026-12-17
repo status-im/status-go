@@ -584,6 +584,20 @@ func (t *Transport) RetrieveRawAll() (map[Filter][]*wakutypes.Message, error) {
 	return result, nil
 }
 
+// RestoreRaw puts a batch returned by RetrieveRawAll back into the receive
+// buffer and schedules another drain, for a caller that failed to process it.
+func (t *Transport) RestoreRaw(batch map[Filter][]*wakutypes.Message) {
+	drained := make(map[string]map[string]*wakutypes.Message, len(batch))
+	for filter, messages := range batch {
+		byHash := make(map[string]*wakutypes.Message, len(messages))
+		for _, message := range messages {
+			byHash[cryptotypes.EncodeHex(message.Hash)] = message
+		}
+		drained[filter.FilterID] = byHash
+	}
+	t.restoreDrained(drained)
+}
+
 // restoreDrained puts a failed drain back into the receive buffer and schedules
 // another drain. Messages buffered since the drain are kept.
 func (t *Transport) restoreDrained(drained map[string]map[string]*wakutypes.Message) {
