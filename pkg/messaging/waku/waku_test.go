@@ -22,6 +22,7 @@ import (
 	"github.com/waku-org/go-waku/waku/v2/protocol"
 	"github.com/waku-org/go-waku/waku/v2/protocol/filter"
 	"github.com/waku-org/go-waku/waku/v2/protocol/pb"
+	"github.com/waku-org/go-waku/waku/v2/protocol/peer_exchange"
 
 	"github.com/status-im/status-go/internal/connection"
 	testutils "github.com/status-im/status-go/internal/testutils"
@@ -141,7 +142,6 @@ func makeTestTree(domain string, nodes []*enode.Node, links []string) (*ethdnsdi
 }
 
 func TestPeerExchange(t *testing.T) {
-	t.Skip("flaky test, tracked in https://github.com/status-im/status-go/issues/7791")
 
 	logger := testutils.MustCreateTestLogger()
 	// start node which serve as PeerExchange server
@@ -204,8 +204,9 @@ func TestPeerExchange(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	require.NoError(t, discV5Node.node.PeerExchange().Request(ctx, 1))
-	require.Error(t, discV5Node.node.PeerExchange().Request(ctx, 1)) //should fail due to rate limit
+	// Ask the server explicitly: automatic selection can pick this node itself.
+	require.NoError(t, discV5Node.node.PeerExchange().Request(ctx, 1, peer_exchange.WithPeer(pxServerNode.node.Host().ID())))
+	require.Error(t, discV5Node.node.PeerExchange().Request(ctx, 1, peer_exchange.WithPeer(pxServerNode.node.Host().ID()))) //should fail due to rate limit
 
 	require.NoError(t, lightNode.Stop())
 	require.NoError(t, pxServerNode.Stop())

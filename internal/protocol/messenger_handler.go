@@ -648,11 +648,13 @@ func (m *Messenger) HandleSyncInstallationContactV2(ctx context.Context, state *
 		if message.Blocked != contact.Blocked {
 			if message.Blocked {
 				state.AllContacts.Store(contact.ID, contact)
+				// Keep the paired device's clock, so its later unblock is not older than this block.
+				syncedClock := uint64(message.ContactRequestLocalClock)
 				response := &MessengerResponse{}
 				if state.replaying {
-					err = m.blockContact(context.TODO(), response, contact.ID, false, true)
+					err = m.blockContact(context.TODO(), response, contact.ID, false, true, syncedClock)
 				} else {
-					response, err = m.BlockContact(context.TODO(), contact.ID, true)
+					response, err = m.blockContactAndDeclineInvites(context.TODO(), contact.ID, true, syncedClock)
 				}
 				if err != nil {
 					return err
