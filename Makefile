@@ -53,7 +53,7 @@ endif
 ifeq ($(MAKECMDGOALS),statusgo-android-library)
     ARCH ?= arm64
     ANDROID_NDK_ROOT ?= $(shell find /nix/store -path "*android-sdk-ndk-27.2.12479018/libexec/android-sdk/ndk/27.2.12479018" -type d 2>/dev/null | head -1)
-    ANDROID_API ?= 28
+    ANDROID_API ?= 29
     HOST_OS ?= linux
     ifeq ($(ARCH),x86_64)
         MOBILE_GOARCH := amd64
