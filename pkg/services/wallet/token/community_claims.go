@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
@@ -79,22 +80,39 @@ func CommunityIDFromTokenURI(uri string) string {
 // RegisterCommunityAssets adds the tokens that communityID lists in its
 // signed description. It reads no contract, so it works without RPC providers.
 // Tokens of the token lists and of other communities are left as they are.
-// Received tokens that name communityID are settled by it. Unless the community
-// is followed, it adds at most maxUnfollowedAssets others.
+// Received tokens that name communityID are verified if it lists them. The
+// others stay to be looked up, as the description can be older than them.
+// Unless the community is followed, it lists at most maxUnfollowedAssets others.
 func (tm *Manager) RegisterCommunityAssets(ctx context.Context, communityID string, listed []tokentypes.CommunityAsset, followed bool) error {
 	open, err := tm.openClaims(ctx, communityID)
 	if err != nil {
 		return err
 	}
-	if len(open.Contracts) > 0 {
-		if err := tm.SettleListedClaims(ctx, open, listed); err != nil {
+	if len(open) > 0 {
+		var received []tokentypes.CommunityAsset
+		for _, asset := range listed {
+			contract := types.ChainAddress{ChainID: asset.ChainID, Address: asset.Address}
+			if _, ok := open[contract]; ok {
+				received = append(received, asset)
+				delete(open, contract)
+			}
+		}
+		if err := tm.registerCommunityAssets(ctx, communityID, received, len(received)); err != nil {
 			return err
+		}
+		for _, state := range open {
+			if state == claimUnknown {
+				if err := tm.HideUnknownCommunityAssets(ctx, communityID); err != nil {
+					return err
+				}
+				break
+			}
 		}
 	}
 	limit := len(listed)
 	if !followed {
 		var registered int
-		err := tm.walletDB.QueryRowContext(ctx, `SELECT COUNT(1) FROM community_asset_claims WHERE community_id = ? AND NOT confirmed`, communityID).Scan(&registered)
+		err := tm.walletDB.QueryRowContext(ctx, `SELECT COUNT(1) FROM community_asset_claims WHERE community_id = ? AND state = ?`, communityID, claimVerified).Scan(&registered)
 		if err != nil {
 			return err
 		}
@@ -104,20 +122,21 @@ func (tm *Manager) RegisterCommunityAssets(ctx context.Context, communityID stri
 }
 
 // openClaims returns the contracts that name communityID and are not verified.
-func (tm *Manager) openClaims(ctx context.Context, communityID string) (CommunityClaims, error) {
-	open := CommunityClaims{CommunityID: communityID}
-	rows, err := tm.walletDB.QueryContext(ctx, `SELECT chain_id, address FROM community_asset_claims WHERE community_id = ? AND confirmed AND state IN (?, ?, ?)`,
+func (tm *Manager) openClaims(ctx context.Context, communityID string) (map[types.ChainAddress]claimState, error) {
+	rows, err := tm.walletDB.QueryContext(ctx, `SELECT chain_id, address, state FROM community_asset_claims WHERE community_id = ? AND confirmed AND state IN (?, ?, ?)`,
 		communityID, claimChecking, claimFalse, claimUnknown)
 	if err != nil {
-		return open, err
+		return nil, err
 	}
 	defer rows.Close()
+	open := make(map[types.ChainAddress]claimState)
 	for rows.Next() {
 		var contract types.ChainAddress
-		if err := rows.Scan(&contract.ChainID, &contract.Address); err != nil {
-			return open, err
+		var state claimState
+		if err := rows.Scan(&contract.ChainID, &contract.Address, &state); err != nil {
+			return nil, err
 		}
-		open.Contracts = append(open.Contracts, contract)
+		open[contract] = state
 	}
 	return open, rows.Err()
 }
@@ -132,6 +151,7 @@ func (tm *Manager) HideUnknownCommunityAssets(ctx context.Context, communityID s
 	count, err := result.RowsAffected()
 	if err == nil && count > 0 {
 		tm.notifyTokenListsUpdated()
+		tm.sendWalletEvent(walletevent.EventCommunityAssetClaimed)
 	}
 	return err
 }
@@ -452,6 +472,17 @@ func (tm *Manager) SettleListedClaims(ctx context.Context, claims CommunityClaim
 	return tm.registerCommunityAssets(ctx, claims.CommunityID, verified, len(verified))
 }
 
+// isUnusableAnswer tells that a contract exists and was reached, but rejected
+// the call or returned something else than asked for.
+func isUnusableAnswer(err error) bool {
+	if err == nil || errors.Is(err, bind.ErrNoCode) {
+		return false
+	}
+	// The errors of the abi package have no type. An opcode that one provider
+	// doesn't know was tried on the others too.
+	return provider_errors.IsRevertError(err) || strings.HasPrefix(err.Error(), "abi") || strings.Contains(err.Error(), "invalid opcode")
+}
+
 // SettleUnknownClaims settles claims whose community was looked up and not
 // found. A contract that answers without a name is no token, so its claim is
 // false. A token whose contract can't be reached stays unsettled.
@@ -482,7 +513,7 @@ func (tm *Manager) settleUnknownClaim(ctx context.Context, communityID string, c
 		return false, err
 	}
 	token, err := tm.readContractMetadata(ctx, contract.ChainID, contract.Address)
-	if provider_errors.IsExecutionRevertedError(err) {
+	if isUnusableAnswer(err) {
 		_, err := settleClaim(ctx, tm.walletDB, communityID, contract, claimFalse)
 		return false, err
 	}

@@ -482,6 +482,23 @@ func TestReceivedTokensAreVerifiedDuringALongSearch(t *testing.T) {
 	require.Equal(t, "verified", e.tokens.settled[assetB.Address])
 }
 
+func TestLongSearchAsksStoreNodesForFewCommunities(t *testing.T) {
+	e := newEnv(t)
+	e.transfers.count = alchemy.MaxAssetTransfersCount
+	e.history.pages = map[uint64]*alchemy.ReceivedTokensPage{0: {NextBlock: 1000}}
+	for block := uint64(1000); block > 1000-3*pagesPerBatch; block-- {
+		e.history.pages[block] = &alchemy.ReceivedTokensPage{NextBlock: block - 1}
+	}
+	e.history.pages[1000-3*pagesPerBatch] = &alchemy.ReceivedTokensPage{Last: true}
+	for i := 0; i < 5*maxFetchesPerRun; i++ {
+		e.tokens.communities = append(e.tokens.communities, token.CommunityClaims{CommunityID: fmt.Sprint(i)})
+	}
+
+	require.NoError(t, e.run(context.Background()))
+	require.Equal(t, maxFetchesPerRun, e.lookup.fetches)
+	e.requireNextIn(t, minRetryDelay)
+}
+
 // Nothing is learned about a community while store nodes can't be asked.
 func TestUnavailableLookupDoesNotDelayCommunities(t *testing.T) {
 	e := newEnv(t)

@@ -1,6 +1,7 @@
 package token
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math/big"
@@ -432,6 +433,36 @@ func TestDescriptionSettlesOpenClaims(t *testing.T) {
 	visible := visibleCommunityAssets(t, m)
 	require.Len(t, visible, 1)
 	require.Equal(t, assetB.Symbol, visible[assetB.Address].Symbol)
+	require.Equal(t, []CommunityClaims{{CommunityID: testCommunity, Contracts: []types.ChainAddress{contractOf(assetA)}}}, toVerify(t, m, time.Time{}))
+}
+
+func toVerify(t *testing.T, m *Manager, recheckBefore time.Time) []CommunityClaims {
+	t.Helper()
+	claims, err := m.CommunitiesToVerify(context.Background(), recheckBefore)
+	require.NoError(t, err)
+	return claims
+}
+
+// The stored description is registered at each login, and can be older than a token.
+func TestOldDescriptionSettlesNoClaimAsFalse(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	old := []tokentypes.CommunityAsset{assetB}
+	claims := claimed(t, m, testCommunity, assetA)
+
+	require.NoError(t, m.RegisterCommunityAssets(ctx, testCommunity, old, false))
+	require.Equal(t, []CommunityClaims{claims}, toVerify(t, m, time.Time{}))
+
+	require.NoError(t, m.SettleListedClaims(ctx, claims, old))
+	for login := 0; login < 5; login++ {
+		require.NoError(t, m.RegisterCommunityAssets(ctx, testCommunity, old, false))
+	}
+	require.Empty(t, toVerify(t, m, time.Time{}))
+	require.Equal(t, []CommunityClaims{claims}, toVerify(t, m, time.Now().Add(time.Minute)), "logins don't put off the next check")
+
+	require.NoError(t, m.RegisterCommunityAssets(ctx, testCommunity, []tokentypes.CommunityAsset{assetA, assetB}, false))
+	require.Contains(t, visibleCommunityAssets(t, m), assetA.Address)
 }
 
 func TestUnknownCommunityWithUnverifiedOwnerIsHidden(t *testing.T) {
@@ -468,7 +499,13 @@ func TestAssetsOfUnfollowedCommunityAreLimited(t *testing.T) {
 	claimed(t, m, testCommunity, received)
 
 	require.NoError(t, m.RegisterCommunityAssets(ctx, testCommunity, first, false))
-	require.Len(t, visibleCommunityAssets(t, m), maxUnfollowedAssets)
+	registered := visibleCommunityAssets(t, m)
+	require.Len(t, registered, maxUnfollowedAssets)
+	read := make(map[common.Address]string)
+	for address := range registered {
+		read[address] = testCommunity
+	}
+	require.NoError(t, m.SaveCommunityClaims(ctx, assetA.ChainID, read))
 	require.NoError(t, m.RegisterCommunityAssets(ctx, testCommunity, second, false))
 	visible := visibleCommunityAssets(t, m)
 	require.Len(t, visible, maxUnfollowedAssets+1)
@@ -643,6 +680,8 @@ func TestCommunityTokensStoredRefreshesTokenLists(t *testing.T) {
 // metadataClient answers name() and symbol(), and decimals() as set.
 type metadataClient struct {
 	ethclient.EthClientInterface
+	name        []byte
+	nameErr     error
 	decimals    []byte
 	decimalsErr error
 }
@@ -661,6 +700,9 @@ func (c metadataClient) CallContract(_ context.Context, call ethereum.CallMsg, _
 	method, err := contractABI.MethodById(call.Data)
 	if err != nil {
 		return nil, err
+	}
+	if method.Name == "name" && (c.name != nil || c.nameErr != nil) {
+		return c.name, c.nameErr
 	}
 	if method.Name == "decimals" {
 		return c.decimals, c.decimalsErr
@@ -686,6 +728,31 @@ func TestReadCommunityTokenMetadata(t *testing.T) {
 				require.Equal(t, "text", token.Symbol)
 				require.Equal(t, tc.decimals, token.Decimals)
 			}
+		})
+	}
+}
+
+func TestClaimOfContractWithoutUsableNameIsFalse(t *testing.T) {
+	for name, tc := range map[string]struct {
+		client metadataClient
+		open   bool
+	}{
+		"no output":      {client: metadataClient{name: []byte{}}},
+		"output cut off": {client: metadataClient{name: common.LeftPadBytes([]byte{32}, 32)}},
+		"huge offset":    {client: metadataClient{name: bytes.Repeat([]byte{0xff}, 64)}},
+		"invalid opcode": {client: metadataClient{nameErr: errors.New("invalid opcode: opcode 0xfe not defined")}},
+		"offline":        {client: metadataClient{nameErr: errors.New("offline")}, open: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, cleanup := setupTestTokenDB(t)
+			defer cleanup()
+			m.ContractMaker = contracts.NewContractMaker(tc.client)
+			m.readContractMetadata = m.readCommunityTokenMetadata
+
+			err := m.SettleUnknownClaims(context.Background(), claimed(t, m, testCommunity, assetA))
+			require.Equal(t, tc.open, err != nil, "%v", err)
+			require.Equal(t, tc.open, len(toVerify(t, m, time.Time{})) == 1)
+			require.Empty(t, visibleCommunityAssets(t, m))
 		})
 	}
 }

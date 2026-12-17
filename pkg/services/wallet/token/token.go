@@ -30,7 +30,6 @@ import (
 	"github.com/status-im/status-go/internal/contracts/snt"
 	"github.com/status-im/status-go/internal/db/multiaccounts/accounts"
 	"github.com/status-im/status-go/internal/db/multiaccounts/settings"
-	"github.com/status-im/status-go/internal/healthmanager/provider_errors"
 	"github.com/status-im/status-go/internal/logutils"
 	"github.com/status-im/status-go/internal/panics"
 	"github.com/status-im/status-go/internal/pausable"
@@ -981,7 +980,7 @@ func (tm *Manager) discoverToken(ctx context.Context, chainID uint64, address co
 	decimal, err := caller.Decimals(&bind.CallOpts{
 		Context: ctx,
 	})
-	if err != nil && (needsDecimals || !provider_errors.IsRevertError(err)) {
+	if err != nil && (needsDecimals || !isUnusableAnswer(err)) {
 		return nil, err
 	}
 

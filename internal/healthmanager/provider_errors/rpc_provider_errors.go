@@ -7,7 +7,6 @@ import (
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/core"
-	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
@@ -87,12 +86,6 @@ const revertCode = 3
 func IsRevertError(err error) bool {
 	_, code, ok := safeRPCError(err)
 	return (ok && code == revertCode) || IsVMError(err)
-}
-
-// IsExecutionRevertedError reports that the contract itself rejected the call.
-func IsExecutionRevertedError(err error) bool {
-	_, code, ok := safeRPCError(err)
-	return (ok && code == revertCode) || (err != nil && strings.Contains(err.Error(), vm.ErrExecutionReverted.Error()))
 }
 
 // determineRpcErrorType determines the RpcProviderErrorType based on the error.

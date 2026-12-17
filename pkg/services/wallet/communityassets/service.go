@@ -228,11 +228,12 @@ func (s *Service) run(ctx context.Context) (next time.Time, err error) {
 		chainIDs = append(chainIDs, network.ChainID)
 	}
 
+	fetchesLeft := maxFetchesPerRun
 	var lookupsLeft bool
 	var claimsErr, verifyErr, historyErr error
 	for searching := true; ; {
 		claimsErr = s.readKnownContracts(ctx, chainIDs)
-		lookupsLeft, verifyErr = s.verifyClaims(ctx)
+		lookupsLeft, verifyErr = s.verifyClaims(ctx, &fetchesLeft)
 		if ctx.Err() != nil {
 			return next, ctx.Err()
 		}
@@ -381,9 +382,10 @@ func (s *Service) communityLookup() CommunityLookup {
 
 var errNoLookup = errors.New("communities can't be looked up yet")
 
-// verifyClaims returns whether it left communities for the next run. The ones
-// whose lookup failed are in s.retries.
-func (s *Service) verifyClaims(ctx context.Context) (left bool, err error) {
+// verifyClaims asks store nodes for at most fetchesLeft communities, and returns
+// whether it left others for the next run. The ones whose lookup failed are in
+// s.retries.
+func (s *Service) verifyClaims(ctx context.Context, fetchesLeft *int) (left bool, err error) {
 	communities, err := s.Tokens.CommunitiesToVerify(ctx, time.Now().Add(-recheckInterval))
 	if err != nil || len(communities) == 0 {
 		return false, err
@@ -395,7 +397,6 @@ func (s *Service) verifyClaims(ctx context.Context) (left bool, err error) {
 
 	var errs []error
 	var unavailable error
-	fetches := 0
 	for _, claims := range communities {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
@@ -410,11 +411,11 @@ func (s *Service) verifyClaims(ctx context.Context) (left bool, err error) {
 		if unavailable != nil || time.Now().Before(failed.at) {
 			continue
 		}
-		if fetches == maxFetchesPerRun {
+		if *fetchesLeft == 0 {
 			left = true
 			continue
 		}
-		fetches++
+		*fetchesLeft--
 		err = s.verifyWithStoreNodes(ctx, lookup, claims)
 		if ctx.Err() != nil {
 			return false, ctx.Err()
