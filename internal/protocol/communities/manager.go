@@ -556,8 +556,10 @@ func (m *Manager) restoreCommunityTokens() {
 			m.logger.Error("failed to get community", zap.Stringer("communityID", id), zap.Error(err))
 			continue
 		}
-		m.registerCommunityAssets(community.IDString(), community.CommunityTokensMetadata())
-		m.loadCommunityTokensMetadata(community, false)
+		m.registerCommunityAssets(community, community.CommunityTokensMetadata())
+		if community.Joined() || community.Spectated() {
+			m.loadCommunityTokensMetadata(community, false)
+		}
 	}
 }
 
@@ -578,14 +580,22 @@ func ListedAssets(metadata []*protobuf.CommunityTokenMetadata) []tokentypes.Comm
 	return assets
 }
 
-func (m *Manager) registerCommunityAssets(communityID string, metadata []*protobuf.CommunityTokenMetadata) {
-	if m.tokenManager == nil {
+// maxUnfollowedAssets limits the tokens registered for a community that the user
+// neither joined nor spectates. Received ones are found without it.
+const maxUnfollowedAssets = 200
+
+func (m *Manager) registerCommunityAssets(community *Community, metadata []*protobuf.CommunityTokenMetadata) {
+	if m.tokenManager == nil || !community.SignedByOwner() {
 		return
 	}
 	assets := ListedAssets(metadata)
+	if !community.Joined() && !community.Spectated() {
+		assets = assets[:min(len(assets), maxUnfollowedAssets)]
+	}
 	if len(assets) == 0 {
 		return
 	}
+	communityID := community.IDString()
 	if err := m.tokenManager.RegisterCommunityAssets(m.ctx, communityID, assets); err != nil && m.ctx.Err() == nil {
 		m.logger.Error("failed to register community assets", zap.String("communityID", communityID), zap.Error(err))
 	}
@@ -2421,7 +2431,7 @@ func (m *Manager) handleCommunityDescriptionMessageCommon(community *Community, 
 		return nil, err
 	}
 
-	m.registerCommunityAssets(community.IDString(), description.CommunityTokensMetadata)
+	m.registerCommunityAssets(community, description.CommunityTokensMetadata)
 
 	if err := m.ctx.Err(); err != nil {
 		return nil, err
@@ -4792,9 +4802,14 @@ func (m *Manager) GetRevealedAddresses(communityID cryptotypes.HexBytes, memberP
 }
 
 // handleCommunityTokensMetadata stores the tokens of the description that are
-// not stored yet, and returns how many it added. A token that can't be read
-// does not hold back the others.
-func (m *Manager) handleCommunityTokensMetadata(community *Community) (added int, err error) {
+// not stored yet, tells the wallet, and returns how many it added. Unless
+// stopAtFailure is set, a token that can't be read does not hold back the others.
+func (m *Manager) handleCommunityTokensMetadata(community *Community, stopAtFailure bool) (added int, err error) {
+	defer func() {
+		if added > 0 && m.tokenManager != nil && m.ctx.Err() == nil {
+			m.tokenManager.CommunityTokensStored()
+		}
+	}()
 	var errs []error
 	for _, tokenMetadata := range community.CommunityTokensMetadata() {
 		for chainID, address := range tokenMetadata.ContractAddresses {
@@ -4804,6 +4819,9 @@ func (m *Manager) handleCommunityTokensMetadata(community *Community) (added int
 			stored, err := m.storeCommunityToken(community, tokenMetadata, chainID, address)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("token %s on chain %d: %w", address, chainID, err))
+				if stopAtFailure {
+					return added, stderrors.Join(errs...)
+				}
 			}
 			if stored {
 				added++
@@ -4849,16 +4867,13 @@ func (m *Manager) handleCommunityTokensMetadataAsync(communityID string) {
 // loadCommunityTokensMetadata stores the missing tokens of the community and
 // announces them. With announceUnchanged it also announces that none was missing.
 func (m *Manager) loadCommunityTokensMetadata(community *Community, announceUnchanged bool) {
-	added, err := m.handleCommunityTokensMetadata(community)
+	added, err := m.handleCommunityTokensMetadata(community, false)
 	if m.ctx.Err() != nil {
 		return
 	}
 	if err != nil {
 		m.logger.Error("failed to handle community tokens metadata",
 			zap.String("communityID", community.IDString()), zap.Error(err))
-	}
-	if added > 0 && m.tokenManager != nil {
-		m.tokenManager.CommunityTokensStored()
 	}
 	if added > 0 || (announceUnchanged && err == nil) {
 		m.publish(&Subscription{CommunityTokensMetadataLoaded: community})
@@ -5129,7 +5144,8 @@ func (m *Manager) handleCommunityEventsAndMetadata(community *Community, eventsM
 		return nil, err
 	}
 
-	if _, err = m.handleCommunityTokensMetadata(community); err != nil {
+	// The community is locked: don't wait for a provider once per token.
+	if _, err = m.handleCommunityTokensMetadata(community, true); err != nil {
 		return nil, err
 	}
 

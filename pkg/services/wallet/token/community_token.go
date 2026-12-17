@@ -151,7 +151,16 @@ func (tm *Manager) GetCustoms(onlyCommunityCustoms bool) ([]*tokentypes.Token, e
 			return nil, err
 		}
 
+		claimed, err := tm.claimedCommunities()
+		if err != nil {
+			return nil, err
+		}
+
 		for _, communityToken := range communityTokens {
+			contract := types.ChainAddress{ChainID: uint64(communityToken.ChainID), Address: common.HexToAddress(communityToken.Address)}
+			if communityID, ok := claimed[contract]; ok && communityID != communityToken.CommunityID {
+				continue
+			}
 			privilegesLevel := int(communityToken.PrivilegesLevel)
 			token := &tokentypes.Token{
 				Token: &types.Token{
@@ -212,7 +221,10 @@ func (tm *Manager) UpsertCustom(token tokentypes.Token) error {
 		return fmt.Errorf("custom token is nil")
 	}
 	if token.CommunityData != nil && token.CommunityData.ID != "" {
-		return tm.saveCommunityToken(context.Background(), token, claimVerified, true)
+		_, err := tm.saveCommunityToken(context.Background(), token, func(ctx context.Context, db sqlExecer) (bool, error) {
+			return true, setClaim(ctx, db, token.ChainID, token.Address, communityClaim{token.CommunityData.ID, claimVerified, true})
+		})
+		return err
 	}
 	return tm.tokensManager.UpsertCustom(context.Background(), token.Token, func(ctx context.Context, row *types.Token) error {
 		return upsertCustomSQL(ctx, tm.walletDB, tokentypes.Token{Token: row, CommunityData: token.CommunityData})

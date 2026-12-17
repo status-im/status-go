@@ -25,6 +25,7 @@ import (
 	"github.com/status-im/status-go/pkg/services/wallet/common"
 	"github.com/status-im/status-go/pkg/services/wallet/multistandardbalance"
 	"github.com/status-im/status-go/pkg/services/wallet/pendingtxtracker"
+	"github.com/status-im/status-go/pkg/services/wallet/thirdparty"
 	"github.com/status-im/status-go/pkg/services/wallet/transferdetector"
 	"github.com/status-im/status-go/pkg/services/wallet/walletevent"
 )
@@ -36,6 +37,8 @@ const activityFetchInterval = 10 * time.Minute
 const (
 	EventActivityFetchComplete        walletevent.EventType = "wallet-activity-fetch-complete"
 	EventActivityNewTransfersDetected walletevent.EventType = "wallet-activity-new-transfers-detected"
+	// EventActivityTransfersSkipped tells that older transfers than those fetched were left out.
+	EventActivityTransfersSkipped walletevent.EventType = walletevent.InternalEventTypePrefix + "wallet-activity-transfers-skipped"
 )
 
 type fetcherID struct {
@@ -737,15 +740,22 @@ func (s *Service) fetchActivity(ctx context.Context, chainID uint64, account get
 		// at least one new transfer for detected, so trigger a balance refresh
 		s.emitNewTransfersDetected(chainID, account, len(container.Items))
 	}
+	if container.NextCursor != thirdparty.FetchFromStartCursor {
+		s.emit(EventActivityTransfersSkipped, chainID, account)
+	}
 	return nil
 }
 
 func (s *Service) emitNewTransfersDetected(chainID uint64, account gethcommon.Address, count int) {
+	s.emit(EventActivityNewTransfersDetected, chainID, account)
+}
+
+func (s *Service) emit(eventType walletevent.EventType, chainID uint64, account gethcommon.Address) {
 	if s.eventFeed == nil {
 		return
 	}
 	s.eventFeed.Send(walletevent.Event{
-		Type:     EventActivityNewTransfersDetected,
+		Type:     eventType,
 		ChainID:  chainID,
 		Accounts: []gethcommon.Address{account},
 	})

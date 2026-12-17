@@ -1455,6 +1455,12 @@ func (o *Community) ControlNode() *ecdsa.PublicKey {
 	return o.config.ControlNode
 }
 
+// SignedByOwner tells whether the key that signs the description is the
+// community's own or, when the community has a token owner, the verified one.
+func (o *Community) SignedByOwner() bool {
+	return HasTokenOwnership(o.config.CommunityDescription) || crypto.IsPubKeyEqual(o.ControlNode(), o.config.ID)
+}
+
 func (o *Community) setControlNode(pubKey *ecdsa.PublicKey) {
 	if pubKey != nil {
 		o.config.ControlNode = pubKey

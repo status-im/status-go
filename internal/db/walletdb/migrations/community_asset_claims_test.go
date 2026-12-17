@@ -24,16 +24,22 @@ func TestSavedCommunityTokensBecomeUnverifiedClaims(t *testing.T) {
 
 	require.NoError(t, Migrate(db, nil))
 
-	var address, communityID string
-	var state int
-	var confirmed bool
-	row := db.QueryRow(`SELECT address, community_id, state, confirmed FROM community_asset_claims`)
-	require.NoError(t, row.Scan(&address, &communityID, &state, &confirmed))
-	require.Equal(t, "0xa", address)
-	require.Equal(t, "0x02aa", communityID)
-	require.Equal(t, 1, state)
-	require.True(t, confirmed)
-	var count int
-	require.NoError(t, db.QueryRow(`SELECT COUNT(1) FROM community_asset_claims`).Scan(&count))
-	require.Equal(t, 1, count)
+	type claim struct {
+		CommunityID string
+		State       int
+		Confirmed   bool
+	}
+	claims := make(map[string]claim)
+	rows, err := db.Query(`SELECT address, community_id, state, confirmed FROM community_asset_claims`)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var address string
+		var c claim
+		require.NoError(t, rows.Scan(&address, &c.CommunityID, &c.State, &c.Confirmed))
+		claims[address] = c
+	}
+	require.NoError(t, rows.Err())
+	// An empty community was read from the contract, a missing one never was.
+	require.Equal(t, map[string]claim{"0xa": {"0x02aa", 1, true}, "0xb": {"", 0, true}}, claims)
 }

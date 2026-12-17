@@ -12,17 +12,20 @@ import (
 	"go.uber.org/zap"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/event"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/status-im/status-go/internal/rpc/chain/ethclient"
 	mock_ethclient "github.com/status-im/status-go/internal/rpc/chain/ethclient/mock/client/ethclient"
 	"github.com/status-im/status-go/pkg/services/wallet/thirdparty"
+	"github.com/status-im/status-go/pkg/services/wallet/walletevent"
 )
 
 type fakeManager struct {
 	release chan struct{}
 	err     error
 	calls   atomic.Int32
+	fetched thirdparty.ActivityEntryContainer
 }
 
 func (m *fakeManager) IsChainSupported(chainID uint64) bool { return true }
@@ -34,7 +37,7 @@ func (m *fakeManager) FetchActivity(ctx context.Context, chainID uint64, account
 		return thirdparty.ActivityEntryContainer{}, ctx.Err()
 	case <-m.release:
 	}
-	return thirdparty.ActivityEntryContainer{}, m.err
+	return m.fetched, m.err
 }
 
 func (m *fakeManager) GetLastFetchedBlockAndTimestamp(ctx context.Context, chainID uint64, address gethcommon.Address) (*gethrpc.BlockNumber, *time.Time, error) {
@@ -148,4 +151,25 @@ func TestFetchAndWaitNotStarted(t *testing.T) {
 	complete := s.FetchAndWait(context.Background(), []FetchKey{testKey})
 	require.False(t, complete[testKey])
 	require.Zero(t, manager.calls.Load())
+}
+
+func TestTransfersLeftOutAreAnnounced(t *testing.T) {
+	for name, cursor := range map[string]string{"all fetched": thirdparty.FetchFromStartCursor, "older left out": "more"} {
+		t.Run(name, func(t *testing.T) {
+			manager := &fakeManager{release: make(chan struct{}), fetched: thirdparty.ActivityEntryContainer{NextCursor: cursor}}
+			close(manager.release)
+			s := newTestService(t, manager)
+			s.eventFeed = &event.Feed{}
+			events := make(chan walletevent.Event, 10)
+			defer s.eventFeed.Subscribe(events).Unsubscribe()
+
+			require.NoError(t, s.fetchActivity(context.Background(), testKey.ChainID, testKey.Address))
+			if cursor == thirdparty.FetchFromStartCursor {
+				require.Empty(t, events)
+				return
+			}
+			require.Len(t, events, 1)
+			require.Equal(t, walletevent.Event{Type: EventActivityTransfersSkipped, ChainID: testKey.ChainID, Accounts: []gethcommon.Address{testKey.Address}}, <-events)
+		})
+	}
 }

@@ -1,6 +1,7 @@
 package ext
 
 import (
+	"crypto/ecdsa"
 	"errors"
 	"path/filepath"
 	"sync"
@@ -177,10 +178,14 @@ type fixedTime struct{}
 func (fixedTime) GetCurrentTime() uint64 { return 1 }
 
 func communityListing(t *testing.T, name string) *communities.Community {
+	return communityListingSignedBy(t, name, nil)
+}
+
+func communityListingSignedBy(t *testing.T, name string, controlNode *ecdsa.PublicKey) *communities.Community {
 	key, err := crypto.GenerateKey()
 	require.NoError(t, err)
 	community, err := communities.New(communities.Config{
-		ID: &key.PublicKey, MemberIdentity: key, Logger: zap.NewNop(),
+		ID: &key.PublicKey, ControlNode: controlNode, MemberIdentity: key, Logger: zap.NewNop(),
 		CommunityDescription: &protobuf.CommunityDescription{
 			CommunityTokensMetadata: []*protobuf.CommunityTokenMetadata{{
 				TokenType: protobuf.CommunityTokenType_ERC20, Name: name, ContractAddresses: map[uint64]string{1: "0x1"},
@@ -193,6 +198,9 @@ func communityListing(t *testing.T, name string) *communities.Community {
 
 func TestFetchCommunityAssets(t *testing.T) {
 	community := communityListing(t, "Asset")
+	impostor, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	impersonated := communityListingSignedBy(t, "Fake", &impostor.PublicKey)
 	for name, tc := range map[string]struct {
 		source fakeCommunityAssetsSource
 		found  bool
@@ -202,6 +210,8 @@ func TestFetchCommunityAssets(t *testing.T) {
 		"nothing newer than the stored": {source: fakeCommunityAssetsSource{storedAfterFetch: community}, found: true},
 		"not found":                     {},
 		"store nodes not asked":         {source: fakeCommunityAssetsSource{fetchErr: errors.New("not allowed")}, fails: true},
+		"fetched from an impostor":      {source: fakeCommunityAssetsSource{fetched: impersonated}, fails: true},
+		"stored from an impostor":       {source: fakeCommunityAssetsSource{storedAfterFetch: impersonated}, fails: true},
 		"found, owner not verified yet": {source: fakeCommunityAssetsSource{awaitingValidation: true}, fails: true},
 	} {
 		t.Run(name, func(t *testing.T) {

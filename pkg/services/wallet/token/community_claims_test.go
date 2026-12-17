@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,15 +222,11 @@ func TestContractDecidesItsCommunity(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	require.NoError(t, m.RegisterCommunityAssets(ctx, otherCommunity, []tokentypes.CommunityAsset{assetA, assetB}))
-	unconfirmed, err := m.UnconfirmedContracts(ctx)
-	require.NoError(t, err)
-	require.ElementsMatch(t, []types.ChainAddress{contractOf(assetA), contractOf(assetB)}, unconfirmed)
+	require.ElementsMatch(t, []types.ChainAddress{contractOf(assetA), contractOf(assetB)}, unconfirmedContracts(t, m))
 
 	require.NoError(t, m.SaveCommunityClaims(ctx, 777, map[common.Address]string{assetA.Address: testCommunity, assetB.Address: ""}))
 
-	unconfirmed, err = m.UnconfirmedContracts(ctx)
-	require.NoError(t, err)
-	require.Empty(t, unconfirmed)
+	require.Empty(t, unconfirmedContracts(t, m))
 	require.Empty(t, visibleCommunityAssets(t, m))
 	customs, err := m.GetCustoms(false)
 	require.NoError(t, err)
@@ -240,9 +237,193 @@ func TestContractDecidesItsCommunity(t *testing.T) {
 
 	require.NoError(t, m.RegisterCommunityAssets(ctx, testCommunity, []tokentypes.CommunityAsset{assetA}))
 	require.Equal(t, testCommunity, visibleCommunityAssets(t, m)[assetA.Address].CommunityData.ID)
-	unconfirmed, err = m.UnconfirmedContracts(ctx)
+	require.Empty(t, unconfirmedContracts(t, m), "the contract is read once")
+}
+
+func unconfirmedContracts(t *testing.T, m *Manager) []types.ChainAddress {
+	t.Helper()
+	unconfirmed, err := m.UnconfirmedContracts(context.Background())
 	require.NoError(t, err)
-	require.Empty(t, unconfirmed, "the contract is read once")
+	var contracts []types.ChainAddress
+	for _, contract := range unconfirmed {
+		contracts = append(contracts, contract.ChainAddress)
+	}
+	return contracts
+}
+
+func ordinaryCustoms(t *testing.T, m *Manager) map[common.Address]*tokentypes.Token {
+	t.Helper()
+	tokens, err := m.GetCustoms(false)
+	require.NoError(t, err)
+	customs := make(map[common.Address]*tokentypes.Token)
+	for _, token := range tokens {
+		customs[token.Address] = token
+	}
+	return customs
+}
+
+// Any community may list the contract of a token the user added.
+func TestListedCustomTokenIsKeptUntilItsContractNamesTheCommunity(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		names     string
+		ordinary  bool
+		community bool
+	}{
+		"not read yet":            {names: "-", ordinary: true},
+		"names no community":      {names: "", ordinary: true},
+		"names another community": {names: otherCommunity},
+		"names the community":     {names: testCommunity, community: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, cleanup := setupTestTokenDB(t)
+			defer cleanup()
+			require.NoError(t, m.UpsertCustom(tokentypes.Token{Token: &types.Token{ChainID: assetA.ChainID, Address: assetA.Address, Name: "Mine", Symbol: "MINE", Decimals: 6}}))
+			listed := []tokentypes.CommunityAsset{assetA}
+
+			require.NoError(t, m.RegisterCommunityAssets(ctx, testCommunity, listed))
+			require.Equal(t, []types.ChainAddress{contractOf(assetA)}, unconfirmedContracts(t, m))
+			if tc.names != "-" {
+				require.NoError(t, m.SaveCommunityClaims(ctx, assetA.ChainID, map[common.Address]string{assetA.Address: tc.names}))
+			}
+			require.NoError(t, m.SettleListedClaims(ctx, CommunityClaims{CommunityID: testCommunity, Contracts: []types.ChainAddress{contractOf(assetA)}}, listed))
+
+			customs, visible := ordinaryCustoms(t, m), visibleCommunityAssets(t, m)
+			require.Len(t, visible, map[bool]int{true: 1}[tc.community])
+			if !tc.ordinary {
+				require.Empty(t, customs)
+				return
+			}
+			require.Contains(t, customs, assetA.Address)
+			require.Equal(t, "MINE", customs[assetA.Address].Symbol)
+			require.Equal(t, uint(6), customs[assetA.Address].Decimals)
+		})
+	}
+}
+
+func TestUnreadContractIsReadAgainLater(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	readAfter := func() time.Time {
+		unconfirmed, err := m.UnconfirmedContracts(ctx)
+		require.NoError(t, err)
+		require.Len(t, unconfirmed, 1)
+		require.Equal(t, contractOf(assetA), unconfirmed[0].ChainAddress)
+		return unconfirmed[0].ReadAfter
+	}
+
+	// No provider could be reached: it can be read at once.
+	require.NoError(t, m.SaveUnreadContracts(ctx, assetA.ChainID, map[common.Address]bool{assetA.Address: false}))
+	require.True(t, readAfter().Before(time.Now()))
+	unclaimed, err := m.UnclaimedContracts(ctx, []types.ChainAddress{contractOf(assetA)})
+	require.NoError(t, err)
+	require.Empty(t, unclaimed)
+	toVerify, err := m.CommunitiesToVerify(ctx, time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	require.Empty(t, toVerify)
+
+	var last time.Duration
+	for i := 0; i < 12; i++ {
+		require.NoError(t, m.SaveUnreadContracts(ctx, assetA.ChainID, map[common.Address]bool{assetA.Address: true}))
+		delay := time.Until(readAfter())
+		require.GreaterOrEqual(t, delay, last-time.Minute)
+		last = delay
+	}
+	require.InDelta(t, maxReadDelay.Hours(), last.Hours(), 0.1)
+
+	require.NoError(t, m.SaveCommunityClaims(ctx, assetA.ChainID, map[common.Address]string{assetA.Address: testCommunity}))
+	require.Empty(t, unconfirmedContracts(t, m))
+	toVerify, err = m.CommunitiesToVerify(ctx, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, toVerify, 1)
+}
+
+func TestOnlyClaimedContractsAreRegisteredWhenSettled(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	claims := claimed(t, m, testCommunity, assetA)
+
+	require.NoError(t, m.SettleListedClaims(context.Background(), claims, []tokentypes.CommunityAsset{assetA, assetB}))
+
+	visible := visibleCommunityAssets(t, m)
+	require.Len(t, visible, 1)
+	require.Contains(t, visible, assetA.Address)
+}
+
+func TestStoredTokenOfAnotherCommunityIsLeftOut(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	claims := claimed(t, m, testCommunity, assetA)
+	require.NoError(t, m.SettleListedClaims(context.Background(), claims, []tokentypes.CommunityAsset{assetA}))
+	storeCommunityToken(t, m, otherCommunity, assetA)
+
+	visible := visibleCommunityAssets(t, m)
+	require.Len(t, visible, 1)
+	require.Equal(t, testCommunity, visible[assetA.Address].CommunityData.ID)
+}
+
+// Contracts older than baseTokenURI name no community, yet their community lists them.
+func TestStoredTokenWithoutClaimIsKept(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	require.NoError(t, m.SaveCommunityClaims(context.Background(), assetA.ChainID, map[common.Address]string{assetA.Address: ""}))
+	storeCommunityToken(t, m, testCommunity, assetA)
+	require.Len(t, visibleCommunityAssets(t, m), 1)
+}
+
+type revertError struct{}
+
+func (revertError) Error() string  { return "execution reverted" }
+func (revertError) ErrorCode() int { return 3 }
+
+func TestUnknownClaimOfNoTokenIsFalse(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	m.readContractMetadata = func(context.Context, uint64, common.Address) (*tokentypes.Token, error) {
+		return nil, revertError{}
+	}
+	claims := claimed(t, m, testCommunity, assetA)
+
+	require.NoError(t, m.SettleUnknownClaims(context.Background(), claims))
+
+	require.Empty(t, visibleCommunityAssets(t, m))
+	toVerify, err := m.CommunitiesToVerify(context.Background(), time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.Empty(t, toVerify)
+}
+
+func TestClaimVerifiedMeanwhileIsNotSettledOtherwise(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	claims := claimed(t, m, testCommunity, assetA)
+	m.readContractMetadata = func(_ context.Context, chainID uint64, address common.Address) (*tokentypes.Token, error) {
+		require.NoError(t, m.RegisterCommunityAssets(ctx, testCommunity, []tokentypes.CommunityAsset{assetA}))
+		return &tokentypes.Token{Token: &types.Token{ChainID: chainID, Address: address, Symbol: "FC"}}, nil
+	}
+
+	require.NoError(t, m.SettleUnknownClaims(ctx, claims))
+	require.Equal(t, "AAA", visibleCommunityAssets(t, m)[assetA.Address].Symbol)
+
+	require.NoError(t, m.SettleListedClaims(ctx, claims, nil))
+	require.Len(t, visibleCommunityAssets(t, m), 1)
+}
+
+func TestUntrustedMetadataIsBounded(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	long := strings.Repeat("é", 10*maxMetadataLength)
+	named, invalid := assetA, assetB
+	named.Name, named.Symbol = long, long
+	invalid.Decimals = 256
+
+	require.NoError(t, m.RegisterCommunityAssets(context.Background(), testCommunity, []tokentypes.CommunityAsset{named, invalid}))
+
+	visible := visibleCommunityAssets(t, m)
+	require.Len(t, visible, 1)
+	require.Equal(t, strings.Repeat("é", maxMetadataLength), visible[assetA.Address].Name)
+	require.Equal(t, strings.Repeat("é", maxMetadataLength), visible[assetA.Address].Symbol)
 }
 
 func TestFindOrCreateReturnsUnsettledClaimWithoutCommunity(t *testing.T) {
@@ -282,9 +463,7 @@ func TestConfiguredCommunityTokenIsTrusted(t *testing.T) {
 		CommunityData: &tokentypes.CommunityData{ID: testCommunity},
 	}))
 	require.Len(t, visibleCommunityAssets(t, m), 1)
-	unconfirmed, err := m.UnconfirmedContracts(context.Background())
-	require.NoError(t, err)
-	require.Empty(t, unconfirmed)
+	require.Empty(t, unconfirmedContracts(t, m))
 }
 
 type symbolImageBuilder struct{}

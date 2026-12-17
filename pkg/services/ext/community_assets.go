@@ -45,6 +45,13 @@ func storedCommunityAssets(source communityAssetsSource, communityID string) ([]
 	if err != nil || community == nil {
 		return nil, false, err
 	}
+	return listedByOwner(community)
+}
+
+func listedByOwner(community *communities.Community) ([]tokentypes.CommunityAsset, bool, error) {
+	if !community.SignedByOwner() {
+		return nil, false, errOwnerNotVerified
+	}
 	return communities.ListedAssets(community.CommunityTokensMetadata()), true, nil
 }
 
@@ -57,7 +64,7 @@ func fetchCommunityAssets(source communityAssetsSource, communityID string) ([]t
 		return nil, false, err
 	}
 	if community != nil {
-		return communities.ListedAssets(community.CommunityTokensMetadata()), true, nil
+		return listedByOwner(community)
 	}
 
 	// Store nodes have nothing newer than the stored description, or nothing at all.
