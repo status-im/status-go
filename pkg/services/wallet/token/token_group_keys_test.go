@@ -146,7 +146,9 @@ func (b *countingImageBuilder) MakeCommunityTokenImagesURL(string, uint64, strin
 }
 
 func (s *TokensByGroupKeysSuite) TestOnlyTokenKeysReadCustoms() {
-	custom := s.addCustom(walletcommon.EthereumMainnet, "0xbeef")
+	custom := tokentypes.CommunityAsset{ChainID: walletcommon.EthereumMainnet, Address: common.HexToAddress("0xbeef"), Symbol: "COMM", Name: "Community", Decimals: 18}
+	customKey := types.TokenKey(custom.ChainID, custom.Address)
+	storeCommunityToken(s.T(), s.tm, "community", custom)
 	builder := &countingImageBuilder{}
 	s.tm.communityTokenImageBuilder = builder
 
@@ -155,8 +157,8 @@ func (s *TokensByGroupKeysSuite) TestOnlyTokenKeysReadCustoms() {
 	s.Require().NotEmpty(got)
 	s.Require().Zero(builder.calls)
 
-	got, err = s.tm.GetTokensByGroupKeys([]string{"usd-coin", custom.Key()})
+	got, err = s.tm.GetTokensByGroupKeys([]string{"usd-coin", customKey})
 	s.Require().NoError(err)
-	s.Require().Contains(groupTokens(got), custom.Key())
+	s.Require().Contains(groupTokens(got), customKey)
 	s.Require().NotZero(builder.calls)
 }

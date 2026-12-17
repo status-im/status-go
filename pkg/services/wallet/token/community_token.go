@@ -126,12 +126,9 @@ func (tm *Manager) getDiscoveredTokens(onlyCommunityCustoms bool) ([]*tokentypes
 				token.PrivilegesLevel = &privilegesLevel
 			}
 
+			// No image URL: only tokens of community_tokens have an image to serve.
 			// Nothing of an unknown community may be shown as if it were known.
 			if state != claimUnknown {
-				if tm.communityTokenImageBuilder != nil {
-					token.LogoURI = tm.communityTokenImageBuilder.MakeCommunityTokenImagesURL(token.CommunityData.ID, token.ChainID, token.Symbol)
-				}
-
 				_ = tm.fillCommunityData(token)
 			}
 		}

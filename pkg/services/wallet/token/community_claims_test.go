@@ -14,7 +14,11 @@ import (
 
 	"github.com/status-im/status-go/internal/contracts"
 	"github.com/status-im/status-go/internal/contracts/community-tokens/assets"
+	"github.com/status-im/status-go/internal/db/appdatabase"
+	protocolsqlite "github.com/status-im/status-go/internal/protocol/sqlite"
 	"github.com/status-im/status-go/internal/rpc/chain/ethclient"
+	"github.com/status-im/status-go/internal/testutils"
+	"github.com/status-im/status-go/pkg/services/communitytokens/communitytokensdatabase"
 	walletcommon "github.com/status-im/status-go/pkg/services/wallet/common"
 	types "github.com/status-im/status-go/pkg/services/wallet/token/tokenlist"
 	tokentypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
@@ -281,6 +285,39 @@ func TestConfiguredCommunityTokenIsTrusted(t *testing.T) {
 	unconfirmed, err := m.UnconfirmedContracts(context.Background())
 	require.NoError(t, err)
 	require.Empty(t, unconfirmed)
+}
+
+type symbolImageBuilder struct{}
+
+func (symbolImageBuilder) MakeCommunityTokenImagesURL(_ string, _ uint64, symbol string) string {
+	return "https://localhost/" + symbol
+}
+
+// storeCommunityToken adds a row to community_tokens, as the communities do.
+func storeCommunityToken(t *testing.T, m *Manager, communityID string, asset tokentypes.CommunityAsset) {
+	t.Helper()
+	appDB, err := testutils.SetupTestMemorySQLDB(appdatabase.DbInitializer{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, appDB.Close()) })
+	require.NoError(t, protocolsqlite.Migrate(appDB))
+	_, err = appDB.Exec(`INSERT INTO community_tokens (community_id, address, type, name, symbol, description, supply_str, infinite_supply, transferable, remote_self_destruct, chain_id, deploy_state, image_base64, decimals)
+		VALUES (?, ?, 1, ?, ?, '', '1', 0, 1, 0, ?, 2, 'image', ?)`, communityID, asset.Address.Hex(), asset.Name, asset.Symbol, asset.ChainID, asset.Decimals)
+	require.NoError(t, err)
+	m.communityTokensDB = communitytokensdatabase.NewCommunityTokensDatabase(appDB)
+}
+
+func TestCommunityAssetHasImageOnceStored(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	m.communityTokenImageBuilder = symbolImageBuilder{}
+
+	require.NoError(t, m.RegisterCommunityAssets(context.Background(), testCommunity, []tokentypes.CommunityAsset{assetA, assetB}))
+	storeCommunityToken(t, m, testCommunity, assetA)
+
+	visible := visibleCommunityAssets(t, m)
+	require.Equal(t, "https://localhost/AAA", visible[assetA.Address].LogoURI)
+	require.NotNil(t, visible[assetB.Address])
+	require.Empty(t, visible[assetB.Address].LogoURI)
 }
 
 func TestCommunityTokensStoredRefreshesTokenLists(t *testing.T) {
