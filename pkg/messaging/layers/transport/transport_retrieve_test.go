@@ -69,9 +69,18 @@ func TestRetrieveRawAllKeepsBufferWhenDrainFails(t *testing.T) {
 		Timestamp:    time.Now().UnixNano(),
 	})
 
+	matched := tr.SubscribeFilterMatched()
+	defer tr.UnsubscribeFilterMatched(matched)
+
 	cache.failNext = true
 	_, err = tr.RetrieveRawAll()
 	require.Error(t, err)
+
+	select {
+	case <-matched:
+	default:
+		require.Fail(t, "a failed drain must schedule another drain")
+	}
 
 	result, err := tr.RetrieveRawAll()
 	require.NoError(t, err)
