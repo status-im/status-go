@@ -18,6 +18,7 @@ import (
 	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/params"
 	"github.com/status-im/status-go/pkg/services/wallet/thirdparty"
+	tokentypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
 )
 
 func TestServicePauseResumeBackgroundWithNilMessenger(t *testing.T) {
@@ -150,6 +151,7 @@ type fakeCommunityAssetsSource struct {
 	fetched            *communities.Community
 	fetchErr           error
 	awaitingValidation bool
+	offline            bool
 	didFetch           bool
 }
 
@@ -168,6 +170,8 @@ func (f *fakeCommunityAssetsSource) FetchCommunity(*protocol.FetchCommunityReque
 	f.didFetch = true
 	return f.fetched, f.fetchErr
 }
+
+func (f *fakeCommunityAssetsSource) Online() bool { return !f.offline }
 
 func (f *fakeCommunityAssetsSource) IsCommunityAwaitingValidation(string) (bool, error) {
 	return f.awaitingValidation, nil
@@ -237,7 +241,24 @@ func TestStoredCommunityAssets(t *testing.T) {
 	require.False(t, found)
 
 	_, _, err = (&Service{}).StoredCommunityAssets("0x0123")
-	require.EqualError(t, err, "messenger not ready")
+	require.ErrorIs(t, err, tokentypes.ErrCommunityLookupUnavailable)
 	_, _, err = (&Service{}).FetchCommunityAssets("0x0123")
-	require.EqualError(t, err, "messenger not ready")
+	require.ErrorIs(t, err, tokentypes.ErrCommunityLookupUnavailable)
+}
+
+func TestCommunityLookupUnavailable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		source      fakeCommunityAssetsSource
+		unavailable bool
+	}{
+		"not allowed on this connection": {source: fakeCommunityAssetsSource{fetchErr: protocol.ErrStoreNodesNotAllowed}, unavailable: true},
+		"offline":                        {source: fakeCommunityAssetsSource{fetchErr: errors.New("no store node"), offline: true}, unavailable: true},
+		"store node failed":              {source: fakeCommunityAssetsSource{fetchErr: errors.New("timeout")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := fetchCommunityAssets(&tc.source, "0x0123")
+			require.ErrorIs(t, err, tc.source.fetchErr)
+			require.Equal(t, tc.unavailable, errors.Is(err, tokentypes.ErrCommunityLookupUnavailable))
+		})
+	}
 }

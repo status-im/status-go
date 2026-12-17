@@ -2,6 +2,7 @@ package ext
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/status-im/status-go/internal/protocol"
 	"github.com/status-im/status-go/internal/protocol/communities"
@@ -14,6 +15,7 @@ type communityAssetsSource interface {
 	FindCommunityInfoFromDB(communityID string) (*communities.Community, error)
 	FetchCommunity(request *protocol.FetchCommunityRequest) (*communities.Community, error)
 	IsCommunityAwaitingValidation(communityID string) (bool, error)
+	Online() bool
 }
 
 // StoredCommunityAssets returns the tokens listed in the stored
@@ -21,7 +23,7 @@ type communityAssetsSource interface {
 func (s *Service) StoredCommunityAssets(communityID string) ([]tokentypes.CommunityAsset, bool, error) {
 	messenger, err := s.messengerOrErr()
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("%w: %w", tokentypes.ErrCommunityLookupUnavailable, err)
 	}
 	return storedCommunityAssets(messenger, communityID)
 }
@@ -32,7 +34,7 @@ func (s *Service) StoredCommunityAssets(communityID string) ([]tokentypes.Commun
 func (s *Service) FetchCommunityAssets(communityID string) ([]tokentypes.CommunityAsset, bool, error) {
 	messenger, err := s.messengerOrErr()
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("%w: %w", tokentypes.ErrCommunityLookupUnavailable, err)
 	}
 	return fetchCommunityAssets(messenger, communityID)
 }
@@ -60,6 +62,9 @@ func fetchCommunityAssets(source communityAssetsSource, communityID string) ([]t
 		CommunityKey:    communityID,
 		WaitForResponse: true,
 	})
+	if err != nil && (errors.Is(err, protocol.ErrStoreNodesNotAllowed) || !source.Online()) {
+		return nil, false, fmt.Errorf("%w: %w", tokentypes.ErrCommunityLookupUnavailable, err)
+	}
 	if err != nil {
 		return nil, false, err
 	}

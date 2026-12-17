@@ -207,7 +207,10 @@ type NetworkManager interface {
 }
 type TokenManager interface {
 	// RegisterCommunityAssets adds the tokens a community lists in its description, without RPC.
-	RegisterCommunityAssets(ctx context.Context, communityID string, listed []tokentypes.CommunityAsset) error
+	// It adds a limited number of them for a community that is not followed.
+	RegisterCommunityAssets(ctx context.Context, communityID string, listed []tokentypes.CommunityAsset, followed bool) error
+	// HideUnknownCommunityAssets hides the tokens of a community whose owner is not verified.
+	HideUnknownCommunityAssets(ctx context.Context, communityID string) error
 	// CommunityTokensStored tells that tokens were added to the stored community tokens.
 	CommunityTokensStored()
 }
@@ -556,8 +559,8 @@ func (m *Manager) restoreCommunityTokens() {
 			m.logger.Error("failed to get community", zap.Stringer("communityID", id), zap.Error(err))
 			continue
 		}
-		m.registerCommunityAssets(community, community.CommunityTokensMetadata())
-		if community.Joined() || community.Spectated() {
+		m.registerCommunityAssets(community)
+		if community.isFollowed() {
 			m.loadCommunityTokensMetadata(community, false)
 		}
 	}
@@ -580,23 +583,18 @@ func ListedAssets(metadata []*protobuf.CommunityTokenMetadata) []tokentypes.Comm
 	return assets
 }
 
-// maxUnfollowedAssets limits the tokens registered for a community that the user
-// neither joined nor spectates. Received ones are found without it.
-const maxUnfollowedAssets = 200
-
-func (m *Manager) registerCommunityAssets(community *Community, metadata []*protobuf.CommunityTokenMetadata) {
-	if m.tokenManager == nil || !community.SignedByOwner() {
-		return
-	}
-	assets := ListedAssets(metadata)
-	if !community.Joined() && !community.Spectated() {
-		assets = assets[:min(len(assets), maxUnfollowedAssets)]
-	}
-	if len(assets) == 0 {
+func (m *Manager) registerCommunityAssets(community *Community) {
+	if m.tokenManager == nil {
 		return
 	}
 	communityID := community.IDString()
-	if err := m.tokenManager.RegisterCommunityAssets(m.ctx, communityID, assets); err != nil && m.ctx.Err() == nil {
+	var err error
+	if community.SignedByOwner() {
+		err = m.tokenManager.RegisterCommunityAssets(m.ctx, communityID, ListedAssets(community.CommunityTokensMetadata()), community.isFollowed())
+	} else {
+		err = m.tokenManager.HideUnknownCommunityAssets(m.ctx, communityID)
+	}
+	if err != nil && m.ctx.Err() == nil {
 		m.logger.Error("failed to register community assets", zap.String("communityID", communityID), zap.Error(err))
 	}
 }
@@ -2291,7 +2289,8 @@ func (m *Manager) HandleCommunityDescriptionMessage(signer *ecdsa.PublicKey, des
 	}
 
 	// We should queue only if the community has a token owner, and the owner has been verified
-	hasTokenOwnership := HasTokenOwnership(processedDescription)
+	// The processed description can come from the cache, the payload is what gets stored.
+	hasTokenOwnership := HasTokenOwnership(processedDescription) || HasTokenOwnership(description)
 	shouldQueue := hasTokenOwnership && verifiedOwner == nil
 
 	if community == nil {
@@ -2324,9 +2323,13 @@ func (m *Manager) HandleCommunityDescriptionMessage(signer *ecdsa.PublicKey, des
 		}
 	} else {
 		// only queue if already known control node is different than the signer
-		// and if the clock is greater
-		shouldQueue = shouldQueue && !crypto.IsPubKeyEqual(community.ControlNode(), signer) &&
-			community.config.CommunityDescription.Clock < processedDescription.Clock
+		// and if the clock is greater, or if the signer was never verified
+		storedClock := community.config.CommunityDescription.Clock
+		if crypto.IsPubKeyEqual(community.ControlNode(), signer) {
+			shouldQueue = shouldQueue && !community.SignedByOwner() && storedClock <= processedDescription.Clock
+		} else {
+			shouldQueue = shouldQueue && storedClock < processedDescription.Clock
+		}
 		if shouldQueue {
 			return nil, m.Queue(signer, community, processedDescription.Clock, payload)
 		}
@@ -2431,7 +2434,7 @@ func (m *Manager) handleCommunityDescriptionMessageCommon(community *Community, 
 		return nil, err
 	}
 
-	m.registerCommunityAssets(community, description.CommunityTokensMetadata)
+	m.registerCommunityAssets(community)
 
 	if err := m.ctx.Err(); err != nil {
 		return nil, err
@@ -4801,17 +4804,30 @@ func (m *Manager) GetRevealedAddresses(communityID cryptotypes.HexBytes, memberP
 	return response, err
 }
 
+// maxUnfollowedTokens limits the tokens stored for a community that the user
+// neither joined nor spectates, as each one is read from its contract.
+const maxUnfollowedTokens = 200
+
 // handleCommunityTokensMetadata stores the tokens of the description that are
-// not stored yet, tells the wallet, and returns how many it added. Unless
-// stopAtFailure is set, a token that can't be read does not hold back the others.
+// not stored yet, tells the wallet, and returns how many it added. A token that
+// can't be read does not hold back the others, unless stopAtFailure is set or
+// the community is not followed.
 func (m *Manager) handleCommunityTokensMetadata(community *Community, stopAtFailure bool) (added int, err error) {
 	defer func() {
 		if added > 0 && m.tokenManager != nil && m.ctx.Err() == nil {
 			m.tokenManager.CommunityTokensStored()
 		}
 	}()
+	if !community.SignedByOwner() {
+		return 0, nil
+	}
+	metadata := community.CommunityTokensMetadata()
+	if !community.isFollowed() {
+		stopAtFailure = true
+		metadata = metadata[:min(len(metadata), maxUnfollowedTokens)]
+	}
 	var errs []error
-	for _, tokenMetadata := range community.CommunityTokensMetadata() {
+	for _, tokenMetadata := range metadata {
 		for chainID, address := range tokenMetadata.ContractAddresses {
 			if err := m.ctx.Err(); err != nil {
 				return added, err
@@ -4843,8 +4859,13 @@ func (m *Manager) storeCommunityToken(community *Community, tokenMetadata *proto
 	if err := m.ctx.Err(); err != nil {
 		return false, err
 	}
-	err = m.persistence.AddCommunityToken(communityToken)
-	return err == nil, err
+	if err = m.persistence.AddCommunityToken(communityToken); err != nil {
+		if exists, existsErr := m.persistence.HasCommunityToken(community.IDString(), address, int(chainID)); existsErr == nil && exists {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func (m *Manager) handleCommunityTokensMetadataAsync(communityID string) {

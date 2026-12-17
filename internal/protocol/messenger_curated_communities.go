@@ -498,7 +498,7 @@ func (m *Messenger) resolveCuratedCommunity(ctx context.Context, communityID str
 		return false, err
 	}
 	if !canSync {
-		return false, errStoreNodesNotAllowed
+		return false, ErrStoreNodesNotAllowed
 	}
 
 	slots := m.curatedCommunitiesRefresh.storeRequestSlots()
@@ -524,7 +524,7 @@ func (m *Messenger) resolveCuratedCommunity(ctx context.Context, communityID str
 			err = result.err
 		}
 		if err == nil && result.skipped {
-			err = errStoreNodesNotAllowed
+			err = ErrStoreNodesNotAllowed
 		}
 		fetched <- err
 	}()

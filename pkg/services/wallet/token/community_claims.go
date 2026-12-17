@@ -44,6 +44,9 @@ const (
 	maxReadDelay = 24 * time.Hour
 	// maxMetadataLength bounds the names that contracts and descriptions give.
 	maxMetadataLength = 100
+	// maxUnfollowedAssets limits the tokens registered for a community that the
+	// user neither joined nor spectates. Received ones are registered beyond it.
+	maxUnfollowedAssets = 200
 )
 
 type communityClaim struct {
@@ -76,17 +79,79 @@ func CommunityIDFromTokenURI(uri string) string {
 // RegisterCommunityAssets adds the tokens that communityID lists in its
 // signed description. It reads no contract, so it works without RPC providers.
 // Tokens of the token lists and of other communities are left as they are.
-func (tm *Manager) RegisterCommunityAssets(ctx context.Context, communityID string, listed []tokentypes.CommunityAsset) error {
+// Received tokens that name communityID are settled by it. Unless the community
+// is followed, it adds at most maxUnfollowedAssets others.
+func (tm *Manager) RegisterCommunityAssets(ctx context.Context, communityID string, listed []tokentypes.CommunityAsset, followed bool) error {
+	open, err := tm.openClaims(ctx, communityID)
+	if err != nil {
+		return err
+	}
+	if len(open.Contracts) > 0 {
+		if err := tm.SettleListedClaims(ctx, open, listed); err != nil {
+			return err
+		}
+	}
+	limit := len(listed)
+	if !followed {
+		var registered int
+		err := tm.walletDB.QueryRowContext(ctx, `SELECT COUNT(1) FROM community_asset_claims WHERE community_id = ? AND NOT confirmed`, communityID).Scan(&registered)
+		if err != nil {
+			return err
+		}
+		limit = maxUnfollowedAssets - registered
+	}
+	return tm.registerCommunityAssets(ctx, communityID, listed, limit)
+}
+
+// openClaims returns the contracts that name communityID and are not verified.
+func (tm *Manager) openClaims(ctx context.Context, communityID string) (CommunityClaims, error) {
+	open := CommunityClaims{CommunityID: communityID}
+	rows, err := tm.walletDB.QueryContext(ctx, `SELECT chain_id, address FROM community_asset_claims WHERE community_id = ? AND confirmed AND state IN (?, ?, ?)`,
+		communityID, claimChecking, claimFalse, claimUnknown)
+	if err != nil {
+		return open, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var contract types.ChainAddress
+		if err := rows.Scan(&contract.ChainID, &contract.Address); err != nil {
+			return open, err
+		}
+		open.Contracts = append(open.Contracts, contract)
+	}
+	return open, rows.Err()
+}
+
+// HideUnknownCommunityAssets hides the tokens of a community that was not found
+// before, until they are verified.
+func (tm *Manager) HideUnknownCommunityAssets(ctx context.Context, communityID string) error {
+	result, err := tm.walletDB.ExecContext(ctx, `UPDATE community_asset_claims SET state = ? WHERE community_id = ? AND state = ?`, claimChecking, communityID, claimUnknown)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count > 0 {
+		tm.notifyTokenListsUpdated()
+	}
+	return err
+}
+
+func (tm *Manager) registerCommunityAssets(ctx context.Context, communityID string, listed []tokentypes.CommunityAsset, limit int) error {
 	var errs []error
-	changed := false
+	added := 0
 	for _, asset := range listed {
+		if added >= limit {
+			break
+		}
 		registered, err := tm.registerCommunityAsset(ctx, communityID, asset)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("token %s: %w", types.TokenKey(asset.ChainID, asset.Address), err))
 		}
-		changed = changed || registered
+		if registered {
+			added++
+		}
 	}
-	if changed {
+	if added > 0 {
 		tm.notifyTokenListsUpdated()
 	}
 	return errors.Join(errs...)
@@ -185,7 +250,7 @@ type sqlExecer interface {
 func setClaim(ctx context.Context, db sqlExecer, chainID uint64, address common.Address, claim communityClaim) error {
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO community_asset_claims (chain_id, address, community_id, state, confirmed, checked_at) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT (chain_id, address) DO UPDATE SET community_id = excluded.community_id, state = excluded.state, confirmed = excluded.confirmed, checked_at = excluded.checked_at`,
+		ON CONFLICT (chain_id, address) DO UPDATE SET community_id = excluded.community_id, state = excluded.state, confirmed = excluded.confirmed, checked_at = excluded.checked_at, checks = 0`,
 		chainID, address, claim.communityID, claim.state, claim.confirmed, time.Now().Unix())
 	return err
 }
@@ -193,7 +258,7 @@ func setClaim(ctx context.Context, db sqlExecer, chainID uint64, address common.
 // settleClaim sets the state of a claim that was not verified meanwhile. It
 // returns whether it did.
 func settleClaim(ctx context.Context, db sqlExecer, communityID string, contract types.ChainAddress, state claimState) (bool, error) {
-	result, err := db.ExecContext(ctx, `UPDATE community_asset_claims SET state = ?, checked_at = ? WHERE chain_id = ? AND address = ? AND community_id = ? AND state != ?`,
+	result, err := db.ExecContext(ctx, `UPDATE community_asset_claims SET state = ?, checked_at = ?, checks = checks + 1 WHERE chain_id = ? AND address = ? AND community_id = ? AND state != ?`,
 		state, time.Now().Unix(), contract.ChainID, contract.Address, communityID, claimVerified)
 	if err != nil {
 		return false, err
@@ -280,8 +345,9 @@ type UnconfirmedContract struct {
 
 // UnconfirmedContracts returns the contracts whose own community claim has not
 // been read: those known from a community's description, or that gave no answer.
+// Their order is random, so that a few that always fail don't hold up the others.
 func (tm *Manager) UnconfirmedContracts(ctx context.Context) ([]UnconfirmedContract, error) {
-	rows, err := tm.walletDB.QueryContext(ctx, `SELECT chain_id, address, failed_reads, read_at FROM community_asset_claims WHERE NOT confirmed`)
+	rows, err := tm.walletDB.QueryContext(ctx, `SELECT chain_id, address, failed_reads, read_at FROM community_asset_claims WHERE NOT confirmed ORDER BY RANDOM()`)
 	if err != nil {
 		return nil, err
 	}
@@ -308,10 +374,14 @@ func (tm *Manager) UnconfirmedContracts(ctx context.Context) ([]UnconfirmedContr
 // marked true could be reached, so reading them too soon would fail again.
 func (tm *Manager) SaveUnreadContracts(ctx context.Context, chainID uint64, contracts map[common.Address]bool) error {
 	for address, reached := range contracts {
+		var readAt int64
+		if reached {
+			readAt = time.Now().Unix()
+		}
 		_, err := tm.walletDB.ExecContext(ctx, `
 			INSERT INTO community_asset_claims (chain_id, address, community_id, state, confirmed, failed_reads, read_at) VALUES (?, ?, '', ?, FALSE, ?, ?)
-			ON CONFLICT (chain_id, address) DO UPDATE SET failed_reads = failed_reads + excluded.failed_reads, read_at = excluded.read_at WHERE NOT confirmed`,
-			chainID, address, claimNone, reached, time.Now().Unix())
+			ON CONFLICT (chain_id, address) DO UPDATE SET failed_reads = failed_reads + 1, read_at = excluded.read_at WHERE NOT confirmed AND excluded.read_at > 0`,
+			chainID, address, claimNone, reached, readAt)
 		if err != nil {
 			return err
 		}
@@ -320,13 +390,14 @@ func (tm *Manager) SaveUnreadContracts(ctx context.Context, chainID uint64, cont
 }
 
 // CommunitiesToVerify returns the claims never settled, then the false and
-// unknown ones last checked before recheckBefore, by community.
+// unknown ones last checked before recheckBefore, by community. Each check that
+// changes nothing puts off the next one by a day more, up to a week.
 func (tm *Manager) CommunitiesToVerify(ctx context.Context, recheckBefore time.Time) ([]CommunityClaims, error) {
 	rows, err := tm.walletDB.QueryContext(ctx, `
 		SELECT community_id, chain_id, address FROM community_asset_claims
-		WHERE state = ? OR (state IN (?, ?) AND checked_at < ?)
+		WHERE state = ? OR (state IN (?, ?) AND checked_at < ? - ? * MAX(MIN(checks, 7) - 1, 0))
 		ORDER BY state != ?, checked_at, community_id`,
-		claimChecking, claimFalse, claimUnknown, recheckBefore.Unix(), claimChecking)
+		claimChecking, claimFalse, claimUnknown, recheckBefore.Unix(), int64((24 * time.Hour).Seconds()), claimChecking)
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +449,7 @@ func (tm *Manager) SettleListedClaims(ctx context.Context, claims CommunityClaim
 	if dropped {
 		tm.notifyTokenListsUpdated()
 	}
-	return tm.RegisterCommunityAssets(ctx, claims.CommunityID, verified)
+	return tm.registerCommunityAssets(ctx, claims.CommunityID, verified, len(verified))
 }
 
 // SettleUnknownClaims settles claims whose community was looked up and not
@@ -411,7 +482,7 @@ func (tm *Manager) settleUnknownClaim(ctx context.Context, communityID string, c
 		return false, err
 	}
 	token, err := tm.readContractMetadata(ctx, contract.ChainID, contract.Address)
-	if provider_errors.IsRevertError(err) {
+	if provider_errors.IsExecutionRevertedError(err) {
 		_, err := settleClaim(ctx, tm.walletDB, communityID, contract, claimFalse)
 		return false, err
 	}
@@ -424,10 +495,13 @@ func (tm *Manager) settleUnknownClaim(ctx context.Context, communityID string, c
 	})
 }
 
-// claimedCommunities returns the communities that contracts name or, until they
-// are read, that list them.
+// claimedCommunities returns the communities that contracts name, and an empty
+// one for the contracts of the user's own custom tokens.
 func (tm *Manager) claimedCommunities() (map[types.ChainAddress]string, error) {
-	rows, err := tm.walletDB.Query(`SELECT chain_id, address, community_id FROM community_asset_claims WHERE community_id != ''`)
+	rows, err := tm.walletDB.Query(`
+		SELECT chain_id, address, community_id FROM community_asset_claims WHERE community_id != '' AND confirmed
+		UNION ALL
+		SELECT network_id, address, '' FROM tokens WHERE community_id IS NULL OR community_id = ''`)
 	if err != nil {
 		return nil, err
 	}

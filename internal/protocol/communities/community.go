@@ -1079,6 +1079,10 @@ func (o *Community) Spectated() bool {
 	return o.config.Spectated
 }
 
+func (o *Community) isFollowed() bool {
+	return o.Joined() || o.Spectated()
+}
+
 func (o *Community) Verified() bool {
 	return o.config.Verified
 }
@@ -1456,7 +1460,8 @@ func (o *Community) ControlNode() *ecdsa.PublicKey {
 }
 
 // SignedByOwner tells whether the key that signs the description is the
-// community's own or, when the community has a token owner, the verified one.
+// community's own or, when the community has a token owner, the verified one:
+// a description with a token owner is only stored once its signer is verified.
 func (o *Community) SignedByOwner() bool {
 	return HasTokenOwnership(o.config.CommunityDescription) || crypto.IsPubKeyEqual(o.ControlNode(), o.config.ID)
 }

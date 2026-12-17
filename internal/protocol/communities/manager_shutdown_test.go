@@ -108,7 +108,11 @@ type blockingTokenDiscovery struct{ blockedCommunityRPC }
 
 func (b blockingTokenDiscovery) CommunityTokensStored() {}
 
-func (b blockingTokenDiscovery) RegisterCommunityAssets(ctx context.Context, _ string, _ []tokentypes.CommunityAsset) error {
+func (b blockingTokenDiscovery) RegisterCommunityAssets(ctx context.Context, _ string, _ []tokentypes.CommunityAsset, _ bool) error {
+	return b.wait(ctx)
+}
+
+func (b blockingTokenDiscovery) HideUnknownCommunityAssets(ctx context.Context, _ string) error {
 	return b.wait(ctx)
 }
 

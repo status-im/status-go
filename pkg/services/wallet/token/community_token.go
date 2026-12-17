@@ -161,6 +161,9 @@ func (tm *Manager) GetCustoms(onlyCommunityCustoms bool) ([]*tokentypes.Token, e
 			if communityID, ok := claimed[contract]; ok && communityID != communityToken.CommunityID {
 				continue
 			}
+			if _, ok := processedToken[types.TokenKey(contract.ChainID, contract.Address)]; ok {
+				continue
+			}
 			privilegesLevel := int(communityToken.PrivilegesLevel)
 			token := &tokentypes.Token{
 				Token: &types.Token{

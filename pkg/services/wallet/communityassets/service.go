@@ -33,7 +33,11 @@ const (
 	defaultEventDelay = 2 * time.Second
 	minRetryDelay     = 5 * time.Minute
 	maxRetryDelay     = time.Hour
-	maxLookupDelay    = 6 * time.Hour
+	maxLookupDelay    = time.Hour
+	// pagesPerBatch is how many pages of history are read before their tokens are verified.
+	pagesPerBatch = 20
+	// maxUnreached is how many contracts in a row may fail before a network is left for later.
+	maxUnreached = 3
 	// recheckInterval is how long false and unknown claims stand before the
 	// community is looked up again.
 	recheckInterval = 24 * time.Hour
@@ -107,19 +111,10 @@ type Service struct {
 	lookupMu sync.Mutex
 	lookup   CommunityLookup
 
-	// reopened holds the histories to search again from the latest transfer.
-	reopenedMu sync.Mutex
-	reopened   map[history]struct{}
-
 	// runMu keeps the run of a stopped Start apart from the one after it.
 	runMu sync.Mutex
 	// retries holds when a community whose lookup failed is looked up again.
 	retries map[string]retry
-}
-
-type history struct {
-	chainID uint64
-	account common.Address
 }
 
 type retry struct {
@@ -135,7 +130,6 @@ func NewService(config Config) *Service {
 		eventDelay: defaultEventDelay,
 		pageGap:    historyPageGap,
 		retries:    make(map[string]retry),
-		reopened:   make(map[history]struct{}),
 	}
 }
 
@@ -163,7 +157,7 @@ func (s *Service) Start(ctx context.Context) {
 				return
 			case ev := <-events:
 				if ev.Type == activityfetcher.EventActivityTransfersSkipped {
-					s.reopenHistory(ev.ChainID, ev.Accounts)
+					s.addSkippedTransfers(ctx, ev)
 				}
 				switch ev.Type {
 				case activityfetcher.EventActivityTransfersSkipped,
@@ -234,11 +228,24 @@ func (s *Service) run(ctx context.Context) (next time.Time, err error) {
 		chainIDs = append(chainIDs, network.ChainID)
 	}
 
-	claimsErr := s.readKnownContracts(ctx, chainIDs)
-	lookupsLeft, verifyErr := s.verifyClaims(ctx)
-	searched, historyErr := s.searchHistory(ctx, chainIDs)
-	if searched {
+	var lookupsLeft bool
+	var claimsErr, verifyErr, historyErr error
+	for searching := true; ; {
+		claimsErr = s.readKnownContracts(ctx, chainIDs)
 		lookupsLeft, verifyErr = s.verifyClaims(ctx)
+		if ctx.Err() != nil {
+			return next, ctx.Err()
+		}
+		if !searching {
+			break
+		}
+		// New tokens are read and verified between the batches of a long history.
+		var pages int
+		pages, historyErr = s.searchHistory(ctx, chainIDs)
+		if pages == 0 {
+			break
+		}
+		searching = pages == pagesPerBatch
 	}
 	if lookupsLeft {
 		next = time.Now().Add(minRetryDelay)
@@ -262,24 +269,16 @@ func earliestAfterNow(next, other time.Time) time.Time {
 	return next
 }
 
-func (s *Service) reopenHistory(chainID uint64, accounts []common.Address) {
-	s.reopenedMu.Lock()
-	defer s.reopenedMu.Unlock()
-	for _, account := range accounts {
-		s.reopened[history{chainID, account}] = struct{}{}
+func (s *Service) addSkippedTransfers(ctx context.Context, ev walletevent.Event) {
+	skipped, ok := ev.EventParams.(activityfetcher.SkippedTransfers)
+	if !ok {
+		return
 	}
-}
-
-func (s *Service) resetReopened(ctx context.Context) error {
-	s.reopenedMu.Lock()
-	defer s.reopenedMu.Unlock()
-	for reopened := range s.reopened {
-		if err := s.Scans.set(ctx, reopened.chainID, reopened.account, scan{}); err != nil {
-			return err
+	for _, account := range ev.Accounts {
+		if err := s.Scans.addSkipped(ctx, ev.ChainID, account, skipped.FromBlock, skipped.ToBlock); err != nil {
+			s.logger.Error("failed to store skipped transfers", zap.Uint64("chainID", ev.ChainID), zap.Error(err))
 		}
-		delete(s.reopened, reopened)
 	}
-	return nil
 }
 
 // readKnownContracts reads the claims of the stored transfers' contracts, and
@@ -336,22 +335,31 @@ func (s *Service) unclaimed(ctx context.Context, chainID uint64, contracts []com
 // even be reached.
 func (s *Service) readClaims(ctx context.Context, chainID uint64, contracts []common.Address) (unreached error, err error) {
 	var errs []error
+	failed := 0
 	for chunk := range slices.Chunk(contracts, claimsPerSave) {
 		communityIDs := make(map[common.Address]string, len(chunk))
 		unread := make(map[common.Address]bool)
 		for _, contract := range chunk {
+			if failed == maxUnreached {
+				unread[contract] = false
+				continue
+			}
 			communityID, err := s.Claims.CommunityOf(ctx, chainID, contract)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			if err == nil {
 				communityIDs[contract] = communityID
+				failed = 0
 				continue
 			}
 			err = fmt.Errorf("contract %s: %w", types.TokenKey(chainID, contract), err)
 			_, isRPCError := provider_errors.IsRPCError(err)
 			unread[contract] = isRPCError || errors.Is(err, bind.ErrNoCode)
-			if !unread[contract] {
+			if unread[contract] {
+				failed = 0
+			} else {
+				failed++
 				errs = append(errs, err)
 			}
 		}
@@ -386,6 +394,7 @@ func (s *Service) verifyClaims(ctx context.Context) (left bool, err error) {
 	}
 
 	var errs []error
+	var unavailable error
 	fetches := 0
 	for _, claims := range communities {
 		if ctx.Err() != nil {
@@ -398,7 +407,7 @@ func (s *Service) verifyClaims(ctx context.Context) (left bool, err error) {
 		}
 
 		failed := s.retries[claims.CommunityID]
-		if time.Now().Before(failed.at) {
+		if unavailable != nil || time.Now().Before(failed.at) {
 			continue
 		}
 		if fetches == maxFetchesPerRun {
@@ -410,6 +419,10 @@ func (s *Service) verifyClaims(ctx context.Context) (left bool, err error) {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
+		if errors.Is(err, tokentypes.ErrCommunityLookupUnavailable) {
+			unavailable = err
+			continue
+		}
 		if err != nil {
 			s.logger.Debug("community lookup failed", zap.String("communityID", claims.CommunityID), zap.Error(err))
 			delay := min(max(2*failed.delay, minRetryDelay), maxLookupDelay)
@@ -418,7 +431,7 @@ func (s *Service) verifyClaims(ctx context.Context) (left bool, err error) {
 		}
 		delete(s.retries, claims.CommunityID)
 	}
-	return left, errors.Join(errs...)
+	return left, errors.Join(append(errs, unavailable)...)
 }
 
 func (s *Service) verifyWithStoreNodes(ctx context.Context, lookup CommunityLookup, claims token.CommunityClaims) error {
@@ -446,70 +459,79 @@ func listsAll(listed []tokentypes.CommunityAsset, contracts []types.ChainAddress
 	return true
 }
 
-// searchHistory goes through the incoming transfers older than the stored ones,
-// once for each account and network. It returns whether it read any page.
-func (s *Service) searchHistory(ctx context.Context, chainIDs []uint64) (bool, error) {
-	if err := s.resetReopened(ctx); err != nil {
-		return false, err
-	}
+// searchHistory reads up to pagesPerBatch pages of the incoming transfers that
+// are not stored, and returns how many it read.
+func (s *Service) searchHistory(ctx context.Context, chainIDs []uint64) (pages int, err error) {
 	accounts, err := s.Accounts.GetWalletAddresses()
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	searched := false
 	var errs []error
 	for _, account := range accounts {
 		for _, chainID := range chainIDs {
-			read, err := s.searchAccountHistory(ctx, chainID, common.Address(account))
+			read, err := s.searchAccountHistory(ctx, chainID, common.Address(account), pagesPerBatch-pages)
 			if ctx.Err() != nil {
-				return searched, ctx.Err()
+				return pages, ctx.Err()
 			}
-			searched = searched || read
 			errs = append(errs, err)
+			if pages += read; pages == pagesPerBatch {
+				return pages, errors.Join(errs...)
+			}
 		}
 	}
-	return searched, errors.Join(errs...)
+	return pages, errors.Join(errs...)
 }
 
-func (s *Service) searchAccountHistory(ctx context.Context, chainID uint64, account common.Address) (searched bool, err error) {
-	progress, err := s.Scans.get(ctx, chainID, account)
-	if err != nil || progress.done {
-		return false, err
+func (s *Service) searchAccountHistory(ctx context.Context, chainID uint64, account common.Address, maxPages int) (pages int, err error) {
+	scans, err := s.Scans.unfinished(ctx, chainID, account)
+	if err != nil {
+		return 0, err
 	}
-	stored, err := s.StoredTransfers.StoredTransferCount(ctx, chainID, account)
-	if err != nil || stored == 0 {
-		return false, err
-	}
-	if stored < alchemy.MaxAssetTransfersCount {
-		// The first fetch brought the whole history.
-		return false, s.Scans.set(ctx, chainID, account, scan{done: true})
-	}
+	for _, progress := range scans {
+		if progress.lastBlock == 0 {
+			stored, err := s.StoredTransfers.StoredTransferCount(ctx, chainID, account)
+			if err != nil || stored == 0 {
+				return pages, err
+			}
+			if stored < alchemy.MaxAssetTransfersCount {
+				// The first fetch brought the whole history.
+				return pages, s.Scans.set(ctx, chainID, account, scan{done: true})
+			}
+		}
+		for !progress.done {
+			if pages == maxPages {
+				return pages, nil
+			}
+			if progress, err = s.searchPage(ctx, chainID, account, progress); err != nil {
+				return pages, err
+			}
+			pages++
 
-	var errs []error
-	for {
-		page, err := s.History.FetchReceivedTokens(ctx, chainID, account, progress.nextBlock)
-		if err != nil {
-			return searched, errors.Join(append(errs, err)...)
-		}
-		unclaimed, err := s.unclaimed(ctx, chainID, page.Contracts)
-		if err != nil {
-			return searched, err
-		}
-		unreached, err := s.readClaims(ctx, chainID, unclaimed)
-		if err != nil {
-			return searched, err
-		}
-		errs = append(errs, unreached)
-		searched = true
-		progress = scan{nextBlock: page.NextBlock, done: page.Last}
-		if err := s.Scans.set(ctx, chainID, account, progress); err != nil || progress.done {
-			return searched, errors.Join(append(errs, err)...)
-		}
-
-		select {
-		case <-ctx.Done():
-			return searched, ctx.Err()
-		case <-time.After(s.pageGap):
+			select {
+			case <-ctx.Done():
+				return pages, ctx.Err()
+			case <-time.After(s.pageGap):
+			}
 		}
 	}
+	return pages, nil
+}
+
+// searchPage reads the claims of the contracts of one page, and stores how far
+// it got. Contracts that can't be reached are read later.
+func (s *Service) searchPage(ctx context.Context, chainID uint64, account common.Address, progress scan) (scan, error) {
+	page, err := s.History.FetchReceivedTokens(ctx, chainID, account, progress.nextBlock)
+	if err != nil {
+		return progress, err
+	}
+	unclaimed, err := s.unclaimed(ctx, chainID, page.Contracts)
+	if err != nil {
+		return progress, err
+	}
+	if _, err := s.readClaims(ctx, chainID, unclaimed); err != nil {
+		return progress, err
+	}
+	progress.nextBlock = page.NextBlock
+	progress.done = page.Last || page.NextBlock < progress.lastBlock
+	return progress, s.Scans.set(ctx, chainID, account, progress)
 }

@@ -421,30 +421,102 @@ func TestUnreadableContractDoesNotStopTheHistory(t *testing.T) {
 	}
 }
 
-// A later fetch stores the newest transfers only.
-func TestSkippedTransfersReopenTheHistory(t *testing.T) {
+// A later fetch stores the newest transfers only. The fetch is not repeated, so
+// the app may be closed before the others are searched.
+func TestSkippedTransfersAreSearched(t *testing.T) {
 	e := newEnv(t)
-	e.startDelay, e.eventDelay = time.Hour, 0
+	e.startDelay = time.Hour
 	e.transfers.contracts = nil
-	e.lookup.stored = lookupResult{listed: []tokentypes.CommunityAsset{assetA}, found: true}
+	e.lookup.stored = lookupResult{listed: []tokentypes.CommunityAsset{assetA, assetB}, found: true}
 	require.NoError(t, e.run(context.Background()))
 	require.Empty(t, e.history.asked, "the stored transfers are the whole history")
 
-	e.transfers.count = 2 * alchemy.MaxAssetTransfersCount
-	e.history.pages = map[uint64]*alchemy.ReceivedTokensPage{0: {Contracts: []common.Address{assetA.Address}, Last: true}}
-	ran := make(chan struct{}, 10)
-	e.afterRun = func() { ran <- struct{}{} }
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	e.Start(ctx)
-	e.Feed.Send(walletevent.Event{Type: activityfetcher.EventActivityTransfersSkipped, ChainID: chain, Accounts: []common.Address{account}})
-	select {
-	case <-ran:
-	case <-time.After(5 * time.Second):
-		require.Fail(t, "the skipped transfers were not searched")
+	e.Feed.Send(walletevent.Event{
+		Type: activityfetcher.EventActivityTransfersSkipped, ChainID: chain, Accounts: []common.Address{account},
+		EventParams: activityfetcher.SkippedTransfers{FromBlock: 40, ToBlock: 100},
+	})
+	require.Eventually(t, func() bool {
+		scans, err := e.Scans.unfinished(context.Background(), chain, account)
+		return err == nil && len(scans) == 1
+	}, 5*time.Second, time.Millisecond)
+	cancel()
+
+	restarted := NewService(e.Config)
+	restarted.SetCommunityLookup(e.lookup)
+	restarted.pageGap = 0
+	e.Service = restarted
+	e.history.pages = map[uint64]*alchemy.ReceivedTokensPage{
+		100: {Contracts: []common.Address{assetA.Address}, NextBlock: 60},
+		60:  {Contracts: []common.Address{assetB.Address}, NextBlock: 39},
 	}
-	require.Equal(t, []uint64{0}, e.history.asked)
-	require.Equal(t, "verified", e.tokens.settled[assetA.Address])
+	require.NoError(t, e.run(context.Background()))
+	require.Equal(t, []uint64{100, 60}, e.history.asked, "older blocks were searched before")
+	require.Equal(t, map[common.Address]string{assetA.Address: "verified", assetB.Address: "verified"}, e.tokens.settled)
+
+	require.NoError(t, e.run(context.Background()))
+	require.Len(t, e.history.asked, 2)
+}
+
+func TestReceivedTokensAreVerifiedDuringALongSearch(t *testing.T) {
+	e := newEnv(t)
+	e.transfers.contracts = nil
+	e.transfers.count = alchemy.MaxAssetTransfersCount
+	e.lookup.stored = lookupResult{listed: []tokentypes.CommunityAsset{assetA, assetB}, found: true}
+	e.history.pages = map[uint64]*alchemy.ReceivedTokensPage{0: {Contracts: []common.Address{assetA.Address}, NextBlock: 1000}}
+	for block := uint64(1000); block > 1000-2*pagesPerBatch; block-- {
+		e.history.pages[block] = &alchemy.ReceivedTokensPage{NextBlock: block - 1}
+	}
+	last := uint64(1000 - 2*pagesPerBatch)
+	e.history.pages[last] = &alchemy.ReceivedTokensPage{Contracts: []common.Address{assetB.Address}, Last: true}
+	e.claims.onRead = func() {
+		if len(e.history.asked) > pagesPerBatch {
+			require.Equal(t, "verified", e.tokens.settled[assetA.Address])
+		}
+	}
+
+	require.NoError(t, e.run(context.Background()))
+	require.Len(t, e.history.asked, 2*pagesPerBatch+2)
+	require.Equal(t, 2, e.claims.reads)
+	require.Equal(t, "verified", e.tokens.settled[assetB.Address])
+}
+
+// Nothing is learned about a community while store nodes can't be asked.
+func TestUnavailableLookupDoesNotDelayCommunities(t *testing.T) {
+	e := newEnv(t)
+	e.lookup.fetched.err = fmt.Errorf("%w: offline", tokentypes.ErrCommunityLookupUnavailable)
+	for i := 0; i < 3; i++ {
+		e.tokens.communities = append(e.tokens.communities, token.CommunityClaims{CommunityID: fmt.Sprint(i)})
+	}
+	for i := 1; i <= 5; i++ {
+		require.ErrorIs(t, e.run(context.Background()), tokentypes.ErrCommunityLookupUnavailable)
+		require.Equal(t, i, e.lookup.fetches, "the others can't be asked for either")
+	}
+
+	e.tokens.communities = nil
+	e.lookup.fetched = lookupResult{}
+	require.NoError(t, e.run(context.Background()))
+	require.Equal(t, "unknown", e.tokens.settled[assetA.Address])
+}
+
+func TestUnreachableNetworkIsLeftForLater(t *testing.T) {
+	e := newEnv(t)
+	var contracts []common.Address
+	for i := byte(1); i <= 20; i++ {
+		contract := common.Address{0xff, i}
+		contracts = append(contracts, contract)
+		e.claims.failing[contract] = true
+	}
+	e.transfers.contracts[chain] = contracts
+
+	require.ErrorIs(t, e.run(context.Background()), errOffline)
+	require.Equal(t, maxUnreached, e.claims.reads)
+	require.Len(t, e.tokens.unconfirmed, len(contracts))
+
+	e.claims.failing = nil
+	require.NoError(t, e.run(context.Background()))
+	require.Empty(t, e.tokens.unconfirmed)
 }
 
 func TestShortHistoryIsNotSearched(t *testing.T) {

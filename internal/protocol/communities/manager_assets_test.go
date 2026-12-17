@@ -3,6 +3,7 @@ package communities
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/status-im/status-go/internal/crypto"
+	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
 	tokentypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
 )
@@ -154,12 +156,16 @@ func TestEventsStopAtTheFirstUnreadableToken(t *testing.T) {
 
 type countingTokensService struct {
 	CommunityTokensServiceInterface
-	calls int
-	err   error
+	calls  int
+	err    error
+	onCall func()
 }
 
 func (s *countingTokensService) GetAssetContractData(context.Context, uint64, string) (*AssetContractData, error) {
 	s.calls++
+	if s.onCall != nil {
+		s.onCall()
+	}
 	return &AssetContractData{}, s.err
 }
 
@@ -185,31 +191,99 @@ func TestStartReadsContractsOfFollowedCommunitiesOnly(t *testing.T) {
 	require.Zero(t, service.calls)
 }
 
-// Without a token owner only the key of the community itself may sign for it.
-func TestAssetsOfAnImpersonatedCommunityAreNotRegistered(t *testing.T) {
-	tokens := &testTokenManager{registered: make(chan registeredAssets, 10)}
-	m, community := newShutdownTestManager(t, nil, nil, WithTokenManager(tokens))
-	require.True(t, community.SignedByOwner())
+// Only the key of a community, or its verified token owner, may list its tokens.
+func TestImpersonatedCommunityListsNoAssets(t *testing.T) {
+	for name, secondClock := range map[string]uint64{"same clock": 1, "next clock": 2} {
+		t.Run(name, func(t *testing.T) {
+			tokens := &testTokenManager{registered: make(chan registeredAssets, 10)}
+			service := &countingTokensService{}
+			m, _ := newShutdownTestManager(t, nil, nil, WithTokenManager(tokens), WithCommunityTokensService(service))
+			impersonated, err := crypto.GenerateKey()
+			require.NoError(t, err)
+			impostor, err := crypto.GenerateKey()
+			require.NoError(t, err)
+			communityID := cryptotypes.EncodeHex(crypto.CompressPubkey(&impersonated.PublicKey))
+			handle := func(clock uint64, permissions map[string]*protobuf.CommunityTokenPermission) (*CommunityResponse, error) {
+				description := &protobuf.CommunityDescription{
+					ID: communityID, Clock: clock, CommunityTokensMetadata: listedMetadata, TokenPermissions: permissions,
+					Permissions: &protobuf.CommunityPermissions{Access: protobuf.CommunityPermissions_AUTO_ACCEPT},
+					Identity:    &protobuf.ChatIdentity{DisplayName: "fake", Description: "fake"},
+				}
+				payload, err := proto.Marshal(description)
+				require.NoError(t, err)
+				return m.HandleCommunityDescriptionMessage(&impostor.PublicKey, description, payload, nil)
+			}
 
-	impostor, err := crypto.GenerateKey()
-	require.NoError(t, err)
-	community.setControlNode(&impostor.PublicKey)
-	require.False(t, community.SignedByOwner())
-	m.registerCommunityAssets(community, listedMetadata)
-	require.Empty(t, tokens.registered)
+			response, err := handle(1, nil)
+			require.NoError(t, err)
+			require.False(t, response.Community.SignedByOwner())
+			require.Equal(t, []string{communityID}, tokens.hidden)
+
+			_, err = handle(secondClock, map[string]*protobuf.CommunityTokenPermission{"owner": {
+				Id: "owner", Type: protobuf.CommunityTokenPermission_BECOME_TOKEN_OWNER,
+				TokenCriteria: []*protobuf.TokenCriteria{{
+					Type: protobuf.CommunityTokenType_ERC721, ContractAddresses: map[uint64]string{readableChain: assetAddress}, AmountInWei: "1",
+				}},
+			}})
+			require.NoError(t, err)
+			stored, err := m.GetByIDString(communityID)
+			require.NoError(t, err)
+			require.False(t, stored.SignedByOwner())
+			awaiting, err := m.IsAwaitingValidation(stored.ID())
+			require.NoError(t, err)
+			require.True(t, awaiting, "the owner is to be verified")
+
+			require.NoError(t, m.Stop())
+			require.Empty(t, tokens.registered)
+			require.Zero(t, service.calls)
+			require.Zero(t, tokens.stored.Load())
+		})
+	}
 }
 
-func TestRegisteredAssetsOfOtherCommunitiesAreLimited(t *testing.T) {
-	tokens := &testTokenManager{registered: make(chan registeredAssets, 10)}
-	m, community := newShutdownTestManager(t, nil, nil, WithTokenManager(tokens))
+func TestTokensOfUnfollowedCommunityAreReadSparingly(t *testing.T) {
 	var metadata []*protobuf.CommunityTokenMetadata
-	for i := 1; i <= 2*maxUnfollowedAssets; i++ {
-		metadata = append(metadata, &protobuf.CommunityTokenMetadata{ContractAddresses: map[uint64]string{readableChain: gethcommon.BigToAddress(big.NewInt(int64(i))).Hex()}})
+	for i := 1; i <= 2*maxUnfollowedTokens; i++ {
+		metadata = append(metadata, &protobuf.CommunityTokenMetadata{
+			Name: "T", Symbol: fmt.Sprint("T", i), TokenType: protobuf.CommunityTokenType_ERC20,
+			ContractAddresses: map[uint64]string{readableChain: gethcommon.BigToAddress(big.NewInt(int64(i))).Hex()},
+		})
 	}
-	for _, joined := range []bool{true, false} {
-		community.config.Joined = joined
-		m.registerCommunityAssets(community, metadata)
-		want := map[bool]int{true: len(metadata), false: maxUnfollowedAssets}[joined]
-		require.Len(t, awaitShutdownResult(t, tokens.registered).assets, want)
+	for name, tc := range map[string]struct {
+		followed bool
+		err      error
+		reads    int
+	}{
+		"followed":                    {followed: true, reads: len(metadata)},
+		"followed, unreachable":       {followed: true, err: errors.New("no RPC provider"), reads: len(metadata)},
+		"not followed":                {reads: maxUnfollowedTokens},
+		"not followed, not reachable": {err: errors.New("no RPC provider"), reads: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service := &countingTokensService{err: tc.err}
+			m, community := newShutdownTestManager(t, nil, nil, WithCommunityTokensService(service))
+			community.config.Joined, community.config.Spectated = tc.followed, false
+			community.config.CommunityDescription.CommunityTokensMetadata = metadata
+
+			_, err := m.handleCommunityTokensMetadata(community, false)
+			require.Equal(t, tc.err != nil, err != nil)
+			require.Equal(t, tc.reads, service.calls)
+		})
 	}
+}
+
+// Tokens can be stored by two descriptions or events at once.
+func TestTokenStoredMeanwhileIsNoFailure(t *testing.T) {
+	service := &countingTokensService{}
+	m, community := newShutdownTestManager(t, nil, nil, WithCommunityTokensService(service))
+	require.NoError(t, m.SaveCommunity(community))
+	service.onCall = func() {
+		service.onCall = nil
+		stored, err := m.storeCommunityToken(community, listedMetadata[0], readableChain, assetAddress)
+		require.NoError(t, err)
+		require.True(t, stored)
+	}
+	stored, err := m.storeCommunityToken(community, listedMetadata[0], readableChain, assetAddress)
+	require.NoError(t, err)
+	require.False(t, stored)
 }

@@ -230,7 +230,7 @@ func (s *StoreNodeRequestPageCheckSuite) TestFetchCommunityReturnsErrorWhenStore
 
 	community, _, err := s.m.storeNodeRequestsManager.FetchCommunity(context.Background(), s.communityID(), nil)
 	s.Require().Nil(community)
-	s.Require().ErrorIs(err, errStoreNodesNotAllowed)
+	s.Require().ErrorIs(err, ErrStoreNodesNotAllowed)
 	s.Require().Zero(atomic.LoadInt32(&asked))
 }
 

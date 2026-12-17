@@ -226,20 +226,27 @@ func (m *testTokenBalanceManager) GetCachedBalancesByChain(ctx context.Context, 
 type registeredAssets struct {
 	communityID string
 	assets      []tokentypes.CommunityAsset
+	followed    bool
 }
 
 type testTokenManager struct {
 	registered chan registeredAssets
 	stored     atomic.Int32
+	hidden     []string
+}
+
+func (m *testTokenManager) HideUnknownCommunityAssets(_ context.Context, communityID string) error {
+	m.hidden = append(m.hidden, communityID)
+	return nil
 }
 
 func (m *testTokenManager) CommunityTokensStored() {
 	m.stored.Add(1)
 }
 
-func (m *testTokenManager) RegisterCommunityAssets(_ context.Context, communityID string, listed []tokentypes.CommunityAsset) error {
+func (m *testTokenManager) RegisterCommunityAssets(_ context.Context, communityID string, listed []tokentypes.CommunityAsset, followed bool) error {
 	if m.registered != nil {
-		m.registered <- registeredAssets{communityID, listed}
+		m.registered <- registeredAssets{communityID, listed, followed}
 	}
 	return nil
 }

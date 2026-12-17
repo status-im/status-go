@@ -21,7 +21,8 @@ const (
 
 type ManagerIface interface {
 	IsChainSupported(chainID uint64) bool
-	FetchActivity(ctx context.Context, chainID uint64, account gethcommon.Address, currentBlock uint64) (thirdparty.ActivityEntryContainer, error)
+	// FetchActivity returns the newest transfers and the block the fetch started from.
+	FetchActivity(ctx context.Context, chainID uint64, account gethcommon.Address, currentBlock uint64) (activity thirdparty.ActivityEntryContainer, from uint64, err error)
 	GetLastFetchedBlockAndTimestamp(ctx context.Context, chainID uint64, address gethcommon.Address) (*gethrpc.BlockNumber, *time.Time, error)
 	ClearAll(ctx context.Context) error
 }
@@ -46,7 +47,7 @@ func (m *Manager) GetLastFetchedBlockAndTimestamp(ctx context.Context, chainID u
 	return m.fetcher.GetLastFetchedBlockAndTimestamp(ctx, chainID, address)
 }
 
-func (m *Manager) FetchActivity(ctx context.Context, chainID uint64, account gethcommon.Address, currentBlock uint64) (thirdparty.ActivityEntryContainer, error) {
+func (m *Manager) FetchActivity(ctx context.Context, chainID uint64, account gethcommon.Address, currentBlock uint64) (thirdparty.ActivityEntryContainer, uint64, error) {
 
 	parameters := thirdparty.ActivityFetchParameters{
 		Address:   account,
@@ -57,7 +58,7 @@ func (m *Manager) FetchActivity(ctx context.Context, chainID uint64, account get
 	lastFetchedBlock, _, err := m.fetcher.GetLastFetchedBlockAndTimestamp(ctx, chainID, account)
 	if err != nil {
 		m.logger.Error("Failed to get last fetched block", zap.Error(err))
-		return thirdparty.ActivityEntryContainer{}, err
+		return thirdparty.ActivityEntryContainer{}, 0, err
 	}
 
 	toBlock := gethrpc.BlockNumber(currentBlock)
@@ -68,7 +69,7 @@ func (m *Manager) FetchActivity(ctx context.Context, chainID uint64, account get
 		parameters.FromBlock = &fromBlock
 	} else if uint64(lastFetchedBlock.Int64()) >= currentBlock {
 		// Nothing to fetch
-		return thirdparty.ActivityEntryContainer{}, nil
+		return thirdparty.ActivityEntryContainer{}, 0, nil
 	} else {
 		fromBlock := *lastFetchedBlock + 1
 		parameters.FromBlock = &fromBlock
@@ -83,16 +84,16 @@ func (m *Manager) FetchActivity(ctx context.Context, chainID uint64, account get
 	)
 
 	if parameters.FromBlock == nil || parameters.FromBlock.Int64() < 0 {
-		return thirdparty.ActivityEntryContainer{}, errors.New("fromBlock must be defined")
+		return thirdparty.ActivityEntryContainer{}, 0, errors.New("fromBlock must be defined")
 	}
 
 	if parameters.ToBlock == nil || parameters.ToBlock.Int64() < 0 {
-		return thirdparty.ActivityEntryContainer{}, errors.New("toBlock must be defined")
+		return thirdparty.ActivityEntryContainer{}, 0, errors.New("toBlock must be defined")
 	}
 
 	activity, err := m.fetcher.FetchActivity(ctx, chainID, parameters, "", maxEntriesPerFetch)
 	if err != nil {
-		return thirdparty.ActivityEntryContainer{}, err
+		return thirdparty.ActivityEntryContainer{}, 0, err
 	}
 
 	duration := time.Since(startTime)
@@ -103,7 +104,7 @@ func (m *Manager) FetchActivity(ctx context.Context, chainID uint64, account get
 		zap.Int64("toBlock", int64(*parameters.ToBlock)),
 		zap.Duration("duration", duration))
 
-	return activity, nil
+	return activity, uint64(parameters.FromBlock.Int64()), nil
 }
 
 func (m *Manager) ClearAll(ctx context.Context) error {

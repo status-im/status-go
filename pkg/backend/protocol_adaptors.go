@@ -48,8 +48,12 @@ func NewCommunitiesTokenManager(tm *token.Manager) *CommunitiesTokenManager {
 	return &CommunitiesTokenManager{tokenManager: tm}
 }
 
-func (m *CommunitiesTokenManager) RegisterCommunityAssets(ctx context.Context, communityID string, listed []tokentypes.CommunityAsset) error {
-	return m.tokenManager.RegisterCommunityAssets(ctx, communityID, listed)
+func (m *CommunitiesTokenManager) RegisterCommunityAssets(ctx context.Context, communityID string, listed []tokentypes.CommunityAsset, followed bool) error {
+	return m.tokenManager.RegisterCommunityAssets(ctx, communityID, listed, followed)
+}
+
+func (m *CommunitiesTokenManager) HideUnknownCommunityAssets(ctx context.Context, communityID string) error {
+	return m.tokenManager.HideUnknownCommunityAssets(ctx, communityID)
 }
 
 func (m *CommunitiesTokenManager) CommunityTokensStored() {

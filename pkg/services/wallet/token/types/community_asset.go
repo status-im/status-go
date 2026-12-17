@@ -1,6 +1,10 @@
 package tokentypes
 
-import "github.com/ethereum/go-ethereum/common"
+import (
+	"errors"
+
+	"github.com/ethereum/go-ethereum/common"
+)
 
 // CommunityAsset is an ERC20 or ERC721 token as a community lists it in its signed description.
 type CommunityAsset struct {
@@ -10,3 +14,7 @@ type CommunityAsset struct {
 	Symbol   string
 	Decimals uint
 }
+
+// ErrCommunityLookupUnavailable tells that a community could not be looked up
+// for a reason that has nothing to do with the community, as without a connection.
+var ErrCommunityLookupUnavailable = errors.New("communities can't be looked up now")
