@@ -2744,11 +2744,8 @@ func (m *Messenger) HandleSyncSetting(ctx context.Context, messageState *Receive
 
 	switch message.GetType() {
 	case protobuf.SyncSetting_DISPLAY_NAME:
-		if newName := message.GetValueString(); newName != "" && m.account.Name != newName {
-			m.account.Name = newName
-			if err := m.multiAccounts.SaveAccount(*m.account); err != nil {
-				return err
-			}
+		if err := m.refreshProfileName(); err != nil {
+			return err
 		}
 	case protobuf.SyncSetting_MNEMONIC_REMOVED:
 		if message.GetValueBool() {

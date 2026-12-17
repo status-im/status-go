@@ -1474,6 +1474,55 @@ func TestRestoreAccountAndLoginWithoutDisplayName(t *testing.T) {
 	require.NotEmpty(t, account.Name)
 }
 
+// The login screen must show the preferred ENS name of a profile recovered with a local backup.
+func TestLocalBackupRestoresProfileName(t *testing.T) {
+	const ensName = "alice.stateofus.eth"
+
+	restoreProfile := func(displayName string) *StatusBackend {
+		b := NewStatusBackend(testutils.MustCreateTestLogger())
+		_, err := b.RestoreAccountAndLogin(&requests.RestoreAccount{
+			Mnemonic: "test test test test test test test test test test test test",
+			CreateAccount: requests.CreateAccount{
+				DisplayName:        displayName,
+				DeviceName:         "StatusIM",
+				Password:           "password",
+				CustomizationColor: "0x000000",
+				RootDataDir:        t.TempDir(),
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, b.StatusNode().AccountService().SetBackupPath(t.TempDir()))
+		_, err = b.StatusNode().WakuV2ExtService().StartMessenger()
+		require.NoError(t, err)
+		return b
+	}
+
+	source := restoreProfile("Alice")
+	db, err := accounts.NewDB(source.appDB)
+	require.NoError(t, err)
+	require.NoError(t, db.SaveSettingField(settings.PreferredName, ensName))
+	backupFile, err := source.StatusNode().PerformLocalBackup()
+	require.NoError(t, err)
+	require.NoError(t, source.Logout())
+
+	restored := restoreProfile("")
+	defer func() { require.NoError(t, restored.Logout()) }()
+	require.NoError(t, restored.StatusNode().LoadLocalBackup(backupFile))
+
+	require.Eventually(t, func() bool {
+		stored, err := restored.GetAccounts()
+		require.NoError(t, err)
+		require.Len(t, stored, 1)
+		return stored[0].Name == ensName
+	}, 5*time.Second, 10*time.Millisecond)
+
+	db, err = accounts.NewDB(restored.appDB)
+	require.NoError(t, err)
+	displayName, err := db.DisplayName()
+	require.NoError(t, err)
+	require.Equal(t, "Alice", displayName)
+}
+
 func TestAcceptTerms(t *testing.T) {
 	tmpdir := t.TempDir()
 	b := NewStatusBackend(testutils.MustCreateTestLogger())

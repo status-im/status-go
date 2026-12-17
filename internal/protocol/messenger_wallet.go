@@ -27,10 +27,24 @@ var (
 	ErrCannotChangeKeypairName = errors.New("cannot change profile keypair name")
 )
 
-func (m *Messenger) UpdateKeypairName(keyUID string, name string) error {
-	if keyUID == m.account.KeyUID && name != m.account.Name {
-		// profile keypair name must always follow profile display name
+// validateKeypairName makes sure the profile keypair name follows the profile display name.
+func (m *Messenger) validateKeypairName(keyUID string, name string) error {
+	if keyUID != m.account.KeyUID {
+		return nil
+	}
+	displayName, err := m.settings.DisplayName()
+	if err != nil {
+		return err
+	}
+	if name != displayName {
 		return ErrCannotChangeKeypairName
+	}
+	return nil
+}
+
+func (m *Messenger) UpdateKeypairName(keyUID string, name string) error {
+	if err := m.validateKeypairName(keyUID, name); err != nil {
+		return err
 	}
 	clock, _ := m.getLastClockWithRelatedChat()
 	err := m.settings.UpdateKeypairName(keyUID, name, clock, keyUID == m.account.KeyUID)
@@ -113,9 +127,8 @@ func (m *Messenger) UpdateKeypair(keypair *accsmanagementtypes.Keypair) error {
 		return err
 	}
 
-	if keypair.KeyUID == m.account.KeyUID && keypair.Name != m.account.Name {
-		// profile keypair name must always follow profile display name
-		return ErrCannotChangeKeypairName
+	if err := m.validateKeypairName(keypair.KeyUID, keypair.Name); err != nil {
+		return err
 	}
 	clock, _ := m.getLastClockWithRelatedChat()
 	keypair.Clock = clock

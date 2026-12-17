@@ -2949,7 +2949,7 @@ func (b *StatusBackend) initProtocol() error {
 	}
 
 	messenger := st.Messenger()
-	b.statusNode.AccountService().Init(messenger, acc)
+	b.statusNode.AccountService().Init(messenger)
 	// Init chat service
 	accDB, err := accounts.NewDB(b.appDB)
 	if err != nil {

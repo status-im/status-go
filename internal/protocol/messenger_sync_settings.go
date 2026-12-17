@@ -135,6 +135,9 @@ func (m *Messenger) startSettingsChangesLoop() {
 					m.publishSelfContactSubscriptions(&SelfContactChangeEvent{DisplayNameChanged: true})
 				case settings.PreferredName.GetReactName():
 					m.selfContact.EnsName = s.Value.(string)
+					if err := m.refreshProfileName(); err != nil {
+						m.logger.Error("failed to refresh profile name", zap.Error(err))
+					}
 					m.publishSelfContactSubscriptions(&SelfContactChangeEvent{PreferredNameChanged: true})
 				case settings.Bio.GetReactName():
 					m.selfContact.Bio = s.Value.(string)

@@ -141,6 +141,7 @@ type Messenger struct {
 	multiAccounts              *multiaccounts.Database
 	settings                   *accounts.Database
 	account                    *multiaccounts.Account
+	profileNameMutex           sync.Mutex
 	mailserversDatabase        *mailserversDB.Database
 	browserDatabase            *browsers.Database
 	httpServer                 *media.Server
@@ -797,6 +798,10 @@ func (m *Messenger) Start() (*MessengerResponse, error) {
 			// We do not return the error as we do not want to block the login for it
 			m.logger.Warn("error setting display name", zap.Error(err))
 		}
+	}
+
+	if err := m.refreshProfileName(); err != nil {
+		m.logger.Warn("failed to refresh profile name", zap.Error(err))
 	}
 
 	if featureflags.EnableSDSPeriodicSync {

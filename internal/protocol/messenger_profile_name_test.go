@@ -1,0 +1,182 @@
+package protocol
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/suite"
+
+	"github.com/status-im/status-go/internal/db/multiaccounts/accounts"
+	"github.com/status-im/status-go/internal/db/multiaccounts/settings"
+	"github.com/status-im/status-go/internal/protocol/protobuf"
+	"github.com/status-im/status-go/internal/protocol/syncing"
+)
+
+const (
+	testGeneratedName = "Wobbly Calm Otter"
+	testEnsName       = "alice.stateofus.eth"
+)
+
+func TestMessengerProfileNameSuite(t *testing.T) {
+	suite.Run(t, new(MessengerProfileNameSuite))
+}
+
+// The profile name stored outside the encrypted profile database, which the login screen shows.
+type MessengerProfileNameSuite struct {
+	MessengerBaseTestSuite
+}
+
+func (s *MessengerProfileNameSuite) SetupTest() {
+	s.setupMessaging()
+
+	var err error
+	appSettings := newTestSettings()
+	appSettings.Name = testGeneratedName
+	s.m, err = newRunningTestMessenger(s.T(), s.messagingEnv, testMessengerConfig{appSettings: appSettings})
+	s.Require().NoError(err)
+
+	profileKp, _, _, err := accounts.GetProfileKeypairForTest(true, false, false)
+	s.Require().NoError(err)
+	profileKp.KeyUID = s.m.account.KeyUID
+	profileKp.Name = DefaultProfileDisplayName
+	profileKp.Accounts[0].KeyUID = s.m.account.KeyUID
+	s.Require().NoError(s.m.settings.SaveOrUpdateKeypair(profileKp))
+	s.Require().NoError(s.m.multiAccounts.SaveAccount(*s.m.account))
+}
+
+func (s *MessengerProfileNameSuite) storedName() string {
+	account, err := s.m.multiAccounts.GetAccount(s.m.account.KeyUID)
+	s.Require().NoError(err)
+	s.Require().NotNil(account)
+	return account.Name
+}
+
+func (s *MessengerProfileNameSuite) eventuallyStored(name string) {
+	s.Require().Eventually(func() bool { return s.storedName() == name }, 5*time.Second, 10*time.Millisecond)
+}
+
+func (s *MessengerProfileNameSuite) setPreferredName(name string) {
+	s.Require().NoError(s.m.settings.SaveSettingField(settings.PreferredName, name))
+}
+
+func (s *MessengerProfileNameSuite) TestFollowsPreferredName() {
+	s.Require().NoError(s.m.SetDisplayName(testDisplayName))
+	s.Require().Equal(testDisplayName, s.storedName())
+
+	s.setPreferredName(testEnsName)
+	s.eventuallyStored(testEnsName)
+
+	s.setPreferredName("other.eth")
+	s.eventuallyStored("other.eth")
+
+	// released
+	s.setPreferredName("")
+	s.eventuallyStored(testDisplayName)
+}
+
+func (s *MessengerProfileNameSuite) TestDisplayNameChangeKeepsPreferredName() {
+	s.setPreferredName(testEnsName)
+	s.eventuallyStored(testEnsName)
+
+	// the profile keypair follows the display name, not the profile name
+	s.Require().NoError(s.m.SetDisplayName(testDisplayName))
+	s.Require().Equal(testEnsName, s.storedName())
+	keypair, err := s.m.settings.GetKeypairByKeyUID(s.m.account.KeyUID)
+	s.Require().NoError(err)
+	s.Require().Equal(testDisplayName, keypair.Name)
+	s.Require().ErrorIs(s.m.UpdateKeypairName(s.m.account.KeyUID, testEnsName), ErrCannotChangeKeypairName)
+}
+
+func (s *MessengerProfileNameSuite) TestFallsBackToGeneratedName() {
+	s.Require().NoError(s.m.SetDisplayName(testDisplayName))
+	s.Require().NoError(s.m.SetDisplayName(""))
+	s.Require().Equal(testGeneratedName, s.storedName())
+}
+
+func (s *MessengerProfileNameSuite) TestRefreshKeepsOtherAccountFields() {
+	const loginTimestamp = int64(123456789)
+	s.Require().NoError(s.m.multiAccounts.UpdateAccountTimestamp(s.m.account.KeyUID, loginTimestamp))
+
+	s.Require().NoError(s.m.SaveSyncDisplayName(testDisplayName, 10))
+
+	account, err := s.m.multiAccounts.GetAccount(s.m.account.KeyUID)
+	s.Require().NoError(err)
+	s.Require().Equal(testDisplayName, account.Name)
+	s.Require().Equal(loginTimestamp, account.Timestamp)
+}
+
+func (s *MessengerProfileNameSuite) handleSyncSetting(settingType protobuf.SyncSetting_Type, value string, clock uint64) {
+	err := s.m.HandleSyncSetting(context.Background(), &ReceivedMessageState{Response: &MessengerResponse{}}, &protobuf.SyncSetting{
+		Type:  settingType,
+		Clock: clock,
+		Value: &protobuf.SyncSetting_ValueString{ValueString: value},
+	}, nil)
+	s.Require().NoError(err)
+}
+
+func (s *MessengerProfileNameSuite) TestDeviceSync() {
+	s.handleSyncSetting(protobuf.SyncSetting_PREFERRED_NAME, testEnsName, 10)
+	s.eventuallyStored(testEnsName)
+
+	s.handleSyncSetting(protobuf.SyncSetting_DISPLAY_NAME, testDisplayName, 20)
+	s.Require().Equal(testEnsName, s.storedName())
+
+	s.handleSyncSetting(protobuf.SyncSetting_PREFERRED_NAME, "", 30)
+	s.eventuallyStored(testDisplayName)
+}
+
+func (s *MessengerProfileNameSuite) importBackup(settingsFirst bool, preferredNameClock, displayNameClock uint64) {
+	importSettings := func() {
+		_, err := syncing.ExtractAndSaveSyncSetting(s.m.settings, s.m.logger, &protobuf.SyncSetting{
+			Type:  protobuf.SyncSetting_PREFERRED_NAME,
+			Clock: preferredNameClock,
+			Value: &protobuf.SyncSetting_ValueString{ValueString: testEnsName},
+		})
+		s.Require().NoError(err)
+	}
+	if settingsFirst {
+		importSettings()
+	}
+	s.Require().NoError(s.m.handleBackedUpProfile(&protobuf.BackedUpProfile{
+		KeyUid:           s.m.account.KeyUID,
+		DisplayName:      testDisplayName,
+		DisplayNameClock: displayNameClock,
+	}, displayNameClock))
+	if !settingsFirst {
+		importSettings()
+	}
+}
+
+func (s *MessengerProfileNameSuite) TestBackupSettingsBeforeProfile() {
+	s.importBackup(true, 10, 20)
+	s.eventuallyStored(testEnsName)
+}
+
+func (s *MessengerProfileNameSuite) TestBackupProfileBeforeSettings() {
+	s.importBackup(false, 10, 20)
+	s.eventuallyStored(testEnsName)
+}
+
+// Names stored before the stored name followed the preferred name are fixed by a login.
+func (s *MessengerProfileNameSuite) TestRefreshedOnStart() {
+	ensName := testEnsName
+	appSettings := newTestSettings()
+	appSettings.DisplayName = testDisplayName
+	appSettings.PreferredName = &ensName
+
+	m, err := newTestMessenger(s.T(), s.messagingEnv, testMessengerConfig{appSettings: appSettings})
+	s.Require().NoError(err)
+	m.account.Name = testDisplayName
+	s.Require().NoError(m.multiAccounts.SaveAccount(*m.account))
+
+	s.Require().NoError(m.messaging.Start())
+	defer func() { s.Require().NoError(m.messaging.Stop()) }()
+	_, err = m.Start()
+	s.Require().NoError(err)
+	defer func() { s.Require().NoError(m.Shutdown()) }()
+
+	account, err := m.multiAccounts.GetAccount(m.account.KeyUID)
+	s.Require().NoError(err)
+	s.Require().Equal(testEnsName, account.Name)
+}

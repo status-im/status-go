@@ -116,22 +116,21 @@ func (m *Messenger) handleBackedUpProfile(message *protobuf.BackedUpProfile, bac
 
 	err := common.ValidateDisplayName(&message.DisplayName)
 	if err != nil {
-		// Print a warning and set the display name to the account name, but don't stop the recovery
+		// Print a warning and keep the current display name, but don't stop the recovery
 		m.logger.Warn("invalid display name found", zap.Error(err))
-		response.SetDisplayName(m.account.Name)
 	} else {
 		err = m.SaveSyncDisplayName(message.DisplayName, message.DisplayNameClock)
+		// a newer clock means the display name doesn't need to be updated
 		if err != nil && err != errors.ErrNewClockOlderThanCurrent {
 			return err
 		}
-
-		response.SetDisplayName(message.DisplayName)
-
-		// if we already have a newer clock, then we don't need to update the display name
-		if err == errors.ErrNewClockOlderThanCurrent {
-			response.SetDisplayName(m.account.Name)
-		}
 	}
+
+	displayName, err := m.settings.DisplayName()
+	if err != nil {
+		return err
+	}
+	response.SetDisplayName(displayName)
 
 	syncWithBackedUpImages := false
 	dbImages, err := m.multiAccounts.GetIdentityImages(message.KeyUid)

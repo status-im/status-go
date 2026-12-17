@@ -45,13 +45,12 @@ func (m *Messenger) SetDisplayName(displayName string) error {
 		}
 	}
 
-	m.account.Name = displayName
-	err = m.multiAccounts.UpdateDisplayName(m.account.KeyUID, displayName)
+	err = m.settings.SaveSettingField(settings.DisplayName, displayName)
 	if err != nil {
 		return err
 	}
 
-	err = m.settings.SaveSettingField(settings.DisplayName, displayName)
+	err = m.refreshProfileName()
 	if err != nil {
 		return err
 	}
@@ -75,25 +74,32 @@ func (m *Messenger) SaveSyncDisplayName(displayName string, clock uint64) error 
 		return err
 	}
 
-	preferredName, err := m.settings.GetPreferredUsername()
+	return m.refreshProfileName()
+}
+
+// refreshProfileName stores the name shown on the login screen, where the settings can't be read:
+// the preferred ENS name, else the display name, else the generated name.
+func (m *Messenger) refreshProfileName() error {
+	if m.account == nil || m.multiAccounts == nil {
+		return nil
+	}
+
+	m.profileNameMutex.Lock()
+	defer m.profileNameMutex.Unlock()
+
+	name, err := m.settings.ProfileName()
 	if err != nil {
 		return err
 	}
+	if name == "" || name == m.account.Name {
+		return nil
+	}
 
-	preferredNameClock, err := m.settings.GetSettingLastSynced(settings.PreferredName)
+	err = m.multiAccounts.UpdateName(m.account.KeyUID, name)
 	if err != nil {
 		return err
 	}
-	// When either the display name or preferred name changes, m.account.Name should be updated.
-	// However, a race condition can occur during BackupData, where m.account.Name could be incorrectly updated.
-	// The final value of m.account.Name depends on which backup message(BackedUpProfile/BackedUpSettings) arrives later.
-	// So we should check the clock of the preferred name and only update m.account.Name if it's older than the display name.
-	// Yet even if the preferred name clock is older, but the preferred name was empty, we should still update m.account.Name.
-
-	if preferredNameClock < clock || preferredName == "" {
-		m.account.Name = displayName
-		return m.multiAccounts.SaveAccount(*m.account)
-	}
+	m.account.Name = name
 	return nil
 }
 
