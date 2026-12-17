@@ -9,6 +9,8 @@ import (
 	"errors"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/status-im/status-go/internal/panics"
 )
 
 const maxAnswerSize = 8192
@@ -32,6 +34,7 @@ func (r *Resolver) LookupTXT(ctx context.Context, domain string) ([]string, erro
 	}
 	done := make(chan result, 1)
 	go func() {
+		defer panics.LogOnPanic()
 		answer, err := queryTXT(domain)
 		done <- result{answer, err}
 	}()
