@@ -1,0 +1,352 @@
+package token
+
+import (
+	"context"
+	"errors"
+	"math/big"
+	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/event"
+	"github.com/stretchr/testify/require"
+
+	"github.com/status-im/status-go/internal/contracts"
+	"github.com/status-im/status-go/internal/contracts/community-tokens/assets"
+	"github.com/status-im/status-go/internal/rpc/chain/ethclient"
+	walletcommon "github.com/status-im/status-go/pkg/services/wallet/common"
+	types "github.com/status-im/status-go/pkg/services/wallet/token/tokenlist"
+	tokentypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
+	"github.com/status-im/status-go/pkg/services/wallet/walletevent"
+)
+
+const (
+	testCommunity  = "0x02aa"
+	otherCommunity = "0x02bb"
+)
+
+var (
+	assetA = tokentypes.CommunityAsset{ChainID: 777, Address: common.Address{0xa}, Name: "Asset A", Symbol: "AAA", Decimals: 18}
+	assetB = tokentypes.CommunityAsset{ChainID: 777, Address: common.Address{0xb}, Name: "Asset B", Symbol: "BBB", Decimals: 2}
+)
+
+func contractOf(asset tokentypes.CommunityAsset) types.ChainAddress {
+	return types.ChainAddress{ChainID: asset.ChainID, Address: asset.Address}
+}
+
+// knownToken is an ERC20 of the token lists.
+func knownToken(t *testing.T, m *Manager) *types.Token {
+	t.Helper()
+	require.NoError(t, m.tokensManager.Start(context.Background(), false, nil))
+	for _, token := range m.tokensManager.GetTokensByChains([]uint64{walletcommon.EthereumMainnet}) {
+		if token.Address != (common.Address{}) {
+			return token
+		}
+	}
+	require.Fail(t, "no token in the token lists")
+	return nil
+}
+
+func visibleCommunityAssets(t *testing.T, m *Manager) map[common.Address]*tokentypes.Token {
+	t.Helper()
+	tokens, err := m.GetCustoms(true)
+	require.NoError(t, err)
+	visible := make(map[common.Address]*tokentypes.Token)
+	for _, token := range tokens {
+		visible[token.Address] = token
+	}
+	return visible
+}
+
+func claimed(t *testing.T, m *Manager, communityID string, assets ...tokentypes.CommunityAsset) CommunityClaims {
+	t.Helper()
+	claims := CommunityClaims{CommunityID: communityID}
+	communityIDs := make(map[common.Address]string)
+	for _, asset := range assets {
+		communityIDs[asset.Address] = communityID
+		claims.Contracts = append(claims.Contracts, contractOf(asset))
+	}
+	require.NoError(t, m.SaveCommunityClaims(context.Background(), 777, communityIDs))
+	return claims
+}
+
+// The manager of setupTestTokenDB has no RPC client: any contract call panics.
+func TestRegisterCommunityAssetsNeedsNoRPC(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+
+	require.NoError(t, m.RegisterCommunityAssets(context.Background(), testCommunity, []tokentypes.CommunityAsset{assetA}))
+
+	token := visibleCommunityAssets(t, m)[assetA.Address]
+	require.NotNil(t, token)
+	require.Equal(t, "Asset A", token.Name)
+	require.Equal(t, "AAA", token.Symbol)
+	require.Equal(t, uint(18), token.Decimals)
+	require.Equal(t, testCommunity, token.CommunityData.ID)
+}
+
+func TestRegisterCommunityAssetsNotifiesOnlyOnChange(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	m.walletFeed = &event.Feed{}
+	events := make(chan walletevent.Event, 10)
+	sub := m.walletFeed.Subscribe(events)
+	defer sub.Unsubscribe()
+
+	listed := []tokentypes.CommunityAsset{assetA, assetB}
+	require.NoError(t, m.RegisterCommunityAssets(context.Background(), testCommunity, listed))
+	select {
+	case ev := <-events:
+		require.Equal(t, walletevent.EventTokenListsUpdated, ev.Type)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "balances are not told about the new tokens")
+	}
+
+	require.NoError(t, m.RegisterCommunityAssets(context.Background(), testCommunity, listed))
+	require.Never(t, func() bool { return len(events) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
+}
+
+func TestRegisterCommunityAssetsKeepsTokensOfOthers(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	known := knownToken(t, m)
+	fake := tokentypes.CommunityAsset{ChainID: known.ChainID, Address: known.Address, Name: "Fake", Symbol: "FAKE"}
+	claimed(t, m, otherCommunity, assetA)
+
+	require.NoError(t, m.RegisterCommunityAssets(context.Background(), testCommunity, []tokentypes.CommunityAsset{fake, assetA}))
+
+	require.Empty(t, visibleCommunityAssets(t, m))
+	token, err := m.GetTokenByChainAddress(known.ChainID, known.Address)
+	require.NoError(t, err)
+	require.Equal(t, known.Symbol, token.Symbol)
+	require.Nil(t, token.CommunityData)
+}
+
+func TestClaimIsHiddenUntilSettled(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	claims := claimed(t, m, testCommunity, assetA, assetB)
+	require.Empty(t, visibleCommunityAssets(t, m))
+
+	toVerify, err := m.CommunitiesToVerify(context.Background(), time.Time{})
+	require.NoError(t, err)
+	require.Len(t, toVerify, 1)
+	require.Equal(t, testCommunity, toVerify[0].CommunityID)
+	require.ElementsMatch(t, claims.Contracts, toVerify[0].Contracts)
+
+	// The community lists A only: B is a false claim.
+	require.NoError(t, m.SettleListedClaims(context.Background(), claims, []tokentypes.CommunityAsset{assetA}))
+	visible := visibleCommunityAssets(t, m)
+	require.Len(t, visible, 1)
+	require.Contains(t, visible, assetA.Address)
+
+	toVerify, err = m.CommunitiesToVerify(context.Background(), time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.Empty(t, toVerify)
+
+	// The false claim alone is checked again later.
+	toVerify, err = m.CommunitiesToVerify(context.Background(), time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	require.Len(t, toVerify, 1)
+	require.Equal(t, []types.ChainAddress{contractOf(assetB)}, toVerify[0].Contracts)
+
+	// A newer description can list it after all.
+	require.NoError(t, m.RegisterCommunityAssets(context.Background(), testCommunity, []tokentypes.CommunityAsset{assetA, assetB}))
+	require.Len(t, visibleCommunityAssets(t, m), 2)
+}
+
+func TestUnknownCommunityAssetIsVisible(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	m.readContractMetadata = func(_ context.Context, chainID uint64, address common.Address) (*tokentypes.Token, error) {
+		return &tokentypes.Token{Token: &types.Token{ChainID: chainID, Address: address, Name: "From contract", Symbol: "FC", Decimals: 6}}, nil
+	}
+	claims := claimed(t, m, testCommunity, assetA)
+
+	require.NoError(t, m.SettleUnknownClaims(context.Background(), claims))
+
+	token := visibleCommunityAssets(t, m)[assetA.Address]
+	require.NotNil(t, token)
+	require.Equal(t, "FC", token.Symbol)
+	require.Equal(t, uint(6), token.Decimals)
+	require.Equal(t, testCommunity, token.CommunityData.ID)
+	require.Empty(t, token.CommunityData.Name)
+}
+
+func TestUnknownClaimStaysUnsettledWithoutMetadata(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	m.readContractMetadata = func(context.Context, uint64, common.Address) (*tokentypes.Token, error) {
+		return nil, errors.New("offline")
+	}
+	claims := claimed(t, m, testCommunity, assetA)
+
+	require.Error(t, m.SettleUnknownClaims(context.Background(), claims))
+
+	require.Empty(t, visibleCommunityAssets(t, m))
+	toVerify, err := m.CommunitiesToVerify(context.Background(), time.Time{})
+	require.NoError(t, err)
+	require.Len(t, toVerify, 1)
+}
+
+func TestUnclaimedContracts(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	noCommunity := types.ChainAddress{ChainID: 777, Address: common.Address{0xc}}
+	known := knownToken(t, m)
+	listedToken := types.ChainAddress{ChainID: known.ChainID, Address: known.Address}
+	fresh := types.ChainAddress{ChainID: 777, Address: common.Address{0xd}}
+	require.NoError(t, m.SaveCommunityClaims(context.Background(), 777, map[common.Address]string{
+		assetA.Address:      testCommunity,
+		noCommunity.Address: "",
+	}))
+
+	unclaimed, err := m.UnclaimedContracts(context.Background(), []types.ChainAddress{contractOf(assetA), noCommunity, listedToken, fresh, fresh})
+	require.NoError(t, err)
+	require.Equal(t, []types.ChainAddress{fresh}, unclaimed)
+
+	toVerify, err := m.CommunitiesToVerify(context.Background(), time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	require.Len(t, toVerify, 1, "a contract naming no community is not verified")
+}
+
+// A community may list a token that another community minted.
+func TestContractDecidesItsCommunity(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	require.NoError(t, m.RegisterCommunityAssets(ctx, otherCommunity, []tokentypes.CommunityAsset{assetA, assetB}))
+	unconfirmed, err := m.UnconfirmedContracts(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []types.ChainAddress{contractOf(assetA), contractOf(assetB)}, unconfirmed)
+
+	require.NoError(t, m.SaveCommunityClaims(ctx, 777, map[common.Address]string{assetA.Address: testCommunity, assetB.Address: ""}))
+
+	unconfirmed, err = m.UnconfirmedContracts(ctx)
+	require.NoError(t, err)
+	require.Empty(t, unconfirmed)
+	require.Empty(t, visibleCommunityAssets(t, m))
+	customs, err := m.GetCustoms(false)
+	require.NoError(t, err)
+	require.Empty(t, customs, "a dropped community token is no ordinary token")
+
+	require.NoError(t, m.RegisterCommunityAssets(ctx, otherCommunity, []tokentypes.CommunityAsset{assetA, assetB}))
+	require.Empty(t, visibleCommunityAssets(t, m), "listing it again changes nothing")
+
+	require.NoError(t, m.RegisterCommunityAssets(ctx, testCommunity, []tokentypes.CommunityAsset{assetA}))
+	require.Equal(t, testCommunity, visibleCommunityAssets(t, m)[assetA.Address].CommunityData.ID)
+	unconfirmed, err = m.UnconfirmedContracts(ctx)
+	require.NoError(t, err)
+	require.Empty(t, unconfirmed, "the contract is read once")
+}
+
+func TestFindOrCreateReturnsUnsettledClaimWithoutCommunity(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	_, err := m.walletDB.Exec("INSERT INTO tokens (network_id,address,name,symbol,decimals,community_id) VALUES (?,?,?,?,?,?)",
+		assetA.ChainID, assetA.Address, assetA.Name, assetA.Symbol, assetA.Decimals, testCommunity)
+	require.NoError(t, err)
+	claimed(t, m, testCommunity, assetA)
+
+	token, err := m.FindOrCreateTokenByAddress(context.Background(), assetA.ChainID, assetA.Address)
+	require.NoError(t, err)
+	require.Equal(t, "AAA", token.Symbol)
+	require.Nil(t, token.CommunityData)
+}
+
+func TestFindOrCreateReadsClaimedContractNeverStored(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	m.readContractMetadata = func(_ context.Context, chainID uint64, address common.Address) (*tokentypes.Token, error) {
+		return &tokentypes.Token{Token: &types.Token{ChainID: chainID, Address: address, Symbol: "FC", Decimals: 6}}, nil
+	}
+	claimed(t, m, testCommunity, assetA)
+
+	token, err := m.FindOrCreateTokenByAddress(context.Background(), assetA.ChainID, assetA.Address)
+	require.NoError(t, err)
+	require.Equal(t, "FC", token.Symbol)
+	require.Nil(t, token.CommunityData)
+	require.Empty(t, visibleCommunityAssets(t, m))
+}
+
+func TestConfiguredCommunityTokenIsTrusted(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	require.NoError(t, m.UpsertCustom(tokentypes.Token{
+		Token:         &types.Token{ChainID: assetA.ChainID, Address: assetA.Address, Symbol: assetA.Symbol},
+		CommunityData: &tokentypes.CommunityData{ID: testCommunity},
+	}))
+	require.Len(t, visibleCommunityAssets(t, m), 1)
+	unconfirmed, err := m.UnconfirmedContracts(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, unconfirmed)
+}
+
+func TestCommunityTokensStoredRefreshesTokenLists(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	m.walletFeed = &event.Feed{}
+	events := make(chan walletevent.Event, 1)
+	sub := m.walletFeed.Subscribe(events)
+	defer sub.Unsubscribe()
+
+	m.CommunityTokensStored()
+
+	select {
+	case ev := <-events:
+		require.Equal(t, walletevent.EventTokenListsUpdated, ev.Type)
+	case <-time.After(time.Second):
+		require.Fail(t, "token lists were not announced")
+	}
+}
+
+// metadataClient answers name() and symbol(), and decimals() as set.
+type metadataClient struct {
+	ethclient.EthClientInterface
+	decimals    []byte
+	decimalsErr error
+}
+
+func (c metadataClient) EthClient(uint64) (ethclient.EthClientInterface, error) { return c, nil }
+
+func (c metadataClient) CodeAt(context.Context, common.Address, *big.Int) ([]byte, error) {
+	return []byte{1}, nil
+}
+
+func (c metadataClient) CallContract(_ context.Context, call ethereum.CallMsg, _ *big.Int) ([]byte, error) {
+	contractABI, err := assets.AssetsMetaData.GetAbi()
+	if err != nil {
+		return nil, err
+	}
+	method, err := contractABI.MethodById(call.Data)
+	if err != nil {
+		return nil, err
+	}
+	if method.Name == "decimals" {
+		return c.decimals, c.decimalsErr
+	}
+	return method.Outputs.Pack("text")
+}
+
+func TestReadCommunityTokenMetadata(t *testing.T) {
+	for name, tc := range map[string]struct {
+		client   metadataClient
+		decimals uint
+		fails    bool
+	}{
+		"ERC20":                    {client: metadataClient{decimals: common.LeftPadBytes([]byte{18}, 32)}, decimals: 18},
+		"ERC721 reverts":           {client: metadataClient{decimalsErr: errors.New("execution reverted")}},
+		"decimals can not be read": {client: metadataClient{decimalsErr: errors.New("offline")}, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &Manager{ContractMaker: contracts.NewContractMaker(tc.client)}
+			token, err := m.readCommunityTokenMetadata(context.Background(), 777, assetA.Address)
+			require.Equal(t, tc.fails, err != nil, "%v", err)
+			if !tc.fails {
+				require.Equal(t, "text", token.Symbol)
+				require.Equal(t, tc.decimals, token.Decimals)
+			}
+		})
+	}
+}

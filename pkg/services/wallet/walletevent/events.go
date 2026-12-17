@@ -26,6 +26,10 @@ func (t EventType) IsInternal() bool {
 // clients learn about token lists via signal.TokenListsUpdated instead.
 const EventTokenListsUpdated = EventType(InternalEventTypePrefix + "token-lists-updated")
 
+// EventCommunityAssetClaimed is published on the wallet feed when a received
+// token turns out to name a community, which is still to be verified.
+const EventCommunityAssetClaimed = EventType(InternalEventTypePrefix + "community-asset-claimed")
+
 // Event is a type for transfer events.
 type Event struct {
 	Type        EventType        `json:"type"`

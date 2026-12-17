@@ -47,7 +47,7 @@ func TestTKLBootstrapInvalidAndCommunityCustoms(t *testing.T) {
 		_, err := m.walletDB.Exec("INSERT INTO tokens (network_id,address,name,symbol,decimals) VALUES (?,?,?,?,?)", 1, common.BigToAddress(big.NewInt(int64(i+1))), "Custom", "CUSTOM", decimals)
 		require.NoError(t, err)
 	}
-	_, err := m.walletDB.Exec("INSERT INTO tokens (network_id,address,name,symbol,decimals,community_id) VALUES (?,?,?,?,?,?)", 1, common.HexToAddress("0x4"), "Community", "COMM", 18, "community")
+	err := m.UpsertCustom(tokentypes.Token{Token: &types.Token{ChainID: 1, Address: common.HexToAddress("0x4"), Name: "Community", Symbol: "COMM", Decimals: 18}, CommunityData: &tokentypes.CommunityData{ID: "community"}})
 	require.NoError(t, err)
 	facade, err := newTKLReadManager(m, []uint64{1}, time.Time{})
 	require.NoError(t, err)
@@ -262,7 +262,7 @@ func TestTKLBatchLookupMatchesSingleLookups(t *testing.T) {
 	defer cleanup()
 	require.NoError(t, m.tokensManager.Start(context.Background(), false, nil))
 	community := common.HexToAddress("0xc0ffee")
-	_, err := m.walletDB.Exec("INSERT INTO tokens (network_id,address,name,symbol,decimals,community_id) VALUES (?,?,?,?,?,?)", 1, community, "Community", "COMM", 18, "community")
+	err := m.UpsertCustom(tokentypes.Token{Token: &types.Token{ChainID: 1, Address: community, Name: "Community", Symbol: "COMM", Decimals: 18}, CommunityData: &tokentypes.CommunityData{ID: "community"}})
 	require.NoError(t, err)
 	usdc := common.HexToAddress("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
 	ids := []types.ChainAddress{{ChainID: 1, Address: usdc}, {ChainID: 1, Address: community}, {ChainID: 1, Address: common.HexToAddress("0x9")}, {ChainID: walletcommon.ZkSyncMainnet, Address: walletcommon.ZkSyncETHTokenAddress()}, {ChainID: 1}, {ChainID: 1, Address: usdc}}
@@ -302,7 +302,7 @@ func TestTKLChainTokensMatchTokensByChains(t *testing.T) {
 	defer cleanup()
 	require.NoError(t, m.tokensManager.Start(context.Background(), false, nil))
 	community := common.HexToAddress("0xc0ffee")
-	_, err := m.walletDB.Exec("INSERT INTO tokens (network_id,address,name,symbol,decimals,community_id) VALUES (?,?,?,?,?,?)", walletcommon.BaseMainnet, community, "Community", "COMM", 6, "community")
+	err := m.UpsertCustom(tokentypes.Token{Token: &types.Token{ChainID: walletcommon.BaseMainnet, Address: community, Name: "Community", Symbol: "COMM", Decimals: 6}, CommunityData: &tokentypes.CommunityData{ID: "community"}})
 	require.NoError(t, err)
 	chains := walletcommon.AllChainIDsAsUint64()
 	sets := [][]uint64{nil, chains, {walletcommon.BaseMainnet}, {walletcommon.EthereumMainnet, walletcommon.BaseMainnet, 777}}

@@ -121,6 +121,9 @@ func (b *StatusNode) initServices(config *params.NodeConfig, mediaServer *media.
 		services = append(services, wakuext)
 
 		b.SetWalletCommunityInfoProvider(wakuext)
+		if b.walletSrvc != nil {
+			b.walletSrvc.SetCommunityAssetLookup(wakuext)
+		}
 	}
 
 	// We ignore for now local notifications flag as users who are upgrading have no mean to enable it

@@ -9,6 +9,7 @@ import (
 	"math"
 	"math/big"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -222,11 +223,25 @@ func (m *testTokenBalanceManager) GetCachedBalancesByChain(ctx context.Context, 
 	return m.response, nil
 }
 
-type testTokenManager struct {
+type registeredAssets struct {
+	communityID string
+	assets      []tokentypes.CommunityAsset
 }
 
-func (m *testTokenManager) FindOrCreateTokenByAddress(ctx context.Context, chainID uint64, address gethcommon.Address) (*tokentypes.Token, error) {
-	return nil, nil
+type testTokenManager struct {
+	registered chan registeredAssets
+	stored     atomic.Int32
+}
+
+func (m *testTokenManager) CommunityTokensStored() {
+	m.stored.Add(1)
+}
+
+func (m *testTokenManager) RegisterCommunityAssets(_ context.Context, communityID string, listed []tokentypes.CommunityAsset) error {
+	if m.registered != nil {
+		m.registered <- registeredAssets{communityID, listed}
+	}
+	return nil
 }
 
 func (s *ManagerSuite) setupManagerForTokenPermissions() (*Manager, *testCollectiblesManager, *testTokenBalanceManager) {

@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"strconv"
+	"strings"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	geth_rpc "github.com/ethereum/go-ethereum/rpc"
 
@@ -172,15 +175,26 @@ func (c *Client) fetchActivity(ctx context.Context, chainID uint64, parameters G
 	return &response, err
 }
 
-const cursorFormat = "%s///%t///%s///%t"
+const (
+	cursorSeparator = "///"
+	cursorFormat    = "%s" + cursorSeparator + "%t" + cursorSeparator + "%s" + cursorSeparator + "%t"
+)
 
 func decodeCursor(cursor string) (outgoingCursor string, outgoingDone bool, incomingCursor string, incomingDone bool, err error) {
 	if cursor == thirdparty.FetchFromStartCursor {
 		return "", false, "", false, nil
 	}
 
-	_, err = fmt.Scanf(cursorFormat, &outgoingCursor, &outgoingDone, &incomingCursor, &incomingDone)
-	return
+	parts := strings.Split(cursor, cursorSeparator)
+	if len(parts) != 4 {
+		return "", false, "", false, fmt.Errorf("invalid cursor: %q", cursor)
+	}
+	outgoingDone, err = strconv.ParseBool(parts[1])
+	if err != nil {
+		return "", false, "", false, err
+	}
+	incomingDone, err = strconv.ParseBool(parts[3])
+	return parts[0], outgoingDone, parts[2], incomingDone, err
 }
 
 func encodeCursor(outgoingCursor string, outgoingDone bool, incomingCursor string, incomingDone bool) (cursor string) {
@@ -188,4 +202,55 @@ func encodeCursor(outgoingCursor string, outgoingDone bool, incomingCursor strin
 		return thirdparty.FetchFromStartCursor
 	}
 	return fmt.Sprintf(cursorFormat, outgoingCursor, outgoingDone, incomingCursor, incomingDone)
+}
+
+// ReceivedTokensPage holds the ERC20 and ERC721 contracts of one page of incoming transfers.
+type ReceivedTokensPage struct {
+	Contracts []common.Address
+	// NextBlock is the newest block of the next page, unless this is the last one.
+	NextBlock uint64
+	Last      bool
+}
+
+// FetchReceivedTokens returns the contracts of the newest ERC20 and ERC721 transfers to
+// account up to toBlock, or up to the latest block when toBlock is 0.
+func (c *Client) FetchReceivedTokens(ctx context.Context, chainID uint64, account common.Address, toBlock uint64) (*ReceivedTokensPage, error) {
+	params := GetAssetTransfersParams{
+		ToAddress: &account,
+		Category:  []TransferCategory{TransferCategoryErc20, TransferCategoryErc721},
+		Order:     TransferOrderNewToOld,
+		MaxCount:  (*hexutil.Big)(big.NewInt(MaxAssetTransfersCount)),
+	}
+	if toBlock > 0 {
+		block := geth_rpc.BlockNumber(toBlock)
+		params.ToBlock = &block
+	}
+	response, err := c.fetchActivity(ctx, chainID, params)
+	if err != nil {
+		return nil, err
+	}
+
+	page := &ReceivedTokensPage{Last: response.PageKey == "" || len(response.Transfers) == 0}
+	seen := make(map[common.Address]struct{})
+	for _, transfer := range response.Transfers {
+		if transfer.BlockNum != nil {
+			block := transfer.BlockNum.Uint64()
+			if page.NextBlock == 0 || block < page.NextBlock {
+				page.NextBlock = block
+			}
+		}
+		contract := transfer.RawContract.Address
+		if contract == nil {
+			continue
+		}
+		if _, ok := seen[*contract]; !ok {
+			seen[*contract] = struct{}{}
+			page.Contracts = append(page.Contracts, *contract)
+		}
+	}
+	if page.NextBlock == toBlock && page.NextBlock > 0 {
+		page.NextBlock--
+	}
+	page.Last = page.Last || page.NextBlock == 0
+	return page, nil
 }

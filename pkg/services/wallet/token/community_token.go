@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strings"
 
 	"go.uber.org/zap"
 
@@ -14,12 +13,11 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/status-im/status-go/internal/contracts/community-tokens/assets"
-	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/logutils"
 	communitytoken "github.com/status-im/status-go/internal/protocol/communities/token"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
-	"github.com/status-im/status-go/pkg/services/utils"
 	tokentypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
+	"github.com/status-im/status-go/pkg/services/wallet/walletevent"
 )
 
 func (tm *Manager) discoverTokenCommunityID(ctx context.Context, token *tokentypes.Token, address common.Address) {
@@ -42,32 +40,31 @@ func (tm *Manager) discoverTokenCommunityID(ctx context.Context, token *tokentyp
 		return
 	}
 
-	if uri == "" {
-		// Update token community ID to prevent further checks
-		err := tm.setDiscoveredCommunityID(ctx, token.Token, "")
-		if err != nil {
-			logutils.ZapLogger().Error("Cannot update community id", zap.Error(err))
-		}
+	communityID := CommunityIDFromTokenURI(uri)
+	if communityID == "" && uri != "" {
 		return
 	}
-
-	uri = strings.TrimSuffix(uri, "/")
-	communityIDHex, err := utils.DeserializePublicKey(uri)
-	if err != nil {
-		return
-	}
-	communityID := cryptotypes.EncodeHex(communityIDHex)
-
-	err = tm.setDiscoveredCommunityID(ctx, token.Token, communityID)
-	if err != nil {
+	// An empty community ID prevents further checks.
+	if err := tm.setDiscoveredCommunityID(ctx, token.Token, communityID); err != nil {
 		logutils.ZapLogger().Error("Cannot update community id", zap.Error(err))
 		return
 	}
-	token.CommunityData = &tokentypes.CommunityData{ID: communityID}
+	if communityID != "" {
+		tm.sendWalletEvent(walletevent.EventCommunityAssetClaimed)
+	}
 }
 
+// setDiscoveredCommunityID stores the community that the contract of token
+// names. The token is no community token until that claim is settled.
 func (tm *Manager) setDiscoveredCommunityID(ctx context.Context, token *types.Token, communityID string) error {
+	claim := communityClaim{communityID, claimNone, true}
+	if communityID != "" {
+		claim.state = claimChecking
+	}
 	persist := func(ctx context.Context) error {
+		if err := setClaim(ctx, tm.walletDB, token.ChainID, token.Address, claim); err != nil {
+			return err
+		}
 		_, err := tm.walletDB.ExecContext(ctx, "UPDATE tokens SET community_id=? WHERE network_id=? AND address=?", communityID, token.ChainID, token.Address)
 		return err
 	}
@@ -92,12 +89,16 @@ func (tm *Manager) GetCommunityTokenPrivilegesLevel(chainID uint64, tokenContrac
 }
 
 func (tm *Manager) getDiscoveredTokens(onlyCommunityCustoms bool) ([]*tokentypes.Token, error) {
-	query := "SELECT address, name, symbol, decimals, network_id, community_id FROM tokens WHERE community_id IS NOT NULL AND community_id != ''"
+	query := `SELECT t.address, t.name, t.symbol, t.decimals, t.network_id, t.community_id, c.state
+		FROM tokens t JOIN community_asset_claims c ON c.chain_id = t.network_id AND c.address = t.address
+		WHERE t.community_id IS NOT NULL AND t.community_id != '' AND c.state IN (?, ?)`
+	args := []any{claimVerified, claimUnknown}
 	if !onlyCommunityCustoms {
-		query = "SELECT address, name, symbol, decimals, network_id, community_id FROM tokens WHERE community_id IS NULL OR community_id = ''"
+		query = "SELECT address, name, symbol, decimals, network_id, community_id, 0 FROM tokens WHERE community_id IS NULL OR community_id = ''"
+		args = nil
 	}
 
-	rows, err := tm.walletDB.Query(query)
+	rows, err := tm.walletDB.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +110,8 @@ func (tm *Manager) getDiscoveredTokens(onlyCommunityCustoms bool) ([]*tokentypes
 			Token: &types.Token{},
 		}
 		var communityIDDB sql.NullString
-		err := rows.Scan(&token.Address, &token.Name, &token.Symbol, &token.Decimals, &token.ChainID, &communityIDDB)
+		var state claimState
+		err := rows.Scan(&token.Address, &token.Name, &token.Symbol, &token.Decimals, &token.ChainID, &communityIDDB, &state)
 		if err != nil {
 			return nil, err
 		}
@@ -124,11 +126,14 @@ func (tm *Manager) getDiscoveredTokens(onlyCommunityCustoms bool) ([]*tokentypes
 				token.PrivilegesLevel = &privilegesLevel
 			}
 
-			if tm.communityTokenImageBuilder != nil {
-				token.LogoURI = tm.communityTokenImageBuilder.MakeCommunityTokenImagesURL(token.CommunityData.ID, token.ChainID, token.Symbol)
-			}
+			// Nothing of an unknown community may be shown as if it were known.
+			if state != claimUnknown {
+				if tm.communityTokenImageBuilder != nil {
+					token.LogoURI = tm.communityTokenImageBuilder.MakeCommunityTokenImagesURL(token.CommunityData.ID, token.ChainID, token.Symbol)
+				}
 
-			_ = tm.fillCommunityData(token)
+				_ = tm.fillCommunityData(token)
+			}
 		}
 		result = append(result, token)
 	}
@@ -210,16 +215,14 @@ func (tm *Manager) UpsertCustom(token tokentypes.Token) error {
 		return fmt.Errorf("custom token is nil")
 	}
 	if token.CommunityData != nil && token.CommunityData.ID != "" {
-		return tm.tokensManager.DeleteCustom(context.Background(), token.Key(), func(ctx context.Context) error {
-			return upsertCustomSQL(ctx, tm.walletDB, token)
-		})
+		return tm.saveCommunityToken(context.Background(), token, claimVerified, true)
 	}
 	return tm.tokensManager.UpsertCustom(context.Background(), token.Token, func(ctx context.Context, row *types.Token) error {
 		return upsertCustomSQL(ctx, tm.walletDB, tokentypes.Token{Token: row, CommunityData: token.CommunityData})
 	})
 }
 
-func upsertCustomSQL(ctx context.Context, db *sql.DB, token tokentypes.Token) error {
+func upsertCustomSQL(ctx context.Context, db sqlExecer, token tokentypes.Token) error {
 	var communityID any
 	if token.CommunityData != nil && token.CommunityData.ID != "" {
 		communityID = token.CommunityData.ID

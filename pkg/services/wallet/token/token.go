@@ -30,6 +30,7 @@ import (
 	"github.com/status-im/status-go/internal/contracts/snt"
 	"github.com/status-im/status-go/internal/db/multiaccounts/accounts"
 	"github.com/status-im/status-go/internal/db/multiaccounts/settings"
+	"github.com/status-im/status-go/internal/healthmanager/provider_errors"
 	"github.com/status-im/status-go/internal/logutils"
 	"github.com/status-im/status-go/internal/panics"
 	"github.com/status-im/status-go/internal/pausable"
@@ -91,6 +92,8 @@ type Manager struct {
 	accountsDB                 *accounts.Database
 	accountsPublisher          *pubsub.Publisher
 	tokenBalancesStorage       balanceStorage
+	// readContractMetadata reads the name, symbol and decimals of a community token from its contract.
+	readContractMetadata func(ctx context.Context, chainID uint64, address common.Address) (*tokentypes.Token, error)
 
 	tokensManager *tklmanager.Manager
 
@@ -145,6 +148,7 @@ func NewTokenManager(
 		accountsDB:                 accountsDB,
 		tokenBalancesStorage:       balanceStorage{walletDB: walletDB},
 	}
+	manager.readContractMetadata = manager.readCommunityTokenMetadata
 
 	enabledChains, err := getEnabledChains(networkManager)
 	if err != nil {
@@ -860,6 +864,19 @@ func (tm *Manager) FindOrCreateTokenByAddress(ctx context.Context, chainID uint6
 		return token, nil
 	}
 
+	claim, found, err := tm.communityClaim(ctx, chainID, address)
+	if err != nil {
+		return nil, err
+	}
+	if found && claim.communityID != "" {
+		// The community it names is not verified, or the claim is false.
+		token, err = tm.storedToken(ctx, chainID, address)
+		if token != nil || err != nil {
+			return token, err
+		}
+		return tm.readContractMetadata(ctx, chainID, address)
+	}
+
 	// Not found among known tokens, discover it and insert it into the `tokens` table
 	token, err = tm.DiscoverToken(ctx, chainID, address)
 	if err != nil {
@@ -938,6 +955,10 @@ func (tm *Manager) FindSNT(chainID uint64) (*tokentypes.Token, error) {
 }
 
 func (tm *Manager) DiscoverToken(ctx context.Context, chainID uint64, address common.Address) (*tokentypes.Token, error) {
+	return tm.discoverToken(ctx, chainID, address, true)
+}
+
+func (tm *Manager) discoverToken(ctx context.Context, chainID uint64, address common.Address, needsDecimals bool) (*tokentypes.Token, error) {
 	caller, err := tm.ContractMaker.NewERC20(chainID, address)
 	if err != nil {
 		return nil, err
@@ -960,7 +981,7 @@ func (tm *Manager) DiscoverToken(ctx context.Context, chainID uint64, address co
 	decimal, err := caller.Decimals(&bind.CallOpts{
 		Context: ctx,
 	})
-	if err != nil {
+	if err != nil && (needsDecimals || !provider_errors.IsRevertError(err)) {
 		return nil, err
 	}
 
@@ -973,6 +994,12 @@ func (tm *Manager) DiscoverToken(ctx context.Context, chainID uint64, address co
 			ChainID:  chainID,
 		},
 	}, nil
+}
+
+// readCommunityTokenMetadata is DiscoverToken for community tokens, which can be
+// ERC721: those have no decimals.
+func (tm *Manager) readCommunityTokenMetadata(ctx context.Context, chainID uint64, address common.Address) (*tokentypes.Token, error) {
+	return tm.discoverToken(ctx, chainID, address, false)
 }
 
 func (tm *Manager) GetPreviouslyOwnedTokens() (map[common.Address][]*tokentypes.Token, error) {
