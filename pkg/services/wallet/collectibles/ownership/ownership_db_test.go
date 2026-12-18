@@ -548,3 +548,29 @@ func TestUpdateAndUpsertUnderConcurrentReads(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ids, 40)
 }
+
+func TestOwnedContracts(t *testing.T) {
+	oDB, cleanDB := setupOwnershipDBTest(t)
+	defer cleanDB()
+	chainID := w_common.ChainID(10)
+	owner, other := common.Address{0x1}, common.Address{0x2}
+	contractA, contractB := common.Address{0xa}, common.Address{0xb}
+	collectible := func(contract common.Address, id int64) thirdparty.CollectibleIDBalance {
+		return thirdparty.CollectibleIDBalance{
+			ID:      thirdparty.CollectibleUniqueID{ContractID: thirdparty.ContractID{ChainID: chainID, Address: contract}, TokenID: &bigint.BigInt{Int: big.NewInt(id)}},
+			Balance: &bigint.BigInt{Int: big.NewInt(1)},
+		}
+	}
+	_, _, _, err := oDB.Update(chainID, owner, []thirdparty.CollectibleIDBalance{collectible(contractA, 1), collectible(contractA, 2), collectible(contractB, 1)}, 1)
+	require.NoError(t, err)
+	_, _, _, err = oDB.Update(chainID, other, []thirdparty.CollectibleIDBalance{collectible(common.Address{0xc}, 1)}, 1)
+	require.NoError(t, err)
+
+	contracts, err := oDB.OwnedContracts(chainID, owner)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []common.Address{contractA, contractB}, contracts)
+
+	contracts, err = oDB.OwnedContracts(w_common.ChainID(1), owner)
+	require.NoError(t, err)
+	require.Empty(t, contracts)
+}

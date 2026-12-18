@@ -2,6 +2,7 @@ package communityassets
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,11 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
-	"github.com/status-im/status-go/internal/db/walletdb"
-	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/params"
 	"github.com/status-im/status-go/pkg/services/wallet/activityfetcher"
-	"github.com/status-im/status-go/pkg/services/wallet/thirdparty/activity/alchemy"
+	"github.com/status-im/status-go/pkg/services/wallet/collectibles"
+	"github.com/status-im/status-go/pkg/services/wallet/thirdparty"
 	"github.com/status-im/status-go/pkg/services/wallet/token"
 	types "github.com/status-im/status-go/pkg/services/wallet/token/tokenlist"
 	tokentypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
@@ -166,32 +166,16 @@ func (f *fakeClaims) CommunityOf(_ context.Context, _ uint64, contract common.Ad
 	return f.communities[contract], nil
 }
 
-type fakeTransfers struct {
-	contracts map[uint64][]common.Address
-	count     int
+// fakeHoldings serves the tokens held on each network.
+type fakeHoldings struct {
+	held  map[uint64][]common.Address
+	err   error
+	asked int
 }
 
-func (f *fakeTransfers) StoredTokenContracts(context.Context) (map[uint64][]common.Address, error) {
-	return f.contracts, nil
-}
-
-func (f *fakeTransfers) StoredTransferCount(context.Context, uint64, common.Address) (int, error) {
-	return f.count, nil
-}
-
-// fakeHistory serves one page per block asked for.
-type fakeHistory struct {
-	pages map[uint64]*alchemy.ReceivedTokensPage
-	asked []uint64
-}
-
-func (f *fakeHistory) FetchReceivedTokens(_ context.Context, _ uint64, _ common.Address, toBlock uint64) (*alchemy.ReceivedTokensPage, error) {
-	f.asked = append(f.asked, toBlock)
-	page := f.pages[toBlock]
-	if page == nil {
-		return nil, errOffline
-	}
-	return page, nil
+func (f *fakeHoldings) HeldTokenContracts(_ context.Context, chainID uint64, _ common.Address) ([]common.Address, error) {
+	f.asked++
+	return f.held[chainID], f.err
 }
 
 type fakeNetworks struct{}
@@ -208,12 +192,11 @@ func (fakeAccounts) GetWalletAddresses() ([]cryptotypes.Address, error) {
 
 type env struct {
 	*Service
-	next      time.Time
-	tokens    *fakeTokens
-	lookup    *fakeLookup
-	claims    *fakeClaims
-	transfers *fakeTransfers
-	history   *fakeHistory
+	next     time.Time
+	tokens   *fakeTokens
+	lookup   *fakeLookup
+	claims   *fakeClaims
+	holdings *fakeHoldings
 }
 
 func (e *env) run(ctx context.Context) error {
@@ -229,21 +212,16 @@ func (e *env) requireNextIn(t *testing.T, delay time.Duration) {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	db, err := testutils.SetupTestMemorySQLDB(walletdb.DbInitializer{})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	e := &env{
-		tokens:    &fakeTokens{claims: make(map[common.Address]string), settled: make(map[common.Address]string), failedReads: make(map[common.Address]int)},
-		lookup:    &fakeLookup{},
-		claims:    &fakeClaims{communities: map[common.Address]string{assetA.Address: community, assetB.Address: community}, failing: make(map[common.Address]bool), unreadable: make(map[common.Address]bool)},
-		transfers: &fakeTransfers{contracts: map[uint64][]common.Address{chain: {assetA.Address}}, count: 1},
-		history:   &fakeHistory{},
+		tokens:   &fakeTokens{claims: make(map[common.Address]string), settled: make(map[common.Address]string), failedReads: make(map[common.Address]int)},
+		lookup:   &fakeLookup{},
+		claims:   &fakeClaims{communities: map[common.Address]string{assetA.Address: community, assetB.Address: community}, failing: make(map[common.Address]bool), unreadable: make(map[common.Address]bool)},
+		holdings: &fakeHoldings{held: map[uint64][]common.Address{chain: {assetA.Address}}},
 	}
 	e.Service = NewService(Config{
-		Tokens: e.tokens, Claims: e.claims, StoredTransfers: e.transfers, History: e.history,
-		Scans: NewScanStore(db), Networks: fakeNetworks{}, Accounts: fakeAccounts{}, Feed: &event.Feed{},
+		Tokens: e.tokens, Claims: e.claims, Holdings: e.holdings,
+		Networks: fakeNetworks{}, Accounts: fakeAccounts{}, Feed: &event.Feed{},
 	})
-	e.pageGap = 0
 	e.SetCommunityLookup(e.lookup)
 	return e
 }
@@ -339,8 +317,8 @@ func TestNoLookupYet(t *testing.T) {
 func TestUnreadableContractDoesNotHoldBackOthers(t *testing.T) {
 	e := newEnv(t)
 	noCommunity := common.Address{0xc}
-	e.transfers.contracts[chain] = []common.Address{assetB.Address, noCommunity, assetA.Address}
-	e.transfers.contracts[999] = []common.Address{{0xd}} // not an active network
+	e.holdings.held[chain] = []common.Address{assetB.Address, noCommunity, assetA.Address}
+	e.holdings.held[999] = []common.Address{{0xd}} // not an active network
 	e.claims.failing[assetB.Address] = true
 	e.lookup.stored = lookupResult{listed: []tokentypes.CommunityAsset{assetA}, found: true}
 
@@ -353,7 +331,7 @@ func TestUnreadableContractDoesNotHoldBackOthers(t *testing.T) {
 
 func TestListedContractIsAskedForItsCommunity(t *testing.T) {
 	e := newEnv(t)
-	e.transfers.contracts = nil
+	e.holdings.held = nil
 	later, inactive := common.Address{0xc}, common.Address{0xd}
 	e.tokens.unconfirmed = []token.UnconfirmedContract{
 		{ChainAddress: types.ChainAddress{ChainID: chain, Address: assetB.Address}},
@@ -364,139 +342,6 @@ func TestListedContractIsAskedForItsCommunity(t *testing.T) {
 	require.Equal(t, 1, e.claims.reads)
 	e.requireNextIn(t, time.Hour)
 	require.Equal(t, community, e.tokens.claims[assetB.Address])
-}
-
-func TestOlderHistoryIsSearchedOnceAndResumed(t *testing.T) {
-	e := newEnv(t)
-	e.transfers.contracts = nil
-	e.transfers.count = alchemy.MaxAssetTransfersCount
-	e.lookup.stored = lookupResult{listed: []tokentypes.CommunityAsset{assetA, assetB}, found: true}
-	e.history.pages = map[uint64]*alchemy.ReceivedTokensPage{
-		0: {Contracts: []common.Address{assetA.Address}, NextBlock: 50},
-	}
-
-	require.ErrorIs(t, e.run(context.Background()), errOffline)
-	require.Equal(t, []uint64{0, 50}, e.history.asked)
-	require.Equal(t, "verified", e.tokens.settled[assetA.Address])
-
-	e.history.pages[50] = &alchemy.ReceivedTokensPage{Contracts: []common.Address{assetB.Address}, Last: true}
-	require.NoError(t, e.run(context.Background()))
-	require.Equal(t, []uint64{0, 50, 50}, e.history.asked)
-	require.Equal(t, "verified", e.tokens.settled[assetB.Address])
-
-	require.NoError(t, e.run(context.Background()))
-	require.Len(t, e.history.asked, 3)
-}
-
-// A spam contract without code, or one no provider can run, gives no answer ever.
-func TestUnreadableContractDoesNotStopTheHistory(t *testing.T) {
-	for name, reached := range map[string]bool{"no answer": true, "not reached": false} {
-		t.Run(name, func(t *testing.T) {
-			e := newEnv(t)
-			e.transfers.contracts = nil
-			e.transfers.count = alchemy.MaxAssetTransfersCount
-			e.claims.unreadable[assetA.Address] = reached
-			e.claims.failing[assetA.Address] = !reached
-			e.lookup.stored = lookupResult{listed: []tokentypes.CommunityAsset{assetA, assetB}, found: true}
-			e.history.pages = map[uint64]*alchemy.ReceivedTokensPage{
-				0:  {Contracts: []common.Address{assetA.Address}, NextBlock: 50},
-				50: {Contracts: []common.Address{assetB.Address}, Last: true},
-			}
-
-			err := e.run(context.Background())
-			require.Equal(t, reached, err == nil)
-			if reached {
-				e.requireNextIn(t, 2*time.Hour)
-			}
-			require.Equal(t, []uint64{0, 50}, e.history.asked)
-			require.Equal(t, "verified", e.tokens.settled[assetB.Address])
-			require.Equal(t, map[bool]int{true: 1}[reached], e.tokens.failedReads[assetA.Address])
-
-			e.claims.failing[assetA.Address], e.claims.unreadable[assetA.Address] = false, false
-			e.tokens.unconfirmed[0].ReadAfter = time.Time{}
-			require.NoError(t, e.run(context.Background()))
-			require.Len(t, e.history.asked, 2)
-			require.Equal(t, "verified", e.tokens.settled[assetA.Address])
-		})
-	}
-}
-
-// A later fetch stores the newest transfers only. The fetch is not repeated, so
-// the app may be closed before the others are searched.
-func TestSkippedTransfersAreSearched(t *testing.T) {
-	e := newEnv(t)
-	e.startDelay = time.Hour
-	e.transfers.contracts = nil
-	e.lookup.stored = lookupResult{listed: []tokentypes.CommunityAsset{assetA, assetB}, found: true}
-	require.NoError(t, e.run(context.Background()))
-	require.Empty(t, e.history.asked, "the stored transfers are the whole history")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	e.Start(ctx)
-	e.Feed.Send(walletevent.Event{
-		Type: activityfetcher.EventActivityTransfersSkipped, ChainID: chain, Accounts: []common.Address{account},
-		EventParams: activityfetcher.SkippedTransfers{FromBlock: 40, ToBlock: 100},
-	})
-	require.Eventually(t, func() bool {
-		scans, err := e.Scans.unfinished(context.Background(), chain, account)
-		return err == nil && len(scans) == 1
-	}, 5*time.Second, time.Millisecond)
-	cancel()
-
-	restarted := NewService(e.Config)
-	restarted.SetCommunityLookup(e.lookup)
-	restarted.pageGap = 0
-	e.Service = restarted
-	e.history.pages = map[uint64]*alchemy.ReceivedTokensPage{
-		100: {Contracts: []common.Address{assetA.Address}, NextBlock: 60},
-		60:  {Contracts: []common.Address{assetB.Address}, NextBlock: 39},
-	}
-	require.NoError(t, e.run(context.Background()))
-	require.Equal(t, []uint64{100, 60}, e.history.asked, "older blocks were searched before")
-	require.Equal(t, map[common.Address]string{assetA.Address: "verified", assetB.Address: "verified"}, e.tokens.settled)
-
-	require.NoError(t, e.run(context.Background()))
-	require.Len(t, e.history.asked, 2)
-}
-
-func TestReceivedTokensAreVerifiedDuringALongSearch(t *testing.T) {
-	e := newEnv(t)
-	e.transfers.contracts = nil
-	e.transfers.count = alchemy.MaxAssetTransfersCount
-	e.lookup.stored = lookupResult{listed: []tokentypes.CommunityAsset{assetA, assetB}, found: true}
-	e.history.pages = map[uint64]*alchemy.ReceivedTokensPage{0: {Contracts: []common.Address{assetA.Address}, NextBlock: 1000}}
-	for block := uint64(1000); block > 1000-2*pagesPerBatch; block-- {
-		e.history.pages[block] = &alchemy.ReceivedTokensPage{NextBlock: block - 1}
-	}
-	last := uint64(1000 - 2*pagesPerBatch)
-	e.history.pages[last] = &alchemy.ReceivedTokensPage{Contracts: []common.Address{assetB.Address}, Last: true}
-	e.claims.onRead = func() {
-		if len(e.history.asked) > pagesPerBatch {
-			require.Equal(t, "verified", e.tokens.settled[assetA.Address])
-		}
-	}
-
-	require.NoError(t, e.run(context.Background()))
-	require.Len(t, e.history.asked, 2*pagesPerBatch+2)
-	require.Equal(t, 2, e.claims.reads)
-	require.Equal(t, "verified", e.tokens.settled[assetB.Address])
-}
-
-func TestLongSearchAsksStoreNodesForFewCommunities(t *testing.T) {
-	e := newEnv(t)
-	e.transfers.count = alchemy.MaxAssetTransfersCount
-	e.history.pages = map[uint64]*alchemy.ReceivedTokensPage{0: {NextBlock: 1000}}
-	for block := uint64(1000); block > 1000-3*pagesPerBatch; block-- {
-		e.history.pages[block] = &alchemy.ReceivedTokensPage{NextBlock: block - 1}
-	}
-	e.history.pages[1000-3*pagesPerBatch] = &alchemy.ReceivedTokensPage{Last: true}
-	for i := 0; i < 5*maxFetchesPerRun; i++ {
-		e.tokens.communities = append(e.tokens.communities, token.CommunityClaims{CommunityID: fmt.Sprint(i)})
-	}
-
-	require.NoError(t, e.run(context.Background()))
-	require.Equal(t, maxFetchesPerRun, e.lookup.fetches)
-	e.requireNextIn(t, minRetryDelay)
 }
 
 // Nothing is learned about a community while store nodes can't be asked.
@@ -525,7 +370,7 @@ func TestUnreachableNetworkIsLeftForLater(t *testing.T) {
 		contracts = append(contracts, contract)
 		e.claims.failing[contract] = true
 	}
-	e.transfers.contracts[chain] = contracts
+	e.holdings.held[chain] = contracts
 
 	require.ErrorIs(t, e.run(context.Background()), errOffline)
 	require.Equal(t, maxUnreached, e.claims.reads)
@@ -534,16 +379,6 @@ func TestUnreachableNetworkIsLeftForLater(t *testing.T) {
 	e.claims.failing = nil
 	require.NoError(t, e.run(context.Background()))
 	require.Empty(t, e.tokens.unconfirmed)
-}
-
-func TestShortHistoryIsNotSearched(t *testing.T) {
-	e := newEnv(t)
-	for _, count := range []int{0, 1, alchemy.MaxAssetTransfersCount} {
-		e.transfers.count = count
-		require.NoError(t, e.run(context.Background()), count)
-	}
-	// The first fetch brought all of it: what is stored later came with later fetches.
-	require.Empty(t, e.history.asked)
 }
 
 func TestStartRunsOnClaimedTokens(t *testing.T) {
@@ -565,9 +400,9 @@ func TestStartRunsOnClaimedTokens(t *testing.T) {
 
 func TestStoppedRunKeepsTheClaimsItRead(t *testing.T) {
 	e := newEnv(t)
-	e.transfers.contracts[chain] = nil
+	e.holdings.held[chain] = nil
 	for i := byte(1); i <= 2*claimsPerSave; i++ {
-		e.transfers.contracts[chain] = append(e.transfers.contracts[chain], common.Address{i})
+		e.holdings.held[chain] = append(e.holdings.held[chain], common.Address{i})
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e.claims.onRead = func() {
@@ -577,4 +412,86 @@ func TestStoppedRunKeepsTheClaimsItRead(t *testing.T) {
 	}
 	require.ErrorIs(t, e.run(ctx), context.Canceled)
 	require.Len(t, e.tokens.claims, claimsPerSave)
+}
+
+func TestHeldTokensAreAskedForAgainAfterNewTransfers(t *testing.T) {
+	e := newEnv(t)
+	e.startDelay, e.eventDelay = time.Hour, 0
+	ran := make(chan struct{}, 10)
+	e.afterRun = func() { ran <- struct{}{} }
+	e.lookup.stored = lookupResult{listed: []tokentypes.CommunityAsset{assetA, assetB}, found: true}
+
+	require.NoError(t, e.run(context.Background()))
+	require.NoError(t, e.run(context.Background()))
+	require.Equal(t, 1, e.holdings.asked)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.Start(ctx)
+	e.holdings.held[chain] = append(e.holdings.held[chain], assetB.Address)
+	for _, ev := range []walletevent.Event{
+		{Type: activityfetcher.EventActivityNewTransfersDetected, ChainID: 999, Accounts: []common.Address{account}},
+		{Type: activityfetcher.EventActivityNewTransfersDetected, ChainID: chain, Accounts: []common.Address{{0x2}}},
+		{Type: activityfetcher.EventActivityNewTransfersDetected, ChainID: chain, Accounts: []common.Address{account}},
+	} {
+		e.Feed.Send(ev)
+	}
+	select {
+	case <-ran:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "new transfers were not looked at")
+	}
+	cancel()
+	require.Eventually(t, func() bool { return e.runMu.TryLock() }, 5*time.Second, time.Millisecond)
+	e.runMu.Unlock()
+	require.Equal(t, 2, e.holdings.asked)
+	require.Equal(t, "verified", e.tokens.settled[assetB.Address])
+}
+
+func TestHoldingsAreAskedForUntilTheyAreRead(t *testing.T) {
+	e := newEnv(t)
+	e.holdings.err = errOffline
+	require.ErrorIs(t, e.run(context.Background()), errOffline)
+	require.Zero(t, e.claims.reads)
+
+	e.holdings.err = nil
+	require.NoError(t, e.run(context.Background()))
+	require.Equal(t, 1, e.claims.reads)
+	require.NoError(t, e.run(context.Background()))
+	require.Equal(t, 2, e.holdings.asked)
+}
+
+func TestHeldTokensAreAskedForAgainAfterNewCollectibles(t *testing.T) {
+	added, err := json.Marshal(collectibles.OwnershipUpdateMessage{Added: []thirdparty.CollectibleUniqueID{{}}})
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		message string
+		asked   int
+	}{
+		"added":     {message: string(added), asked: 2},
+		"unchanged": {message: `{}`, asked: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.startDelay, e.eventDelay = time.Hour, 0
+			ran := make(chan struct{}, 10)
+			e.afterRun = func() { ran <- struct{}{} }
+			require.NoError(t, e.run(context.Background()))
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			e.Start(ctx)
+			e.Feed.Send(walletevent.Event{Type: collectibles.EventCollectiblesOwnershipUpdateFinished, ChainID: chain, Accounts: []common.Address{account}, Message: tc.message})
+			e.Feed.Send(walletevent.Event{Type: walletevent.EventCommunityAssetClaimed})
+			select {
+			case <-ran:
+			case <-time.After(5 * time.Second):
+				require.Fail(t, "no run")
+			}
+			cancel()
+			require.Eventually(t, func() bool { return e.runMu.TryLock() }, 5*time.Second, time.Millisecond)
+			e.runMu.Unlock()
+			require.Equal(t, tc.asked, e.holdings.asked)
+		})
+	}
 }

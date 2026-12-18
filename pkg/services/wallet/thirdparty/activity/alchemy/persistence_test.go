@@ -117,30 +117,3 @@ func TestSaveTransfers(t *testing.T) {
 		})
 	}
 }
-
-func TestStoredTokenContracts(t *testing.T) {
-	var transfers []alchemy.Transfer
-	require.NoError(t, json.Unmarshal([]byte(jsonTransfers), &transfers))
-	walletDB, err := testutils.SetupTestMemorySQLDB(walletdb.DbInitializer{})
-	require.NoError(t, err)
-	defer walletDB.Close()
-	p := alchemy.NewPersistence(walletDB)
-	account := common.Address{0x1}
-	collectible := common.HexToAddress("0x21f6f5cb75e81e5104d890d750270ed6538c50cb")
-	received := transfers[1]
-	received.Category = alchemy.TransferCategoryErc721
-	received.RawContract.Address = &collectible
-	require.NoError(t, p.SaveTransfers(append(transfers, transfers[0], transfers[1], received), 1, account))
-
-	contracts, err := p.StoredTokenContracts(context.Background())
-	require.NoError(t, err)
-	require.Len(t, contracts, 1)
-	require.ElementsMatch(t, []common.Address{common.HexToAddress("0x744d70fdbe2ba4cf95131626614a1763df805b9e"), collectible}, contracts[1])
-
-	count, err := p.StoredTransferCount(context.Background(), 1, account)
-	require.NoError(t, err)
-	require.Equal(t, 5, count)
-	count, err = p.StoredTransferCount(context.Background(), 10, account)
-	require.NoError(t, err)
-	require.Zero(t, count)
-}

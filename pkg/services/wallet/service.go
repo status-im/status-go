@@ -364,14 +364,12 @@ func NewService(
 	activityFetcherService := activityfetcher.NewService(activityFetcherManager, rpcClient.GetNetworkManager(), accountsDB, accountsPublisher, rpcClient, feed, multistandardBalanceController.GetPublisher(), transferDetectorController.GetPublisher(), NewTransferDetectionKnownTokensProvider(tokenManager))
 
 	communityAssets := communityassets.NewService(communityassets.Config{
-		Tokens:          tokenManager,
-		Claims:          communityassets.NewContractClaimReader(rpcClient),
-		StoredTransfers: alchemyFetcherDb,
-		History:         alchemyFetcherClient,
-		Scans:           communityassets.NewScanStore(db),
-		Networks:        rpcClient.GetNetworkManager(),
-		Accounts:        accountsDB,
-		Feed:            feed,
+		Tokens:   tokenManager,
+		Claims:   communityassets.NewContractClaimReader(rpcClient),
+		Holdings: communityassets.HeldTokens{ERC20: alchemyFetcherClient, ERC721: ownership.NewOwnershipDB(db)},
+		Networks: rpcClient.GetNetworkManager(),
+		Accounts: accountsDB,
+		Feed:     feed,
 	})
 
 	return &Service{

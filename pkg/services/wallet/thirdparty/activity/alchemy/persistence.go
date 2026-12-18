@@ -107,36 +107,6 @@ func (p *Persistence) GetLastFetchedBlockAndTimestamp(ctx context.Context, chain
 	return &lastFetchedBlock, &lastFetchedTimestamp, nil
 }
 
-// StoredTokenContracts returns the contracts of the stored ERC20 and ERC721 transfers by chain.
-func (p *Persistence) StoredTokenContracts(ctx context.Context) (map[uint64][]common.Address, error) {
-	rows, err := p.db.QueryContext(ctx, `
-		SELECT DISTINCT chain_id, json_extract(transfer, '$.rawContract.address') AS contract
-		FROM fetched_alchemy_transfers
-		WHERE json_extract(transfer, '$.category') IN (?, ?) AND contract IS NOT NULL`, string(TransferCategoryErc20), string(TransferCategoryErc721))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	contracts := make(map[uint64][]common.Address)
-	for rows.Next() {
-		var chainID uint64
-		var contract string
-		if err := rows.Scan(&chainID, &contract); err != nil {
-			return nil, err
-		}
-		contracts[chainID] = append(contracts[chainID], common.HexToAddress(contract))
-	}
-	return contracts, rows.Err()
-}
-
-// StoredTransferCount returns how many transfers are stored for the address.
-func (p *Persistence) StoredTransferCount(ctx context.Context, chainID uint64, address common.Address) (int, error) {
-	var count int
-	err := p.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM fetched_alchemy_transfers WHERE chain_id = ? AND address = ?`, chainID, address).Scan(&count)
-	return count, err
-}
-
 func (p *Persistence) ClearAll(ctx context.Context) error {
 	_, err := p.db.ExecContext(ctx, "DELETE FROM fetched_alchemy_transfers")
 	return err

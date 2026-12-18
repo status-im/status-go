@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -12,78 +13,60 @@ import (
 	"github.com/status-im/status-go/internal/rpc/chain/ethclient"
 )
 
-type fakeEthClient struct {
+// fakeBalancesClient serves pages of token balances, one per page key.
+type fakeBalancesClient struct {
 	ethclient.EthClientInterface
-	response string
-	err      error
-	params   GetAssetTransfersParams
+	pages  map[string]string
+	err    error
+	method string
+	calls  int
 }
 
-func (c *fakeEthClient) EthClient(uint64) (ethclient.EthClientInterface, error) {
+func (c *fakeBalancesClient) EthClient(uint64) (ethclient.EthClientInterface, error) {
 	return c, nil
 }
 
-func (c *fakeEthClient) CallContext(_ context.Context, result interface{}, _ string, args ...interface{}) error {
-	c.params = args[0].(GetAssetTransfersParams)
+func (c *fakeBalancesClient) CallContext(_ context.Context, result interface{}, method string, args ...interface{}) error {
+	c.method = method
+	c.calls++
 	if c.err != nil {
 		return c.err
 	}
-	return json.Unmarshal([]byte(c.response), result)
+	options := args[2].(tokenBalancesOptions)
+	return json.Unmarshal([]byte(c.pages[options.PageKey]), result)
 }
 
-func TestCursorRoundTrip(t *testing.T) {
-	for _, want := range []struct {
-		outgoing     string
-		outgoingDone bool
-		incoming     string
-		incomingDone bool
-	}{
-		{"out-key", false, "in-key", false},
-		{"", true, "in-key", false},
-		{"out-key", false, "", true},
-	} {
-		outgoing, outgoingDone, incoming, incomingDone, err := decodeCursor(encodeCursor(want.outgoing, want.outgoingDone, want.incoming, want.incomingDone))
-		require.NoError(t, err)
-		require.Equal(t, want.outgoing, outgoing)
-		require.Equal(t, want.outgoingDone, outgoingDone)
-		require.Equal(t, want.incoming, incoming)
-		require.Equal(t, want.incomingDone, incomingDone)
-	}
-	_, _, _, _, err := decodeCursor("broken")
-	require.Error(t, err)
-}
+func TestFetchHeldTokens(t *testing.T) {
+	held, sentAway, failed, next := common.Address{0xa}, common.Address{0xb}, common.Address{0xc}, common.Address{0xd}
+	client := &fakeBalancesClient{pages: map[string]string{
+		"": `{"pageKey":"2","tokenBalances":[
+			{"contractAddress":"` + held.Hex() + `","tokenBalance":"0x0000000000000000000000000000000000000000000000000000000000000005"},
+			{"contractAddress":"` + sentAway.Hex() + `","tokenBalance":"0x0000000000000000000000000000000000000000000000000000000000000000"},
+			{"contractAddress":"` + failed.Hex() + `","tokenBalance":null,"error":"failed"}]}`,
+		"2": `{"tokenBalances":[{"contractAddress":"` + next.Hex() + `","tokenBalance":"0x1"}]}`,
+	}}
 
-func TestFetchReceivedTokens(t *testing.T) {
-	account := common.Address{0x1}
-	tokenA, tokenB := common.Address{0xa}, common.Address{0xb}
-	client := &fakeEthClient{response: `{"pageKey":"more","transfers":[
-		{"category":"erc20","blockNum":"0x30","rawContract":{"address":"` + tokenA.Hex() + `"}},
-		{"category":"erc721","blockNum":"0x20","rawContract":{"address":"` + tokenB.Hex() + `"}},
-		{"category":"erc20","blockNum":"0x20","rawContract":{"address":"` + tokenA.Hex() + `"}}]}`}
-
-	page, err := NewClient(client).FetchReceivedTokens(context.Background(), 1, account, 0x40)
+	contracts, err := NewClient(client).FetchHeldTokens(context.Background(), 1, common.Address{0x1})
 	require.NoError(t, err)
-	require.ElementsMatch(t, []common.Address{tokenA, tokenB}, page.Contracts)
-	require.Equal(t, uint64(0x20), page.NextBlock)
-	require.False(t, page.Last)
-	require.Equal(t, account, *client.params.ToAddress)
-	require.Nil(t, client.params.FromAddress)
-	require.Equal(t, int64(0x40), client.params.ToBlock.Int64())
-	require.Equal(t, []TransferCategory{TransferCategoryErc20, TransferCategoryErc721}, client.params.Category)
-	require.Equal(t, TransferOrderNewToOld, client.params.Order)
-
-	// A page within one block must not be asked for again.
-	page, err = NewClient(client).FetchReceivedTokens(context.Background(), 1, account, 0x20)
-	require.NoError(t, err)
-	require.Equal(t, uint64(0x1f), page.NextBlock)
-
-	client.response = `{"transfers":[]}`
-	page, err = NewClient(client).FetchReceivedTokens(context.Background(), 1, account, 0)
-	require.NoError(t, err)
-	require.True(t, page.Last)
-	require.Nil(t, client.params.ToBlock)
+	require.Equal(t, []common.Address{held, next}, contracts)
+	require.Equal(t, getTokenBalancesMethod, client.method)
 
 	client.err = errors.New("offline")
-	_, err = NewClient(client).FetchReceivedTokens(context.Background(), 1, account, 0)
+	_, err = NewClient(client).FetchHeldTokens(context.Background(), 1, common.Address{0x1})
 	require.Error(t, err)
+}
+
+func TestFetchHeldTokensReadsAtMostMaxPages(t *testing.T) {
+	client := &fakeBalancesClient{pages: make(map[string]string)}
+	for page := 0; page <= maxTokenBalancesPages; page++ {
+		key := ""
+		if page > 0 {
+			key = fmt.Sprint(page)
+		}
+		client.pages[key] = fmt.Sprintf(`{"pageKey":"%d","tokenBalances":[{"contractAddress":"%s","tokenBalance":"0x1"}]}`, page+1, common.BigToAddress(common.Big1).Hex())
+	}
+	contracts, err := NewClient(client).FetchHeldTokens(context.Background(), 1, common.Address{0x1})
+	require.NoError(t, err)
+	require.Len(t, contracts, maxTokenBalancesPages)
+	require.Equal(t, maxTokenBalancesPages, client.calls)
 }

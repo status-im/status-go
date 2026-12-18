@@ -25,7 +25,6 @@ import (
 	"github.com/status-im/status-go/pkg/services/wallet/common"
 	"github.com/status-im/status-go/pkg/services/wallet/multistandardbalance"
 	"github.com/status-im/status-go/pkg/services/wallet/pendingtxtracker"
-	"github.com/status-im/status-go/pkg/services/wallet/thirdparty"
 	"github.com/status-im/status-go/pkg/services/wallet/transferdetector"
 	"github.com/status-im/status-go/pkg/services/wallet/walletevent"
 )
@@ -37,17 +36,7 @@ const activityFetchInterval = 10 * time.Minute
 const (
 	EventActivityFetchComplete        walletevent.EventType = "wallet-activity-fetch-complete"
 	EventActivityNewTransfersDetected walletevent.EventType = "wallet-activity-new-transfers-detected"
-	// EventActivityTransfersSkipped tells that a later fetch left out the older
-	// transfers of its blocks, given as SkippedTransfers.
-	EventActivityTransfersSkipped walletevent.EventType = walletevent.InternalEventTypePrefix + "wallet-activity-transfers-skipped"
 )
-
-// SkippedTransfers are the parameters of EventActivityTransfersSkipped: the
-// blocks of the fetch, both included.
-type SkippedTransfers struct {
-	FromBlock uint64
-	ToBlock   uint64
-}
 
 type fetcherID struct {
 	account gethcommon.Address
@@ -739,7 +728,7 @@ func (s *Service) fetchActivity(ctx context.Context, chainID uint64, account get
 		return err
 	}
 
-	container, fromBlock, err := s.activityFetcherManager.FetchActivity(ctx, chainID, account, currentBlock)
+	container, err := s.activityFetcherManager.FetchActivity(ctx, chainID, account, currentBlock)
 	if err != nil {
 		s.logger.Error("Failed to fetch activity", zap.Error(err))
 		return err
@@ -748,25 +737,17 @@ func (s *Service) fetchActivity(ctx context.Context, chainID uint64, account get
 		// at least one new transfer for detected, so trigger a balance refresh
 		s.emitNewTransfersDetected(chainID, account, len(container.Items))
 	}
-	if container.NextCursor != thirdparty.FetchFromStartCursor && fromBlock > 0 {
-		s.emit(EventActivityTransfersSkipped, chainID, account, SkippedTransfers{FromBlock: fromBlock, ToBlock: currentBlock})
-	}
 	return nil
 }
 
 func (s *Service) emitNewTransfersDetected(chainID uint64, account gethcommon.Address, count int) {
-	s.emit(EventActivityNewTransfersDetected, chainID, account, nil)
-}
-
-func (s *Service) emit(eventType walletevent.EventType, chainID uint64, account gethcommon.Address, params any) {
 	if s.eventFeed == nil {
 		return
 	}
 	s.eventFeed.Send(walletevent.Event{
-		Type:        eventType,
-		ChainID:     chainID,
-		Accounts:    []gethcommon.Address{account},
-		EventParams: params,
+		Type:     EventActivityNewTransfersDetected,
+		ChainID:  chainID,
+		Accounts: []gethcommon.Address{account},
 	})
 }
 
