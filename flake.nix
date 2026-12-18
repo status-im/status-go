@@ -35,7 +35,7 @@
     nim-sds.url = "git+https://github.com/logos-messaging/nim-sds?submodules=1&rev=2fa533d33f86ff50fcdf515383ca06abce6a1203&ref=refs/tags/v0.4.0";
     # nimble 0.20.1 in the nixpkgs above cannot resolve nim-sds through the bindings.
     nixpkgs-nimble.url = "github:NixOS/nixpkgs/34ab99075ac4f7e40cf037eef32cb1c360bb85e9";
-    logos-delivery.url = "git+https://github.com/logos-messaging/logos-delivery?submodules=1&rev=9b55b3c30a364cb6ba7791fa9de6614d9add9217";
+    logos-delivery.url = "git+https://github.com/logos-messaging/logos-delivery?submodules=1&rev=14730c0aa9822f9f346046fec3f0952f0a3b2c9d&ref=refs/tags/v0.42.0";
   };
 
   outputs = { self, nixpkgs, logos-storage-nim, nim-sds, nim-token-lists, nixpkgs-nimble, logos-delivery }:
