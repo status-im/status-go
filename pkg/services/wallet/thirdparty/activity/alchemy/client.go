@@ -9,7 +9,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	geth_rpc "github.com/ethereum/go-ethereum/rpc"
+	"go.uber.org/zap"
 
+	"github.com/status-im/status-go/internal/logutils"
 	"github.com/status-im/status-go/internal/rpc"
 	"github.com/status-im/status-go/pkg/services/wallet/connection"
 	"github.com/status-im/status-go/pkg/services/wallet/thirdparty"
@@ -235,9 +237,10 @@ func (c *Client) FetchHeldTokens(ctx context.Context, chainID uint64, account co
 			}
 		}
 		if response.PageKey == "" {
-			break
+			return held, nil
 		}
 		options.PageKey = response.PageKey
 	}
+	logutils.ZapLogger().Warn("held tokens left out", zap.Uint64("chainID", chainID), zap.Int("read", len(held)))
 	return held, nil
 }

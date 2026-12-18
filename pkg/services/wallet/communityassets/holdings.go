@@ -25,11 +25,12 @@ type HeldTokens struct {
 	ERC721 erc721Holdings
 }
 
+// HeldTokenContracts returns the tokens it could read, also when it returns an error.
 func (h HeldTokens) HeldTokenContracts(ctx context.Context, chainID uint64, account common.Address) ([]common.Address, error) {
-	held, err := h.ERC20.FetchHeldTokens(ctx, chainID, account)
-	if err != nil && !errors.Is(err, thirdparty.ErrChainIDNotSupported) {
-		return nil, err
+	held, erc20Err := h.ERC20.FetchHeldTokens(ctx, chainID, account)
+	if errors.Is(erc20Err, thirdparty.ErrChainIDNotSupported) {
+		erc20Err = nil
 	}
-	owned, err := h.ERC721.OwnedContracts(w_common.ChainID(chainID), account)
-	return append(held, owned...), err
+	owned, erc721Err := h.ERC721.OwnedContracts(w_common.ChainID(chainID), account)
+	return append(held, owned...), errors.Join(erc20Err, erc721Err)
 }

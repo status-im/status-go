@@ -70,7 +70,8 @@ type ClaimReader interface {
 	CommunityOf(ctx context.Context, chainID uint64, contract common.Address) (string, error)
 }
 
-// Holdings returns the contracts of the ERC20 and ERC721 tokens an account holds.
+// Holdings returns the contracts of the ERC20 and ERC721 tokens an account holds,
+// and those it could read when it returns an error.
 type Holdings interface {
 	HeldTokenContracts(ctx context.Context, chainID uint64, account common.Address) ([]common.Address, error)
 }
@@ -311,14 +312,11 @@ func (s *Service) readHeldContracts(ctx context.Context, chainIDs []uint64) erro
 			if !due {
 				continue
 			}
-			held, err := s.Holdings.HeldTokenContracts(ctx, chainID, h.account)
+			held, heldErr := s.Holdings.HeldTokenContracts(ctx, chainID, h.account)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
+			errs = append(errs, heldErr)
 			unclaimed, err := s.unclaimed(ctx, chainID, held)
 			if err != nil {
 				return err
@@ -328,7 +326,9 @@ func (s *Service) readHeldContracts(ctx context.Context, chainIDs []uint64) erro
 				return err
 			}
 			errs = append(errs, unreached)
-			s.holdingsRead(h, changes)
+			if heldErr == nil {
+				s.holdingsRead(h, changes)
+			}
 		}
 	}
 	return errors.Join(errs...)

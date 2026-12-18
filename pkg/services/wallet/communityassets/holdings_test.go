@@ -36,6 +36,7 @@ func TestHeldTokensOfBothStandards(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []common.Address{erc721}, held)
 
-	_, err = HeldTokens{ERC20: fakeERC20{err: errOffline}, ERC721: fakeERC721{erc721}}.HeldTokenContracts(context.Background(), chain, account)
+	held, err = HeldTokens{ERC20: fakeERC20{err: errOffline}, ERC721: fakeERC721{erc721}}.HeldTokenContracts(context.Background(), chain, account)
 	require.ErrorIs(t, err, errOffline)
+	require.Equal(t, []common.Address{erc721}, held)
 }

@@ -448,17 +448,18 @@ func TestHeldTokensAreAskedForAgainAfterNewTransfers(t *testing.T) {
 	require.Equal(t, "verified", e.tokens.settled[assetB.Address])
 }
 
+// What could be read is used, and the rest is asked for again.
 func TestHoldingsAreAskedForUntilTheyAreRead(t *testing.T) {
 	e := newEnv(t)
 	e.holdings.err = errOffline
 	require.ErrorIs(t, e.run(context.Background()), errOffline)
-	require.Zero(t, e.claims.reads)
+	require.Equal(t, 1, e.claims.reads)
 
 	e.holdings.err = nil
 	require.NoError(t, e.run(context.Background()))
-	require.Equal(t, 1, e.claims.reads)
 	require.NoError(t, e.run(context.Background()))
 	require.Equal(t, 2, e.holdings.asked)
+	require.Equal(t, 1, e.claims.reads)
 }
 
 func TestHeldTokensAreAskedForAgainAfterNewCollectibles(t *testing.T) {
