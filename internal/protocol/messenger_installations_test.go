@@ -61,6 +61,30 @@ func (s *MessengerInstallationSuite) TestRejectUntargetedNetworkInstallationSend
 	s.Require().ErrorContains(err, "target installation ID is required")
 }
 
+func (s *MessengerInstallationSuite) TestInstallationActivityUpdatesExistingDevice() {
+	metadata := &messagingtypes.InstallationMetadata{Name: "phone", DeviceType: "ios"}
+	installation := &messagingtypes.Installation{ID: "phone", Timestamp: 100, Enabled: true, InstallationMetadata: metadata}
+	s.m.allInstallations.Store(installation.ID, installation)
+
+	response := &MessengerResponse{}
+	s.m.handleInstallationActivities([]messagingtypes.InstallationActivity{
+		{InstallationID: "unknown", Timestamp: 300},
+		{InstallationID: "phone", Timestamp: 200},
+		{InstallationID: "phone", Timestamp: 150},
+	}, response)
+	updated, ok := s.m.allInstallations.Load("phone")
+	s.Require().True(ok)
+	s.Require().Equal(int64(200), updated.Timestamp)
+	s.Require().True(updated.Enabled)
+	s.Require().Equal(metadata, updated.InstallationMetadata)
+	s.Require().Equal([]*messagingtypes.Installation{updated}, response.Installations())
+	s.Require().True(response.IsEmpty() == false)
+	_, ok = s.m.modifiedInstallations.Load("phone")
+	s.Require().False(ok)
+	_, ok = s.m.allInstallations.Load("unknown")
+	s.Require().False(ok)
+}
+
 func (s *MessengerInstallationSuite) TestReceiveInstallation() {
 	theirMessenger := s.anotherMessenger()
 
