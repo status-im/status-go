@@ -104,6 +104,7 @@ func (r *Processor) ProcessMessage(msg *messagingtypes.ReceivedMessage) (*messag
 		response.consumedEnvelopeHashes = append(response.consumedEnvelopeHashes, queuedMessagesResponse.consumedEnvelopeHashes...)
 		response.rejectedEnvelopeHashes = append(response.rejectedEnvelopeHashes, queuedMessagesResponse.rejectedEnvelopeHashes...)
 		response.retryableMessages = append(response.retryableMessages, queuedMessagesResponse.retryableMessages...)
+		response.installationActivities = append(response.installationActivities, queuedMessagesResponse.installationActivities...)
 	}
 
 	if msg.FromHashRatchetQueue {
@@ -118,6 +119,7 @@ func (r *Processor) ProcessMessage(msg *messagingtypes.ReceivedMessage) (*messag
 		ConsumedEnvelopeHashes: response.consumedEnvelopeHashes,
 		RejectedEnvelopeHashes: response.rejectedEnvelopeHashes,
 		RetryableMessages:      response.retryableMessages,
+		InstallationActivities: response.installationActivities,
 	}, nil
 }
 
@@ -127,6 +129,7 @@ type processMessageResponse struct {
 	consumedEnvelopeHashes [][]byte
 	rejectedEnvelopeHashes [][]byte
 	retryableMessages      []*messagingtypes.ReceivedMessage
+	installationActivities []messagingtypes.InstallationActivity
 }
 
 type sdsLayerReliability interface {
@@ -176,6 +179,15 @@ func (r *Processor) processMessage(m *messagingtypes.ReceivedMessage) (*processM
 	err = r.processEncryptionLayer(ctx, responseMessage, logger)
 	if err == nil {
 		span.AddEvent("encryption layer processed")
+	} else if activity := responseMessage.EncryptionLayer.OwnInstallationActivity; activity != nil &&
+		(errors.Is(err, encryption.ErrNoPayload) || errors.Is(err, encryption.ErrNotPairedDevice)) {
+		if err := r.completeReconstructedMessage(responseMessage); err != nil {
+			return nil, errors.Wrap(err, "failed to complete processed segmented message")
+		}
+		response.installationActivities = append(response.installationActivities, *activity)
+		response.messages = nil
+		response.consumedEnvelopeHashes = hashes
+		return response, nil
 	} else {
 		// Hash ratchet with a group id not found yet, save the message for future processing
 		if err == encryption.ErrHashRatchetGroupIDNotFound && len(responseMessage.EncryptionLayer.HashRatchetInfo) == 1 {
@@ -211,6 +223,9 @@ func (r *Processor) processMessage(m *messagingtypes.ReceivedMessage) (*processM
 	}
 	if err := r.completeReconstructedMessage(responseMessage); err != nil {
 		return nil, errors.Wrap(err, "failed to complete processed segmented message")
+	}
+	if activity := responseMessage.EncryptionLayer.OwnInstallationActivity; activity != nil {
+		response.installationActivities = append(response.installationActivities, *activity)
 	}
 	if responseMessage.SDSSync {
 		response.messages = nil
@@ -277,6 +292,7 @@ func (r *Processor) processQueuedHashRatchetMessages(hashRatchetInfos []*messagi
 			response.consumedEnvelopeHashes = append(response.consumedEnvelopeHashes, r.consumedEnvelopeHashes...)
 			response.rejectedEnvelopeHashes = append(response.rejectedEnvelopeHashes, r.rejectedEnvelopeHashes...)
 			response.retryableMessages = append(response.retryableMessages, r.retryableMessages...)
+			response.installationActivities = append(response.installationActivities, r.installationActivities...)
 		}
 
 		err = r.hashRatchetStorage.DeleteMessages(processedIds)
@@ -376,6 +392,13 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 	// could not be decrypted (e.g. an empty envelope from a freshly paired device).
 	if id, ok := ownInstallationWithBundle(&protocolMessage, m.SigPubKey(), &r.identity.PublicKey, r.stack.Encryption.GetMultiDevice().InstallationID(), err); ok {
 		r.reportInstallationOnline(id)
+	}
+
+	if response != nil && response.OwnInstallationTimestamp > 0 {
+		m.EncryptionLayer.OwnInstallationActivity = &messagingtypes.InstallationActivity{
+			InstallationID: protocolMessage.GetInstallationId(),
+			Timestamp:      response.OwnInstallationTimestamp,
+		}
 	}
 
 	switch err {

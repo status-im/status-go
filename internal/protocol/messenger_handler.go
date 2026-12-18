@@ -1299,6 +1299,8 @@ func (m *Messenger) HandleSyncPairInstallation(ctx context.Context, state *Recei
 		return err
 	}
 
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
 	installation, ok := state.AllInstallations.Load(message.InstallationId)
 	if !ok {
 		return errors.New("installation not found")
@@ -1309,9 +1311,9 @@ func (m *Messenger) HandleSyncPairInstallation(ctx context.Context, state *Recei
 		DeviceType: message.DeviceType,
 	}
 
-	installation.InstallationMetadata = metadata
-	// TODO(samyoul) remove storing of an updated reference pointer?
-	state.AllInstallations.Store(message.InstallationId, installation)
+	updated := cloneInstallation(installation)
+	updated.InstallationMetadata = metadata
+	state.AllInstallations.Store(message.InstallationId, updated)
 	state.ModifiedInstallations.Store(message.InstallationId, true)
 	targeted := message.TargetInstallationId == m.installationID
 	state.TargetedInstallations.Store(message.InstallationId, targeted)
