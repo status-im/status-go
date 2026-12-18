@@ -466,11 +466,14 @@ func TestHeldTokensAreAskedForAgainAfterNewCollectibles(t *testing.T) {
 	added, err := json.Marshal(collectibles.OwnershipUpdateMessage{Added: []thirdparty.CollectibleUniqueID{{}}})
 	require.NoError(t, err)
 	for name, tc := range map[string]struct {
+		event   walletevent.EventType
 		message string
 		asked   int
 	}{
-		"added":     {message: string(added), asked: 2},
-		"unchanged": {message: `{}`, asked: 1},
+		"added":                    {event: collectibles.EventCollectiblesOwnershipUpdateFinished, message: string(added), asked: 2},
+		"unchanged":                {event: collectibles.EventCollectiblesOwnershipUpdateFinished, message: `{}`, asked: 1},
+		"added on the first load":  {event: collectibles.EventCollectiblesOwnershipUpdatePartial, message: string(added), asked: 2},
+		"nothing on the next page": {event: collectibles.EventCollectiblesOwnershipUpdatePartial, message: `{}`, asked: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
@@ -482,7 +485,7 @@ func TestHeldTokensAreAskedForAgainAfterNewCollectibles(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			e.Start(ctx)
-			e.Feed.Send(walletevent.Event{Type: collectibles.EventCollectiblesOwnershipUpdateFinished, ChainID: chain, Accounts: []common.Address{account}, Message: tc.message})
+			e.Feed.Send(walletevent.Event{Type: tc.event, ChainID: chain, Accounts: []common.Address{account}, Message: tc.message})
 			e.Feed.Send(walletevent.Event{Type: walletevent.EventCommunityAssetClaimed})
 			select {
 			case <-ran:
@@ -495,4 +498,37 @@ func TestHeldTokensAreAskedForAgainAfterNewCollectibles(t *testing.T) {
 			require.Equal(t, tc.asked, e.holdings.asked)
 		})
 	}
+}
+
+func TestContractDueDuringRunIsReadSoon(t *testing.T) {
+	e := newEnv(t)
+	unread := token.UnconfirmedContract{ChainAddress: types.ChainAddress{ChainID: chain, Address: assetB.Address}, ReadAfter: time.Now().Add(time.Hour)}
+	e.tokens.unconfirmed = []token.UnconfirmedContract{unread}
+	e.claims.onRead = func() { e.tokens.unconfirmed[0].ReadAfter = time.Now().Add(-time.Second) }
+
+	require.NoError(t, e.run(context.Background()))
+
+	e.requireNextIn(t, minRetryDelay)
+}
+
+func TestStoredDescriptionVerifiesWhatItLists(t *testing.T) {
+	e := newEnv(t)
+	e.holdings.held[chain] = []common.Address{assetA.Address, assetB.Address}
+	e.lookup.stored = lookupResult{listed: []tokentypes.CommunityAsset{assetA}, found: true}
+	e.lookup.fetched = lookupResult{err: errOffline}
+
+	require.NoError(t, e.run(context.Background()))
+
+	require.Equal(t, "verified", e.tokens.settled[assetA.Address])
+	require.Empty(t, e.tokens.settled[assetB.Address])
+	require.Equal(t, 1, e.lookup.fetches)
+}
+
+func TestUnreachableContractIsRetriedLessAndLess(t *testing.T) {
+	e := newEnv(t)
+	e.claims.failing[assetA.Address] = true
+
+	require.Error(t, e.run(context.Background()))
+
+	e.requireNextIn(t, recheckInterval)
 }

@@ -18,6 +18,7 @@ type fakeBalancesClient struct {
 	ethclient.EthClientInterface
 	pages  map[string]string
 	err    error
+	failAt string
 	method string
 	calls  int
 }
@@ -33,6 +34,9 @@ func (c *fakeBalancesClient) CallContext(_ context.Context, result interface{}, 
 		return c.err
 	}
 	options := args[2].(tokenBalancesOptions)
+	if c.failAt != "" && options.PageKey == c.failAt {
+		return errors.New("offline")
+	}
 	return json.Unmarshal([]byte(c.pages[options.PageKey]), result)
 }
 
@@ -48,8 +52,13 @@ func TestFetchHeldTokens(t *testing.T) {
 
 	contracts, err := NewClient(client).FetchHeldTokens(context.Background(), 1, common.Address{0x1})
 	require.NoError(t, err)
-	require.Equal(t, []common.Address{held, next}, contracts)
+	require.Equal(t, []common.Address{held, failed, next}, contracts)
 	require.Equal(t, getTokenBalancesMethod, client.method)
+
+	client.failAt = "2"
+	contracts, err = NewClient(client).FetchHeldTokens(context.Background(), 1, common.Address{0x1})
+	require.Error(t, err)
+	require.Equal(t, []common.Address{held, failed}, contracts)
 
 	client.err = errors.New("offline")
 	_, err = NewClient(client).FetchHeldTokens(context.Background(), 1, common.Address{0x1})

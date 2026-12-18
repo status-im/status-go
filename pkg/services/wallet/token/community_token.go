@@ -89,12 +89,12 @@ func (tm *Manager) GetCommunityTokenPrivilegesLevel(chainID uint64, tokenContrac
 }
 
 func (tm *Manager) getDiscoveredTokens(onlyCommunityCustoms bool) ([]*tokentypes.Token, error) {
-	query := `SELECT t.address, t.name, t.symbol, t.decimals, t.network_id, t.community_id, c.state
+	query := `SELECT t.address, t.name, t.symbol, t.decimals, t.network_id, t.community_id
 		FROM tokens t JOIN community_asset_claims c ON c.chain_id = t.network_id AND c.address = t.address
-		WHERE t.community_id IS NOT NULL AND t.community_id != '' AND c.state IN (?, ?)`
-	args := []any{claimVerified, claimUnknown}
+		WHERE t.community_id IS NOT NULL AND t.community_id != '' AND c.state = ?`
+	args := []any{claimVerified}
 	if !onlyCommunityCustoms {
-		query = "SELECT address, name, symbol, decimals, network_id, community_id, 0 FROM tokens WHERE community_id IS NULL OR community_id = ''"
+		query = "SELECT address, name, symbol, decimals, network_id, community_id FROM tokens WHERE community_id IS NULL OR community_id = ''"
 		args = nil
 	}
 
@@ -110,8 +110,7 @@ func (tm *Manager) getDiscoveredTokens(onlyCommunityCustoms bool) ([]*tokentypes
 			Token: &types.Token{},
 		}
 		var communityIDDB sql.NullString
-		var state claimState
-		err := rows.Scan(&token.Address, &token.Name, &token.Symbol, &token.Decimals, &token.ChainID, &communityIDDB, &state)
+		err := rows.Scan(&token.Address, &token.Name, &token.Symbol, &token.Decimals, &token.ChainID, &communityIDDB)
 		if err != nil {
 			return nil, err
 		}
@@ -127,10 +126,7 @@ func (tm *Manager) getDiscoveredTokens(onlyCommunityCustoms bool) ([]*tokentypes
 			}
 
 			// No image URL: only tokens of community_tokens have an image to serve.
-			// Nothing of an unknown community may be shown as if it were known.
-			if state != claimUnknown {
-				_ = tm.fillCommunityData(token)
-			}
+			_ = tm.fillCommunityData(token)
 		}
 		result = append(result, token)
 	}

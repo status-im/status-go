@@ -240,12 +240,18 @@ func (s *Service) run(ctx context.Context) (next time.Time, err error) {
 		next = earliestAfterNow(next, retry.at)
 	}
 	unconfirmed, err := s.Tokens.UnconfirmedContracts(ctx)
+	err = errors.Join(holdingsErr, claimsErr, verifyErr, err)
 	for _, contract := range unconfirmed {
 		if slices.Contains(chainIDs, contract.ChainID) {
-			next = earliestAfterNow(next, contract.ReadAfter)
+			readAfter := contract.ReadAfter
+			if soon := time.Now().Add(minRetryDelay); err == nil && readAfter.Before(soon) {
+				// It fell due during this run. After an error, the run is retried anyway.
+				readAfter = soon
+			}
+			next = earliestAfterNow(next, readAfter)
 		}
 	}
-	return next, errors.Join(holdingsErr, claimsErr, verifyErr, err)
+	return next, err
 }
 
 func earliestAfterNow(next, other time.Time) time.Time {
@@ -263,7 +269,7 @@ func (s *Service) handleEvent(ev walletevent.Event) bool {
 	case activityfetcher.EventActivityNewTransfersDetected:
 		s.holdingsChanged(ev.ChainID, ev.Accounts)
 		return true
-	case collectibles.EventCollectiblesOwnershipUpdateFinished:
+	case collectibles.EventCollectiblesOwnershipUpdatePartial, collectibles.EventCollectiblesOwnershipUpdateFinished:
 		var update collectibles.OwnershipUpdateMessage
 		if json.Unmarshal([]byte(ev.Message), &update) != nil || len(update.Added) == 0 {
 			return false
@@ -446,9 +452,16 @@ func (s *Service) verifyClaims(ctx context.Context) (left bool, err error) {
 			return false, ctx.Err()
 		}
 		listed, found, err := lookup.StoredCommunityAssets(claims.CommunityID)
-		if err == nil && found && listsAll(listed, claims.Contracts) {
-			errs = append(errs, s.Tokens.SettleListedClaims(ctx, claims, listed))
-			continue
+		if err == nil && found {
+			var unlisted []types.ChainAddress
+			claims, unlisted = splitListed(claims, listed)
+			if len(claims.Contracts) > 0 {
+				errs = append(errs, s.Tokens.SettleListedClaims(ctx, claims, listed))
+			}
+			claims.Contracts = unlisted
+			if len(unlisted) == 0 {
+				continue
+			}
 		}
 
 		failed := s.retries[claims.CommunityID]
@@ -493,13 +506,19 @@ func (s *Service) verifyWithStoreNodes(ctx context.Context, lookup CommunityLook
 	return s.Tokens.SettleListedClaims(ctx, claims, listed)
 }
 
-func listsAll(listed []tokentypes.CommunityAsset, contracts []types.ChainAddress) bool {
-	for _, contract := range contracts {
-		if !slices.ContainsFunc(listed, func(asset tokentypes.CommunityAsset) bool {
+// splitListed returns the claims that listed verifies, and the contracts it
+// doesn't list: the description can be older than them.
+func splitListed(claims token.CommunityClaims, listed []tokentypes.CommunityAsset) (token.CommunityClaims, []types.ChainAddress) {
+	verified := token.CommunityClaims{CommunityID: claims.CommunityID}
+	var unlisted []types.ChainAddress
+	for _, contract := range claims.Contracts {
+		if slices.ContainsFunc(listed, func(asset tokentypes.CommunityAsset) bool {
 			return asset.ChainID == contract.ChainID && asset.Address == contract.Address
 		}) {
-			return false
+			verified.Contracts = append(verified.Contracts, contract)
+		} else {
+			unlisted = append(unlisted, contract)
 		}
 	}
-	return true
+	return verified, unlisted
 }

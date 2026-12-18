@@ -14,6 +14,7 @@ import (
 	"github.com/status-im/status-go/internal/crypto"
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
+	"github.com/status-im/status-go/internal/protocol/requests"
 	tokentypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
 )
 
@@ -286,4 +287,27 @@ func TestTokenStoredMeanwhileIsNoFailure(t *testing.T) {
 	stored, err := m.storeCommunityToken(community, listedMetadata[0], readableChain, assetAddress)
 	require.NoError(t, err)
 	require.False(t, stored)
+}
+
+func TestStartRegistersAllCommunitiesBeforeReadingContracts(t *testing.T) {
+	delay := restoreCommunityTokensDelay
+	restoreCommunityTokensDelay = 0
+	t.Cleanup(func() { restoreCommunityTokensDelay = delay })
+	tokens := &testTokenManager{registered: make(chan registeredAssets, 10)}
+	registeredAtFirstRead := -1
+	service := &countingTokensService{}
+	service.onCall = func() {
+		if registeredAtFirstRead < 0 {
+			registeredAtFirstRead = len(tokens.registered)
+		}
+	}
+	m, community := newShutdownTestManager(t, nil, nil, WithTokenManager(tokens), WithCommunityTokensService(service))
+	storeListedTokens(t, m, community)
+	second, err := m.CreateCommunity(&requests.CreateCommunity{Name: "second", Description: "second", Membership: protobuf.CommunityPermissions_AUTO_ACCEPT}, true)
+	require.NoError(t, err)
+	storeListedTokens(t, m, second)
+
+	m.restoreCommunityTokens()
+
+	require.Equal(t, 2, registeredAtFirstRead)
 }

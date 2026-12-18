@@ -214,7 +214,8 @@ type tokenBalancesResponse struct {
 	PageKey string `json:"pageKey"`
 }
 
-// FetchHeldTokens returns the contracts of the ERC20 tokens account holds.
+// FetchHeldTokens returns the contracts of the ERC20 tokens account holds, also
+// those whose balance could not be read. On error it returns those it read.
 func (c *Client) FetchHeldTokens(ctx context.Context, chainID uint64, account common.Address) ([]common.Address, error) {
 	client, err := c.ethClientGetter.EthClient(chainID)
 	if err != nil {
@@ -229,10 +230,10 @@ func (c *Client) FetchHeldTokens(ctx context.Context, chainID uint64, account co
 	for page := 0; page < maxTokenBalancesPages; page++ {
 		var response tokenBalancesResponse
 		if err := client.CallContext(ctx, &response, getTokenBalancesMethod, account, "erc20", options); err != nil {
-			return nil, err
+			return held, err
 		}
 		for _, balance := range response.TokenBalances {
-			if balance.TokenBalance != nil && strings.TrimLeft(strings.TrimPrefix(*balance.TokenBalance, "0x"), "0") != "" {
+			if balance.TokenBalance == nil || strings.TrimLeft(strings.TrimPrefix(*balance.TokenBalance, "0x"), "0") != "" {
 				held = append(held, balance.ContractAddress)
 			}
 		}

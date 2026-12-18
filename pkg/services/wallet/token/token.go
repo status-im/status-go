@@ -868,7 +868,8 @@ func (tm *Manager) FindOrCreateTokenByAddress(ctx context.Context, chainID uint6
 		return nil, err
 	}
 	if found && claim.communityID != "" {
-		// The community it names is not verified, or the claim is false.
+		// The community it names is not verified, or the claim is false. It is
+		// not stored: it is no token of that community until verified.
 		token, err = tm.storedToken(ctx, chainID, address)
 		if token != nil || err != nil {
 			return token, err

@@ -550,6 +550,8 @@ func (m *Manager) restoreCommunityTokens() {
 		m.logger.Error("failed to list communities", zap.Error(err))
 		return
 	}
+	// Registering needs no RPC, so no community waits for the contracts of another.
+	var followed []*Community
 	for _, id := range ids {
 		if m.ctx.Err() != nil {
 			return
@@ -561,8 +563,14 @@ func (m *Manager) restoreCommunityTokens() {
 		}
 		m.registerCommunityAssets(community)
 		if community.isFollowed() {
-			m.loadCommunityTokensMetadata(community, false)
+			followed = append(followed, community)
 		}
+	}
+	for _, community := range followed {
+		if m.ctx.Err() != nil {
+			return
+		}
+		m.loadCommunityTokensMetadata(community, false)
 	}
 }
 

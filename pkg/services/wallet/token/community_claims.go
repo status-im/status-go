@@ -141,8 +141,8 @@ func (tm *Manager) openClaims(ctx context.Context, communityID string) (map[type
 	return open, rows.Err()
 }
 
-// HideUnknownCommunityAssets hides the tokens of a community that was not found
-// before, until they are verified.
+// HideUnknownCommunityAssets has the tokens of a community that was not found
+// before verified again.
 func (tm *Manager) HideUnknownCommunityAssets(ctx context.Context, communityID string) error {
 	result, err := tm.walletDB.ExecContext(ctx, `UPDATE community_asset_claims SET state = ? WHERE community_id = ? AND state = ?`, claimChecking, communityID, claimUnknown)
 	if err != nil {
@@ -150,7 +150,6 @@ func (tm *Manager) HideUnknownCommunityAssets(ctx context.Context, communityID s
 	}
 	count, err := result.RowsAffected()
 	if err == nil && count > 0 {
-		tm.notifyTokenListsUpdated()
 		tm.sendWalletEvent(walletevent.EventCommunityAssetClaimed)
 	}
 	return err
@@ -173,6 +172,8 @@ func (tm *Manager) registerCommunityAssets(ctx context.Context, communityID stri
 	}
 	if added > 0 {
 		tm.notifyTokenListsUpdated()
+		// Their contracts are read to tell whether they name the community too.
+		tm.sendWalletEvent(walletevent.EventCommunityAssetClaimed)
 	}
 	return errors.Join(errs...)
 }
@@ -181,14 +182,11 @@ func (tm *Manager) registerCommunityAsset(ctx context.Context, communityID strin
 	if asset.Address == (common.Address{}) || asset.Decimals > math.MaxUint8 {
 		return false, nil
 	}
-	claim, found, err := tm.communityClaim(ctx, asset.ChainID, asset.Address)
+	claim, found, err := communityClaimIn(ctx, tm.walletDB, asset.ChainID, asset.Address)
 	if err != nil {
 		return false, err
 	}
-	if found && claim.communityID == communityID && claim.state == claimVerified {
-		return false, nil
-	}
-	if found && claim.communityID != communityID && (claim.confirmed || claim.communityID != "") {
+	if !registrable(claim, found, communityID) {
 		return false, nil
 	}
 	if token, ok := tm.tokensManager.GetTokenByChainAddress(asset.ChainID, asset.Address); ok && !token.CustomToken {
@@ -221,8 +219,21 @@ func (tm *Manager) registerCommunityAsset(ctx context.Context, communityID strin
 		},
 		CommunityData: &tokentypes.CommunityData{ID: communityID},
 	}, func(ctx context.Context, db sqlExecer) (bool, error) {
+		// The contract may have named another community meanwhile.
+		now, stillFound, err := communityClaimIn(ctx, db, asset.ChainID, asset.Address)
+		if err != nil || stillFound != found || now != claim {
+			return false, err
+		}
 		return true, setClaim(ctx, db, asset.ChainID, asset.Address, communityClaim{communityID, claimVerified, claim.confirmed})
 	})
+}
+
+// registrable tells whether a community may register the token of a contract.
+func registrable(claim communityClaim, found bool, communityID string) bool {
+	if found && claim.communityID == communityID && claim.state == claimVerified {
+		return false
+	}
+	return !found || claim.communityID == communityID || (!claim.confirmed && claim.communityID == "")
 }
 
 // isOrdinaryCustom tells whether a contract is stored as a token of no community.
@@ -265,6 +276,7 @@ func (tm *Manager) saveCommunityToken(ctx context.Context, token tokentypes.Toke
 
 type sqlExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 func setClaim(ctx context.Context, db sqlExecer, chainID uint64, address common.Address, claim communityClaim) error {
@@ -288,8 +300,12 @@ func settleClaim(ctx context.Context, db sqlExecer, communityID string, contract
 }
 
 func (tm *Manager) communityClaim(ctx context.Context, chainID uint64, address common.Address) (communityClaim, bool, error) {
+	return communityClaimIn(ctx, tm.walletDB, chainID, address)
+}
+
+func communityClaimIn(ctx context.Context, db sqlExecer, chainID uint64, address common.Address) (communityClaim, bool, error) {
 	var claim communityClaim
-	err := tm.walletDB.QueryRowContext(ctx, `SELECT community_id, state, confirmed FROM community_asset_claims WHERE chain_id = ? AND address = ?`, chainID, address).
+	err := db.QueryRowContext(ctx, `SELECT community_id, state, confirmed FROM community_asset_claims WHERE chain_id = ? AND address = ?`, chainID, address).
 		Scan(&claim.communityID, &claim.state, &claim.confirmed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return claim, false, nil
@@ -345,10 +361,21 @@ func (tm *Manager) SaveCommunityClaims(ctx context.Context, chainID uint64, comm
 				return err
 			}
 		}
+		ordinary, err := tm.isOrdinaryCustom(ctx, chainID, address)
+		if err != nil {
+			return err
+		}
+		if ordinary && communityID != "" {
+			// The user's own token stays theirs until its community verifies it.
+			if err := setClaim(ctx, tm.walletDB, chainID, address, communityClaim{communityID, claimChecking, true}); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := tm.setDiscoveredCommunityID(ctx, &types.Token{ChainID: chainID, Address: address}, communityID); err != nil {
 			return err
 		}
-		hidden = hidden || claim.state == claimVerified || claim.state == claimUnknown || (becomesCommunityToken && communityID != "")
+		hidden = hidden || claim.state == claimVerified || (becomesCommunityToken && communityID != "")
 	}
 	if hidden {
 		tm.notifyTokenListsUpdated()
@@ -450,24 +477,14 @@ func (tm *Manager) SettleListedClaims(ctx context.Context, claims CommunityClaim
 		byContract[types.ChainAddress{ChainID: asset.ChainID, Address: asset.Address}] = asset
 	}
 	var verified []tokentypes.CommunityAsset
-	dropped := false
 	for _, contract := range claims.Contracts {
 		if asset, ok := byContract[contract]; ok {
 			verified = append(verified, asset)
 			continue
 		}
-		claim, _, err := tm.communityClaim(ctx, contract.ChainID, contract.Address)
-		if err != nil {
+		if _, err := settleClaim(ctx, tm.walletDB, claims.CommunityID, contract, claimFalse); err != nil {
 			return err
 		}
-		settled, err := settleClaim(ctx, tm.walletDB, claims.CommunityID, contract, claimFalse)
-		if err != nil {
-			return err
-		}
-		dropped = dropped || (settled && claim.state == claimUnknown)
-	}
-	if dropped {
-		tm.notifyTokenListsUpdated()
 	}
 	return tm.registerCommunityAssets(ctx, claims.CommunityID, verified, len(verified))
 }
@@ -484,55 +501,19 @@ func isUnusableAnswer(err error) bool {
 }
 
 // SettleUnknownClaims settles claims whose community was looked up and not
-// found. A contract that answers without a name is no token, so its claim is
-// false. A token whose contract can't be reached stays unsettled.
+// found. Their tokens stay hidden: anyone can name a community no one knows.
 func (tm *Manager) SettleUnknownClaims(ctx context.Context, claims CommunityClaims) error {
-	var errs []error
-	changed := false
 	for _, contract := range claims.Contracts {
-		settled, err := tm.settleUnknownClaim(ctx, claims.CommunityID, contract)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("token %s: %w", types.TokenKey(contract.ChainID, contract.Address), err))
+		if _, err := settleClaim(ctx, tm.walletDB, claims.CommunityID, contract, claimUnknown); err != nil {
+			return err
 		}
-		changed = changed || settled
 	}
-	if changed {
-		tm.notifyTokenListsUpdated()
-	}
-	return errors.Join(errs...)
+	return nil
 }
 
-// settleUnknownClaim returns whether the token has become visible.
-func (tm *Manager) settleUnknownClaim(ctx context.Context, communityID string, contract types.ChainAddress) (bool, error) {
-	claim, _, err := tm.communityClaim(ctx, contract.ChainID, contract.Address)
-	if err != nil {
-		return false, err
-	}
-	if claim.state == claimUnknown {
-		_, err := settleClaim(ctx, tm.walletDB, communityID, contract, claimUnknown)
-		return false, err
-	}
-	token, err := tm.readContractMetadata(ctx, contract.ChainID, contract.Address)
-	if isUnusableAnswer(err) {
-		_, err := settleClaim(ctx, tm.walletDB, communityID, contract, claimFalse)
-		return false, err
-	}
-	if err != nil {
-		return false, err
-	}
-	token.CommunityData = &tokentypes.CommunityData{ID: communityID}
-	return tm.saveCommunityToken(ctx, *token, func(ctx context.Context, db sqlExecer) (bool, error) {
-		return settleClaim(ctx, db, communityID, contract, claimUnknown)
-	})
-}
-
-// claimedCommunities returns the communities that contracts name, and an empty
-// one for the contracts of the user's own custom tokens.
+// claimedCommunities returns the communities that contracts name.
 func (tm *Manager) claimedCommunities() (map[types.ChainAddress]string, error) {
-	rows, err := tm.walletDB.Query(`
-		SELECT chain_id, address, community_id FROM community_asset_claims WHERE community_id != '' AND confirmed
-		UNION ALL
-		SELECT network_id, address, '' FROM tokens WHERE community_id IS NULL OR community_id = ''`)
+	rows, err := tm.walletDB.Query(`SELECT chain_id, address, community_id FROM community_asset_claims WHERE community_id != '' AND confirmed`)
 	if err != nil {
 		return nil, err
 	}
