@@ -566,6 +566,7 @@ func (t *Transport) RetrieveRawAll() (map[Filter][]*wakutypes.Message, error) {
 		hits, err := t.cache.Hits(ids)
 		if err != nil {
 			logger.Error("failed to check messages exists", zap.Error(err))
+			t.restoreDrained(drained)
 			return nil, err
 		}
 
@@ -581,6 +582,40 @@ func (t *Transport) RetrieveRawAll() (map[Filter][]*wakutypes.Message, error) {
 	}
 
 	return result, nil
+}
+
+// RestoreRaw puts a batch returned by RetrieveRawAll back into the receive
+// buffer and schedules another drain, for a caller that failed to process it.
+func (t *Transport) RestoreRaw(batch map[Filter][]*wakutypes.Message) {
+	drained := make(map[string]map[string]*wakutypes.Message, len(batch))
+	for filter, messages := range batch {
+		byHash := make(map[string]*wakutypes.Message, len(messages))
+		for _, message := range messages {
+			byHash[cryptotypes.EncodeHex(message.Hash)] = message
+		}
+		drained[filter.FilterID] = byHash
+	}
+	t.restoreDrained(drained)
+}
+
+// restoreDrained puts a failed drain back into the receive buffer and schedules
+// another drain. Messages buffered since the drain are kept.
+func (t *Transport) restoreDrained(drained map[string]map[string]*wakutypes.Message) {
+	defer t.matchedPublisher.Publish(struct{}{})
+	t.receivedMu.Lock()
+	defer t.receivedMu.Unlock()
+	for filterID, byHash := range drained {
+		current := t.received[filterID]
+		if current == nil {
+			t.received[filterID] = byHash
+			continue
+		}
+		for hash, message := range byHash {
+			if _, ok := current[hash]; !ok {
+				current[hash] = message
+			}
+		}
+	}
 }
 
 // SendPublic sends a new message using the Whisper service.

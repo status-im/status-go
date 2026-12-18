@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/internal/protocol/requests"
 	v1protocol "github.com/status-im/status-go/internal/protocol/v1"
+	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/internal/timesource"
 	"github.com/status-im/status-go/pkg/services/media"
 )
@@ -546,6 +548,42 @@ func (s *MessengerSuite) TestRetrieveTheirPublic() {
 	s.Require().NotNil(actualChat.LastMessage)
 	// A message from someone else is not an own send
 	s.Require().Equal(int64(0), actualChat.LastOwnMessageTimestamp)
+}
+
+func (s *MessengerSuite) TestRetrieveAllRetriesBatchWhenSaveFails() {
+	theirMessenger := s.newMessenger()
+	theirChat := CreatePublicChat("status", s.m.getTimesource())
+	s.Require().NoError(theirMessenger.SaveChat(theirChat))
+
+	chat := CreatePublicChat("status", s.m.getTimesource())
+	s.Require().NoError(s.m.SaveChat(chat))
+	_, err := s.m.Join(chat)
+	s.Require().NoError(err)
+
+	_, err = s.m.database.Exec(`CREATE TRIGGER fail_message_save BEFORE INSERT ON user_messages
+		BEGIN SELECT RAISE(ABORT, 'injected save failure'); END`)
+	s.Require().NoError(err)
+
+	_, err = theirMessenger.SendChatMessage(context.Background(), buildTestMessage(*chat))
+	s.Require().NoError(err)
+
+	err = testutils.RetryWithBackOff(func() error {
+		_, err := s.m.RetrieveAll()
+		if err == nil {
+			return errors.New("message not received yet")
+		}
+		return nil
+	})
+	s.Require().NoError(err, "the save never failed")
+
+	// The sender is gone, so only the restored batch can bring the message back.
+	s.Require().NoError(theirMessenger.Shutdown())
+	_, err = s.m.database.Exec("DROP TRIGGER fail_message_save")
+	s.Require().NoError(err)
+
+	response, err := s.m.RetrieveAll()
+	s.Require().NoError(err)
+	s.Require().Len(response.Messages(), 1)
 }
 
 // Retrieve a public message sent from another device of ours
