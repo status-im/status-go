@@ -8,10 +8,13 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/golang/protobuf/proto"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+	"go.uber.org/zap"
 
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/crypto/types"
@@ -83,6 +86,116 @@ func (s *MessengerInstallationSuite) TestInstallationActivityUpdatesExistingDevi
 	s.Require().False(ok)
 	_, ok = s.m.allInstallations.Load("unknown")
 	s.Require().False(ok)
+}
+
+func (s *MessengerInstallationSuite) TestInstallationActivityConcurrentMutations() {
+	installation := &messagingtypes.Installation{
+		ID: "phone", Enabled: true, Timestamp: 1,
+		InstallationMetadata: &messagingtypes.InstallationMetadata{Name: "phone", DeviceType: "ios"},
+	}
+	_, err := s.m.messaging.AddInstallation(crypto.CompressPubkey(&s.m.identity.PublicKey), 1, installation, true)
+	s.Require().NoError(err)
+	s.m.allInstallations.Store(installation.ID, installation)
+	s.Require().NoError(s.m.SetInstallationMetadata(installation.ID, installation.InstallationMetadata))
+
+	for timestamp := int64(2); timestamp < 52; timestamp++ {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var mutationErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			s.m.handleInstallationActivities([]messagingtypes.InstallationActivity{{
+				InstallationID: installation.ID, Timestamp: timestamp,
+			}}, &MessengerResponse{})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			mutationErr = s.m.DisableInstallation(installation.ID)
+		}()
+		close(start)
+		wg.Wait()
+		s.Require().NoError(mutationErr)
+		actual, ok := s.m.allInstallations.Load(installation.ID)
+		s.Require().True(ok)
+		s.Require().False(actual.Enabled)
+		s.Require().Equal(timestamp, actual.Timestamp)
+		s.Require().Equal("phone", actual.InstallationMetadata.Name)
+		_, err = s.m.EnableInstallation(installation.ID)
+		s.Require().NoError(err)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var deleteErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		s.m.handleInstallationActivities([]messagingtypes.InstallationActivity{{
+			InstallationID: installation.ID, Timestamp: 100,
+		}}, &MessengerResponse{})
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		deleteErr = s.m.DeleteInstallation(installation.ID)
+	}()
+	close(start)
+	wg.Wait()
+	s.Require().NoError(deleteErr)
+	_, ok := s.m.allInstallations.Load(installation.ID)
+	s.Require().False(ok)
+	persisted, err := s.m.messaging.GetOurInstallations(&s.m.identity.PublicKey)
+	s.Require().NoError(err)
+	for _, entry := range persisted {
+		s.Require().NotEqual(installation.ID, entry.ID)
+	}
+}
+
+func TestInstallationActivityConcurrentPairMetadata(t *testing.T) {
+	m := &Messenger{allInstallations: new(installationMap), logger: zap.NewNop(), installationID: "local"}
+	m.allInstallations.Store("phone", &messagingtypes.Installation{ID: "phone", Timestamp: 1})
+	state := &ReceivedMessageState{
+		CurrentMessageState:   &CurrentMessageState{WhisperTimestamp: 1},
+		AllInstallations:      m.allInstallations,
+		ModifiedInstallations: new(stringBoolMap),
+		TargetedInstallations: new(stringBoolMap),
+	}
+	message := &protobuf.SyncPairInstallation{
+		Clock: 1, InstallationId: "phone", TargetInstallationId: "local", Name: "phone", DeviceType: "ios",
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var pairErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for timestamp := int64(2); timestamp < 102; timestamp++ {
+			m.handleInstallationActivities([]messagingtypes.InstallationActivity{{
+				InstallationID: "phone", Timestamp: timestamp,
+			}}, &MessengerResponse{})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 100; i++ {
+			if pairErr = m.HandleSyncPairInstallation(context.Background(), state, message, nil); pairErr != nil {
+				return
+			}
+		}
+	}()
+	close(start)
+	wg.Wait()
+	require.NoError(t, pairErr)
+	actual, ok := m.allInstallations.Load("phone")
+	require.True(t, ok)
+	require.EqualValues(t, 101, actual.Timestamp)
+	require.Equal(t, "phone", actual.InstallationMetadata.Name)
 }
 
 func (s *MessengerInstallationSuite) TestReceiveInstallation() {

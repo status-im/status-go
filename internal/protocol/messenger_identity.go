@@ -189,7 +189,8 @@ func (m *Messenger) GetOurInstallationMetadata() (*messagingtypes.InstallationMe
 		return new(messagingtypes.InstallationMetadata), nil
 	}
 
-	return ourInstallation.InstallationMetadata, nil
+	metadata := *ourInstallation.InstallationMetadata
+	return &metadata, nil
 }
 
 func (m *Messenger) SetInstallationDeviceType(deviceType string) error {

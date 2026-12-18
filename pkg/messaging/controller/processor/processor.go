@@ -179,6 +179,15 @@ func (r *Processor) processMessage(m *messagingtypes.ReceivedMessage) (*processM
 	err = r.processEncryptionLayer(ctx, responseMessage, logger)
 	if err == nil {
 		span.AddEvent("encryption layer processed")
+	} else if activity := responseMessage.EncryptionLayer.OwnInstallationActivity; activity != nil &&
+		(errors.Is(err, encryption.ErrNoPayload) || errors.Is(err, encryption.ErrNotPairedDevice)) {
+		if err := r.completeReconstructedMessage(responseMessage); err != nil {
+			return nil, errors.Wrap(err, "failed to complete processed segmented message")
+		}
+		response.installationActivities = append(response.installationActivities, *activity)
+		response.messages = nil
+		response.consumedEnvelopeHashes = hashes
+		return response, nil
 	} else {
 		// Hash ratchet with a group id not found yet, save the message for future processing
 		if err == encryption.ErrHashRatchetGroupIDNotFound && len(responseMessage.EncryptionLayer.HashRatchetInfo) == 1 {
@@ -385,18 +394,19 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 		r.reportInstallationOnline(id)
 	}
 
+	if response != nil && response.OwnInstallationTimestamp > 0 {
+		m.EncryptionLayer.OwnInstallationActivity = &messagingtypes.InstallationActivity{
+			InstallationID: protocolMessage.GetInstallationId(),
+			Timestamp:      response.OwnInstallationTimestamp,
+		}
+	}
+
 	switch err {
 	case nil:
 		m.EncryptionLayer.Payload = response.DecryptedMessage
 		m.EncryptionLayer.SenderInstallation = response.SenderInstallation
 		m.EncryptionLayer.HashRatchetGroupID = response.HashRatchetGroupID
 		m.EncryptionLayer.Installations = adapters.FromEncryptionInstallations(response.Installations)
-		if response.OwnInstallationTimestamp > 0 {
-			m.EncryptionLayer.OwnInstallationActivity = &messagingtypes.InstallationActivity{
-				InstallationID: protocolMessage.GetInstallationId(),
-				Timestamp:      response.OwnInstallationTimestamp,
-			}
-		}
 		m.EncryptionLayer.HashRatchetInfo = adapters.FromEncryptionHashRatchets(response.HashRatchetInfo)
 
 		err := r.ProcessSharedSecrets(response.SharedSecrets)

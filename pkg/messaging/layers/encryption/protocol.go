@@ -888,6 +888,9 @@ func (p *Protocol) HandleMessage(
 		}
 
 		if err != nil {
+			if err == ErrNotPairedDevice && response.OwnInstallationTimestamp > 0 {
+				return response, err
+			}
 			return nil, err
 		}
 
@@ -935,6 +938,9 @@ func (p *Protocol) HandleMessage(
 	}
 
 	// Return error
+	if response.OwnInstallationTimestamp > 0 {
+		return response, ErrNoPayload
+	}
 	return nil, ErrNoPayload
 }
 
