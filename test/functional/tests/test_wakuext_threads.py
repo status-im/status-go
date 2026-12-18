@@ -306,6 +306,7 @@ class TestWakuextThreadExtras:
         chat_messages = receiver.wakuext_service.chat_messages(receiver_chat_id, limit=20).get("messages") or []
         received_root = next((message for message in chat_messages if message["id"] == root["id"]), None)
         assert received_root is not None, chat_messages
+        assert received_root.get("startsThread") is True
         assert received_root["text"] == root_text
         assert not _texts(receiver.wakuext_service.chat_messages_in_thread(receiver_chat_id, root["id"], limit=20))
         received = _thread(receiver.wakuext_service.chat_threads(receiver_chat_id), root["id"])
