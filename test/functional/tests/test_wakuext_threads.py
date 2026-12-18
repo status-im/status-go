@@ -120,6 +120,15 @@ async def _wait_for_thread(backend, thread_id: str):
     )
 
 
+async def _wait_for_message(backend, message_id: str):
+    await backend.wait_for_signal(
+        SignalType.MESSAGES_NEW,
+        predicate=lambda signal: any(message.get("id") == message_id for message in (signal.event.get("messages") or [])),
+        timeout=60,
+        check_buffer=True,
+    )
+
+
 async def _wait_for_thread_deleted(backend, thread_id: str):
     await backend.wait_for_signal(
         SignalType.MESSAGES_NEW,
@@ -281,7 +290,7 @@ class TestWakuextThreadExtras:
         sender_chat_id, receiver_chat_id = await _seed_one_to_one(sender, receiver)
 
         thread_name = f"Named-{uuid4()}"
-        root_text = f"first-{uuid4()}"
+        root_text = f"first-{uuid4()}\n  " + ("y" * THREAD_NAME_LIMIT)
         started = sender.wakuext_service.start_thread_from_new_message(sender_chat_id, root_text, thread_name)
         assert len(started.get("messages") or []) == 1
         root = _message_by_text(started, root_text)
@@ -292,10 +301,11 @@ class TestWakuextThreadExtras:
         assert not root.get("threadId")
         assert not root.get("responseTo")
 
-        await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=root["id"], timeout=60, check_buffer=True)
+        await _wait_for_message(receiver, root["id"])
         await _wait_for_thread(receiver, root["id"])
         chat_messages = receiver.wakuext_service.chat_messages(receiver_chat_id, limit=20).get("messages") or []
-        received_root = next(message for message in chat_messages if message["id"] == root["id"])
+        received_root = next((message for message in chat_messages if message["id"] == root["id"]), None)
+        assert received_root is not None, chat_messages
         assert received_root["text"] == root_text
         assert not _texts(receiver.wakuext_service.chat_messages_in_thread(receiver_chat_id, root["id"], limit=20))
         received = _thread(receiver.wakuext_service.chat_threads(receiver_chat_id), root["id"])
@@ -321,7 +331,7 @@ class TestWakuextThreadExtras:
         assert thread["parentMessageId"] == root["id"]
         assert not root.get("threadId")
 
-        await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=root["id"], timeout=60, check_buffer=True)
+        await _wait_for_message(receiver, root["id"])
         await _wait_for_thread(receiver, root["id"])
         received_messages = receiver.wakuext_service.chat_messages(sender.public_key, limit=20)
         received_root = _message_by_text(received_messages, root_text)
