@@ -308,3 +308,12 @@ func TestSerializeLegacyKey(t *testing.T) {
 
 	require.Error(t, err)
 }
+
+func TestMalformedKeysAreRejected(t *testing.T) {
+	for _, key := range []string{"", "a", "z", "f", "0", "0x", "fe", "zz"} {
+		_, err := DeserializePublicKey(key, "f")
+		require.Error(t, err, key)
+		_, err = SerializePublicKey(key, "z")
+		require.Error(t, err, key)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/crypto/secp256k1"
 
@@ -239,8 +240,8 @@ func multibaseEncode(base string, data []byte) (string, error) {
 
 // multibaseDecode wraps `multibase.Decode()` extending the base functionality to support `0x` prefixed strings
 func multibaseDecode(data string) ([]byte, error) {
-	if data[0:2] == "0x" {
-		data = "f" + data[2:]
+	if hex, ok := strings.CutPrefix(data, "0x"); ok {
+		data = "f" + hex
 	}
 
 	_, dd, err := multibase.Decode(data)

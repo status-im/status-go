@@ -10,10 +10,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/status-im/status-go/internal/logutils"
-	"github.com/status-im/status-go/internal/panics"
-	"github.com/status-im/status-go/internal/signal"
 	"github.com/status-im/status-go/pkg/services/wallet/token/tklmanager"
-	"github.com/status-im/status-go/pkg/services/wallet/walletevent"
 )
 
 func putTKLBatch(ctx context.Context, db *sql.DB, writes []tklmanager.Write) error {
@@ -54,16 +51,8 @@ func newTKLRefreshManager(mng *Manager, chains []uint64, lastSuccess time.Time, 
 			return putTKLBatch(ctx, mng.walletDB, writes)
 		},
 		OnSuccess: mng.settings.SaveLastTokensUpdate,
-		OnChange: func(tkl.Change) {
-			mng.signalSession.SendWalletEvent(signal.TokenListsUpdated, nil)
-			if mng.walletFeed != nil {
-				go func() {
-					defer panics.LogOnPanic()
-					mng.walletFeed.Send(walletevent.Event{Type: walletevent.EventTokenListsUpdated})
-				}()
-			}
-		},
-		OnError: func(err error) { logutils.ZapLogger().Error("Token catalogue refresh failed", zap.Error(err)) },
+		OnChange:  func(tkl.Change) { mng.notifyTokenListsUpdated() },
+		OnError:   func(err error) { logutils.ZapLogger().Error("Token catalogue refresh failed", zap.Error(err)) },
 	}
 	return newTKLReadManager(mng, chains, lastSuccess, options)
 }

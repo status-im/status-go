@@ -79,6 +79,15 @@ func IsVMError(err error) bool {
 	return false
 }
 
+// revertCode is the JSON-RPC error code of a reverted eth_call.
+const revertCode = 3
+
+// IsRevertError reports an answer of the contract, as opposed to a failure to reach it.
+func IsRevertError(err error) bool {
+	_, code, ok := safeRPCError(err)
+	return (ok && code == revertCode) || IsVMError(err)
+}
+
 // determineRpcErrorType determines the RpcProviderErrorType based on the error.
 func determineRpcErrorType(err error) RpcProviderErrorType {
 	if err == nil {

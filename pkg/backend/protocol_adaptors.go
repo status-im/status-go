@@ -48,8 +48,16 @@ func NewCommunitiesTokenManager(tm *token.Manager) *CommunitiesTokenManager {
 	return &CommunitiesTokenManager{tokenManager: tm}
 }
 
-func (m *CommunitiesTokenManager) FindOrCreateTokenByAddress(ctx context.Context, chainID uint64, address gethcommon.Address) (*tokentypes.Token, error) {
-	return m.tokenManager.FindOrCreateTokenByAddress(ctx, chainID, address)
+func (m *CommunitiesTokenManager) RegisterCommunityAssets(ctx context.Context, communityID string, listed []tokentypes.CommunityAsset, followed bool) error {
+	return m.tokenManager.RegisterCommunityAssets(ctx, communityID, listed, followed)
+}
+
+func (m *CommunitiesTokenManager) HideUnknownCommunityAssets(ctx context.Context, communityID string) error {
+	return m.tokenManager.HideUnknownCommunityAssets(ctx, communityID)
+}
+
+func (m *CommunitiesTokenManager) CommunityTokensStored() {
+	m.tokenManager.CommunityTokensStored()
 }
 
 type CommunitiesTokenBalanceManager struct {

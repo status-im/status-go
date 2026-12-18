@@ -47,6 +47,7 @@ import (
 	"github.com/status-im/status-go/pkg/services/wallet/collectibles/ownership"
 	collectibles_ownership "github.com/status-im/status-go/pkg/services/wallet/collectibles/ownership"
 	"github.com/status-im/status-go/pkg/services/wallet/community"
+	"github.com/status-im/status-go/pkg/services/wallet/communityassets"
 	"github.com/status-im/status-go/pkg/services/wallet/currency"
 	"github.com/status-im/status-go/pkg/services/wallet/following"
 	"github.com/status-im/status-go/pkg/services/wallet/leaderboard"
@@ -362,6 +363,15 @@ func NewService(
 	activityFetcherManager := activityfetcher.NewManager(alchemyFetcherManager)
 	activityFetcherService := activityfetcher.NewService(activityFetcherManager, rpcClient.GetNetworkManager(), accountsDB, accountsPublisher, rpcClient, feed, multistandardBalanceController.GetPublisher(), transferDetectorController.GetPublisher(), NewTransferDetectionKnownTokensProvider(tokenManager))
 
+	communityAssets := communityassets.NewService(communityassets.Config{
+		Tokens:   tokenManager,
+		Claims:   communityassets.NewContractClaimReader(rpcClient),
+		Holdings: communityassets.HeldTokens{ERC20: alchemyFetcherClient, ERC721: ownership.NewOwnershipDB(db)},
+		Networks: rpcClient.GetNetworkManager(),
+		Accounts: accountsDB,
+		Feed:     feed,
+	})
+
 	return &Service{
 		db:                             db,
 		accountsDB:                     accountsDB,
@@ -396,6 +406,7 @@ func NewService(
 		routeExecutionManager:          routeExecutionManager,
 		leaderboardService:             leaderboardService,
 		activityFetcherService:         activityFetcherService,
+		communityAssets:                communityAssets,
 		transferHistory: &transferHistory{
 			fetcher:      activityFetcherService,
 			storage:      alchemyFetcherDb,
@@ -544,6 +555,7 @@ type Service struct {
 	routeExecutionManager          *routeexecution.Manager
 	leaderboardService             *leaderboard.MarketDataService
 	activityFetcherService         *activityfetcher.Service
+	communityAssets                *communityassets.Service
 	transferHistory                *transferHistory
 	started                        bool
 	paused                         bool
@@ -573,6 +585,11 @@ func (s *Service) Start() error {
 // Set external Collectibles community info provider
 func (s *Service) SetWalletCommunityInfoProvider(provider thirdparty.CommunityInfoProvider) {
 	s.communityManager.SetCommunityInfoProvider(provider)
+}
+
+// SetCommunityAssetLookup sets where community tokens are verified.
+func (s *Service) SetCommunityAssetLookup(lookup communityassets.CommunityLookup) {
+	s.communityAssets.SetCommunityLookup(lookup)
 }
 
 // Stop reactor and close db.
@@ -619,6 +636,7 @@ func (s *Service) startBackgroundWorkers() error {
 	s.collectibles.Start(ctx)
 	s.leaderboardService.Start(ctx)
 	s.activityFetcherService.Start(ctx)
+	s.communityAssets.Start(ctx)
 	if s.reader != nil && !s.reader.IsRunning() {
 		_ = s.reader.Start()
 	}

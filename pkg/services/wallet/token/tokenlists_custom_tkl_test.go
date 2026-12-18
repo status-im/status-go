@@ -153,7 +153,7 @@ func TestTKLDiscoveredCommunityLeavesCatalogue(t *testing.T) {
 	require.False(t, ok)
 	communities, err := m.GetCustoms(true)
 	require.NoError(t, err)
-	require.Len(t, communities, 1)
+	require.Empty(t, communities, "shown before its community is verified")
 }
 
 func TestTKLStopCancelsCustomSQL(t *testing.T) {

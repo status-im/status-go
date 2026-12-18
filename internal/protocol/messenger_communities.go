@@ -3154,6 +3154,16 @@ func (m *Messenger) FindCommunityInfoFromDB(communityID string) (*communities.Co
 	return community, nil
 }
 
+// IsCommunityAwaitingValidation tells whether a description of the community
+// was received whose owner is not verified yet.
+func (m *Messenger) IsCommunityAwaitingValidation(communityID string) (bool, error) {
+	id, err := hexutil.Decode(communityID)
+	if err != nil {
+		return false, err
+	}
+	return m.communitiesManager.IsAwaitingValidation(id)
+}
+
 // FetchCommunity installs filter for community and requests its details
 // from mailserver.
 //

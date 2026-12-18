@@ -106,8 +106,14 @@ type blockingTokenBalances struct {
 
 type blockingTokenDiscovery struct{ blockedCommunityRPC }
 
-func (b blockingTokenDiscovery) FindOrCreateTokenByAddress(ctx context.Context, _ uint64, _ gethcommon.Address) (*tokentypes.Token, error) {
-	return nil, b.wait(ctx)
+func (b blockingTokenDiscovery) CommunityTokensStored() {}
+
+func (b blockingTokenDiscovery) RegisterCommunityAssets(ctx context.Context, _ string, _ []tokentypes.CommunityAsset, _ bool) error {
+	return b.wait(ctx)
+}
+
+func (b blockingTokenDiscovery) HideUnknownCommunityAssets(ctx context.Context, _ string) error {
+	return b.wait(ctx)
 }
 
 func (b blockingTokenBalances) GetBalancesByChain(ctx context.Context, _ []gethcommon.Address, _ []*tokentypes.Token) (BalancesByChain, error) {
@@ -196,7 +202,13 @@ func TestManagerStopKeepsCancelledOwnerValidationQueued(t *testing.T) {
 	require.NoError(t, err)
 	payload, err = v1.WrapIntoAppLayerMessage(payload, protobuf.ApplicationMetadataMessage_COMMUNITY_DESCRIPTION, m.identity)
 	require.NoError(t, err)
+	awaiting, err := m.IsAwaitingValidation(community.ID())
+	require.NoError(t, err)
+	require.False(t, awaiting)
 	require.NoError(t, m.Queue(&m.identity.PublicKey, community, community.Clock(), payload))
+	awaiting, err = m.IsAwaitingValidation(community.ID())
+	require.NoError(t, err)
+	require.True(t, awaiting)
 
 	subscription := m.Subscribe()
 	result := make(chan error, 1)

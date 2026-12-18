@@ -489,6 +489,24 @@ func (o *OwnershipDB) GetOwnedCollectibles(chainIDs []w_common.ChainID, ownerAdd
 	return rowsToIDs(rows)
 }
 
+// OwnedContracts returns the contracts of the collectibles owner holds on chainID.
+func (o *OwnershipDB) OwnedContracts(chainID w_common.ChainID, owner common.Address) ([]common.Address, error) {
+	rows, err := o.db.Query(`SELECT DISTINCT contract_address FROM collectibles_ownership_cache WHERE chain_id = ? AND owner_address = ?`, chainID, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var contracts []common.Address
+	for rows.Next() {
+		var contract common.Address
+		if err := rows.Scan(&contract); err != nil {
+			return nil, err
+		}
+		contracts = append(contracts, contract)
+	}
+	return contracts, rows.Err()
+}
+
 func (o *OwnershipDB) FetchCachedCollectibleOwnersByContractAddress(chainID w_common.ChainID, contractAddress common.Address) (*thirdparty.CollectibleContractOwnership, error) {
 	query, args, err := sqlx.In(fmt.Sprintf(`SELECT %s
 		FROM collectibles_ownership_cache

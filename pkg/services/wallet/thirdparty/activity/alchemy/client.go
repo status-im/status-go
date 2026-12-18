@@ -4,10 +4,14 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"strings"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	geth_rpc "github.com/ethereum/go-ethereum/rpc"
+	"go.uber.org/zap"
 
+	"github.com/status-im/status-go/internal/logutils"
 	"github.com/status-im/status-go/internal/rpc"
 	"github.com/status-im/status-go/pkg/services/wallet/connection"
 	"github.com/status-im/status-go/pkg/services/wallet/thirdparty"
@@ -188,4 +192,56 @@ func encodeCursor(outgoingCursor string, outgoingDone bool, incomingCursor strin
 		return thirdparty.FetchFromStartCursor
 	}
 	return fmt.Sprintf(cursorFormat, outgoingCursor, outgoingDone, incomingCursor, incomingDone)
+}
+
+const (
+	getTokenBalancesMethod = "alchemy_getTokenBalances"
+	tokenBalancesPageSize  = 100
+	// maxTokenBalancesPages bounds the requests for an account flooded with spam tokens.
+	maxTokenBalancesPages = 10
+)
+
+type tokenBalancesOptions struct {
+	PageKey  string `json:"pageKey,omitempty"`
+	MaxCount int    `json:"maxCount"`
+}
+
+type tokenBalancesResponse struct {
+	TokenBalances []struct {
+		ContractAddress common.Address `json:"contractAddress"`
+		TokenBalance    *string        `json:"tokenBalance"`
+	} `json:"tokenBalances"`
+	PageKey string `json:"pageKey"`
+}
+
+// FetchHeldTokens returns the contracts of the ERC20 tokens account holds, also
+// those whose balance could not be read. On error it returns those it read.
+func (c *Client) FetchHeldTokens(ctx context.Context, chainID uint64, account common.Address) ([]common.Address, error) {
+	client, err := c.ethClientGetter.EthClient(chainID)
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		return nil, thirdparty.ErrChainIDNotSupported
+	}
+
+	var held []common.Address
+	options := tokenBalancesOptions{MaxCount: tokenBalancesPageSize}
+	for page := 0; page < maxTokenBalancesPages; page++ {
+		var response tokenBalancesResponse
+		if err := client.CallContext(ctx, &response, getTokenBalancesMethod, account, "erc20", options); err != nil {
+			return held, err
+		}
+		for _, balance := range response.TokenBalances {
+			if balance.TokenBalance == nil || strings.TrimLeft(strings.TrimPrefix(*balance.TokenBalance, "0x"), "0") != "" {
+				held = append(held, balance.ContractAddress)
+			}
+		}
+		if response.PageKey == "" {
+			return held, nil
+		}
+		options.PageKey = response.PageKey
+	}
+	logutils.ZapLogger().Warn("held tokens left out", zap.Uint64("chainID", chainID), zap.Int("read", len(held)))
+	return held, nil
 }

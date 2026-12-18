@@ -262,6 +262,25 @@ func (p *Persistence) AllCommunities(memberIdentity *ecdsa.PublicKey) ([]*Commun
 	return p.queryCommunities(memberIdentity, communitiesBaseQuery)
 }
 
+// CommunityIDs returns the IDs of the stored communities, without reading their descriptions.
+func (p *Persistence) CommunityIDs() ([]cryptotypes.HexBytes, error) {
+	rows, err := p.db.Query(`SELECT id FROM communities_communities`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []cryptotypes.HexBytes
+	for rows.Next() {
+		var id cryptotypes.HexBytes
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (p *Persistence) CommunitiesCount() (int, error) {
 	var count int
 	err := p.db.QueryRow(`SELECT COUNT(1) FROM communities_communities`).Scan(&count)
@@ -1592,6 +1611,12 @@ func (p *Persistence) getCommunitiesToValidate() (map[string][]communityToValida
 
 	return communitiesToValidate, nil
 
+}
+
+func (p *Persistence) isAwaitingValidation(communityID cryptotypes.HexBytes) (bool, error) {
+	var awaiting bool
+	err := p.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM communities_validate_signer WHERE id = ?)`, communityID).Scan(&awaiting)
+	return awaiting, err
 }
 
 func (p *Persistence) getCommunityToValidateByID(communityID cryptotypes.HexBytes) ([]communityToValidate, error) {

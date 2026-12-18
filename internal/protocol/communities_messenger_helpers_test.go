@@ -295,11 +295,9 @@ func newTestCommunitiesMessenger(s *suite.Suite, messagingEnv *messaging.TestMes
 		Return(generator.NewAccount(nil, nil), nil).AnyTimes()
 
 	tokenManagerMock := mock_communities.NewMockTokenManager(ctrl)
-	tokenManagerMock.EXPECT().FindOrCreateTokenByAddress(gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(ctx context.Context, chainID uint64, address gethcommon.Address) *tokenTypes.Token {
-			time.Sleep(100 * time.Millisecond) // simulate response time
-			return nil
-		}).AnyTimes()
+	tokenManagerMock.EXPECT().RegisterCommunityAssets(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	tokenManagerMock.EXPECT().HideUnknownCommunityAssets(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	tokenManagerMock.EXPECT().CommunityTokensStored().AnyTimes()
 
 	tokenBalanceManagerMock := mock_communities.NewMockTokenBalanceManager(ctrl)
 	tokenBalanceManagerMock.EXPECT().GetBalancesByChain(gomock.Any(), gomock.Any(), gomock.Any()).
