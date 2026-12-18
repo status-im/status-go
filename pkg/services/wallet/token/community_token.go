@@ -28,27 +28,35 @@ func (tm *Manager) discoverTokenCommunityID(ctx context.Context, token *tokentyp
 	if claim, found, err := tm.communityClaim(ctx, token.ChainID, address); err != nil || (found && claim.confirmed) {
 		return
 	}
-	backend, err := tm.ethClientGetter.EthClient(token.ChainID)
+	if communityID, ok := tm.readContractCommunity(ctx, token.ChainID, address); ok {
+		tm.saveContractCommunity(ctx, token.ChainID, address, communityID)
+	}
+}
+
+// readContractCommunity returns the community that a contract names, and
+// whether its answer can be used.
+func (tm *Manager) readContractCommunity(ctx context.Context, chainID uint64, address common.Address) (string, bool) {
+	backend, err := tm.ethClientGetter.EthClient(chainID)
 	if err != nil {
-		return
+		return "", false
 	}
 	caller, err := assets.NewAssetsCaller(address, backend)
 	if err != nil {
-		return
+		return "", false
 	}
 	uri, err := caller.BaseTokenURI(&bind.CallOpts{
 		Context: ctx,
 	})
 	if err != nil {
-		return
+		return "", false
 	}
-
 	communityID := CommunityIDFromTokenURI(uri)
-	if communityID == "" && uri != "" {
-		return
-	}
+	return communityID, communityID != "" || uri == ""
+}
+
+func (tm *Manager) saveContractCommunity(ctx context.Context, chainID uint64, address common.Address, communityID string) {
 	// An empty community ID prevents further checks.
-	if err := tm.SaveCommunityClaims(ctx, token.ChainID, map[common.Address]string{address: communityID}); err != nil {
+	if err := tm.SaveCommunityClaims(ctx, chainID, map[common.Address]string{address: communityID}); err != nil {
 		logutils.ZapLogger().Error("Cannot update community id", zap.Error(err))
 		return
 	}

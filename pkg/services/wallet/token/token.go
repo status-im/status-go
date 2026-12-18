@@ -883,12 +883,19 @@ func (tm *Manager) FindOrCreateTokenByAddress(ctx context.Context, chainID uint6
 		return nil, err
 	}
 
+	communityID, read := tm.readContractCommunity(ctx, chainID, address)
+	if communityID != "" {
+		// It is no token of that community until verified.
+		tm.saveContractCommunity(ctx, chainID, address, communityID)
+		return token, nil
+	}
 	err = tm.UpsertCustom(*token)
 	if err != nil {
 		return nil, err
 	}
-
-	tm.discoverTokenCommunityID(ctx, token, address)
+	if read {
+		tm.saveContractCommunity(ctx, chainID, address, "")
+	}
 	return token, nil
 }
 

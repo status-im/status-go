@@ -10,6 +10,7 @@ import (
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/stretchr/testify/require"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/status-im/status-go/internal/rpc/chain/ethclient"
 	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/pkg/services/communitytokens/communitytokensdatabase"
+	"github.com/status-im/status-go/pkg/services/utils"
 	walletcommon "github.com/status-im/status-go/pkg/services/wallet/common"
 	types "github.com/status-im/status-go/pkg/services/wallet/token/tokenlist"
 	tokentypes "github.com/status-im/status-go/pkg/services/wallet/token/types"
@@ -643,6 +645,7 @@ type metadataClient struct {
 	nameErr     error
 	decimals    []byte
 	decimalsErr error
+	tokenURI    string
 }
 
 func (c metadataClient) EthClient(uint64) (ethclient.EthClientInterface, error) { return c, nil }
@@ -665,6 +668,9 @@ func (c metadataClient) CallContract(_ context.Context, call ethereum.CallMsg, _
 	}
 	if method.Name == "decimals" {
 		return c.decimals, c.decimalsErr
+	}
+	if method.Name == "baseTokenURI" {
+		return method.Outputs.Pack(c.tokenURI)
 	}
 	return method.Outputs.Pack("text")
 }
@@ -704,4 +710,38 @@ func TestTransferOfCustomTokenKeepsItCustom(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "MINE", token.Symbol)
 	require.Contains(t, ordinaryCustoms(t, m), assetA.Address)
+}
+
+func TestNewTokenNamingACommunityIsHiddenUntilVerified(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	uri, err := utils.SerializePublicKey(crypto.CompressPubkey(&key.PublicKey))
+	require.NoError(t, err)
+	communityID := CommunityIDFromTokenURI(uri)
+	require.NotEmpty(t, communityID)
+	for name, tc := range map[string]struct {
+		uri    string
+		custom bool
+	}{
+		"names a community": {uri: uri},
+		"names none":        {uri: "", custom: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, cleanup := setupTestTokenDB(t)
+			defer cleanup()
+			client := metadataClient{decimals: common.LeftPadBytes([]byte{18}, 32), tokenURI: tc.uri}
+			m.ContractMaker = contracts.NewContractMaker(client)
+			m.ethClientGetter = client
+
+			token, err := m.FindOrCreateTokenByAddress(context.Background(), assetA.ChainID, assetA.Address)
+
+			require.NoError(t, err)
+			require.Nil(t, token.CommunityData)
+			require.Equal(t, tc.custom, ordinaryCustoms(t, m)[assetA.Address] != nil)
+			require.Empty(t, visibleCommunityAssets(t, m))
+			if !tc.custom {
+				require.Equal(t, []CommunityClaims{{CommunityID: communityID, Contracts: []types.ChainAddress{contractOf(assetA)}}}, toVerify(t, m, time.Time{}))
+			}
+		})
+	}
 }
