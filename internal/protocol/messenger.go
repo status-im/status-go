@@ -3645,11 +3645,15 @@ func (m *Messenger) handleImportedMessages(messagesToHandle map[types.ChatFilter
 		m.handleImportMessagesMutex.Unlock()
 	}
 
-	m.handleMessagesMutex.Lock()
-	err := m.saveReceivedMessages(messageState.Response)
-	m.handleMessagesMutex.Unlock()
-	if err != nil {
-		return err
+	// The archive's receive pass resolves pending pins into the response
+	// returned to the client after the imported targets have been saved.
+	if messages := messageState.Response.Messages(); len(messages) > 0 {
+		m.handleMessagesMutex.Lock()
+		err := m.SaveMessages(messages)
+		m.handleMessagesMutex.Unlock()
+		if err != nil {
+			return err
+		}
 	}
 
 	// Save chats if they were modified
