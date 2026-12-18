@@ -116,10 +116,15 @@ func (c *LogosStorageClient) LocalDownload(cid string, output io.Writer) error {
 }
 
 func (c *LogosStorageClient) LocalDownloadWithContext(ctx context.Context, cid string, output io.Writer) error {
-	return c.node.DownloadStream(ctx, cid, storage.DownloadStreamOptions{
+	err := c.node.DownloadStream(ctx, cid, storage.DownloadStreamOptions{
 		Writer: output,
 		Local:  true,
 	})
+	// The bindings may report a cancelled stream as a bridge error.
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func (c *LogosStorageClient) FetchManifestWithContext(ctx context.Context, cid string) (LogosStorageManifest, error) {
