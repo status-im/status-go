@@ -225,6 +225,39 @@ func (s *CommunitySuite) TestEditChat() {
 	s.Require().Equal(editChanges.ChatsModified[newChatID].ChatModified.HideIfPermissionsNotMet, true)
 }
 
+func (s *CommunitySuite) TestEditChatRejectsDuplicateName() {
+	org := s.buildCommunity(&s.identity.PublicKey)
+	original := org.config.CommunityDescription.Chats[testChatID1]
+	taken := &protobuf.CommunityChat{
+		Identity:    &protobuf.ChatIdentity{DisplayName: "taken"},
+		Permissions: &protobuf.CommunityPermissions{Access: protobuf.CommunityPermissions_AUTO_ACCEPT},
+		CategoryId:  testCategoryID1,
+	}
+	_, err := org.CreateChat(testChatID2, taken)
+	s.Require().NoError(err)
+
+	renamed := proto.Clone(original).(*protobuf.CommunityChat)
+	renamed.Identity.DisplayName = taken.Identity.DisplayName
+	clock := org.Clock()
+	_, err = org.EditChat(testChatID1, renamed)
+	s.Require().ErrorIs(err, ErrInvalidCommunityDescriptionDuplicatedName)
+	s.Require().Equal(clock, org.Clock())
+	s.Require().Equal(original, org.config.CommunityDescription.Chats[testChatID1])
+
+	// Older clients could introduce duplicates. Other fields remain editable.
+	taken.Identity.DisplayName = original.Identity.DisplayName
+	edited := proto.Clone(original).(*protobuf.CommunityChat)
+	edited.Identity.Description = "updated description"
+	_, err = org.EditChat(testChatID1, edited)
+	s.Require().NoError(err)
+	s.Require().Equal(edited, org.config.CommunityDescription.Chats[testChatID1])
+
+	renamed.Identity.DisplayName = "available"
+	_, err = org.EditChat(testChatID1, renamed)
+	s.Require().NoError(err)
+	s.Require().Equal(renamed, org.config.CommunityDescription.Chats[testChatID1])
+}
+
 func (s *CommunitySuite) TestDeleteChat() {
 	org := s.buildCommunity(&s.identity.PublicKey)
 	org.config.PrivateKey = nil
