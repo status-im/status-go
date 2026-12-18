@@ -135,6 +135,7 @@ type Messenger struct {
 	selfContactSubscriptions   []chan *SelfContactChangeEvent
 	allContacts                *contactMap
 	allInstallations           *installationMap
+	installationMutex          sync.Mutex
 	modifiedInstallations      *stringBoolMap
 	installationID             string
 	database                   *sql.DB
@@ -1298,10 +1299,13 @@ func (m *Messenger) attachIdentityImagesToChatIdentity(context ChatContext, ci *
 
 // handleInstallations adds the installations in the installations map
 func (m *Messenger) handleInstallations(installations []*types.Installation) {
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
+
 	for _, installation := range installations {
 		if installation.Identity == contacts.ContactIDFromPublicKey(&m.identity.PublicKey) {
 			if _, ok := m.allInstallations.Load(installation.ID); !ok {
-				m.allInstallations.Store(installation.ID, installation)
+				m.allInstallations.Store(installation.ID, cloneInstallation(installation))
 				m.modifiedInstallations.Store(installation.ID, true)
 			}
 		}
@@ -1309,6 +1313,9 @@ func (m *Messenger) handleInstallations(installations []*types.Installation) {
 }
 
 func (m *Messenger) handleInstallationActivities(activities []types.InstallationActivity, response *MessengerResponse) {
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
+
 	for _, activity := range activities {
 		installation, ok := m.allInstallations.Load(activity.InstallationID)
 		if !ok || installation == nil || activity.Timestamp <= installation.Timestamp {
@@ -4059,7 +4066,11 @@ func (m *Messenger) saveDataAndPrepareResponse(messageState *ReceivedMessageStat
 	}
 
 	messageState.ModifiedInstallations.Range(func(id string, value bool) (shouldContinue bool) {
-		installation, _ := messageState.AllInstallations.Load(id)
+		installation, ok := messageState.AllInstallations.Load(id)
+		if !ok || installation == nil {
+			m.logger.Debug("skipping modified installation no longer in cache", zap.String("installation-id", id))
+			return true
+		}
 		messageState.Response.AddInstallation(installation)
 		if installation.InstallationMetadata != nil {
 			err = m.setInstallationMetadata(id, installation.InstallationMetadata)

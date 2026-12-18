@@ -457,6 +457,64 @@ func (s *ProcessorSuite) TestOwnDeviceActivitySurvivesSDSSyncWithoutMessages() {
 	}}, response.InstallationActivities)
 }
 
+func (s *ProcessorSuite) TestOwnDeviceActivityWithoutDecryptablePayload() {
+	db, err := testutils.SetupTestMemorySQLDB(testutils.NewTestDBInitializer([]*bindata.AssetSource{
+		{Names: encryptionmigrations.AssetNames(), AssetFunc: encryptionmigrations.Asset},
+	}))
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
+	sender := encryption.New(encryption.NewSQLitePersistence(db), "other-device", s.logger, trace.NewNoopTracer())
+
+	for _, tc := range []struct {
+		name      string
+		encrypted bool
+	}{
+		{name: "bundle only"},
+		{name: "addressed to another device", encrypted: true},
+	} {
+		s.Run(tc.name, func() {
+			spec, err := sender.BuildPublicMessage(s.processor.identity, []byte("unused"))
+			s.Require().NoError(err)
+			spec.Message.PublicMessage = nil
+			if tc.encrypted {
+				spec.Message.EncryptedMessage = map[string]*encryption.EncryptedMessageProtocol{
+					"third-device": {Payload: []byte("encrypted")},
+				}
+			}
+			payload, err := proto.Marshal(spec.Message)
+			s.Require().NoError(err)
+			hash := []byte(tc.name)
+			response, err := s.processor.ProcessMessage(&types.ReceivedMessage{
+				Sig: crypto.FromECDSAPub(&s.processor.identity.PublicKey), Hash: hash, Payload: payload,
+			})
+			s.Require().NoError(err)
+			s.Require().NotNil(response)
+			s.Require().Empty(response.Messages)
+			s.Require().Equal([][]byte{hash}, response.ConsumedEnvelopeHashes)
+			s.Require().Equal([]types.InstallationActivity{{
+				InstallationID: "other-device", Timestamp: spec.Message.Bundles[0].Timestamp,
+			}}, response.InstallationActivities)
+		})
+	}
+
+	spec, err := sender.BuildPublicMessage(s.processor.identity, []byte("unused"))
+	s.Require().NoError(err)
+	spec.Message.PublicMessage = nil
+	foreign, err := crypto.GenerateKey()
+	s.Require().NoError(err)
+	result, err := s.processor.stack.Encryption.HandleMessage(
+		context.Background(), s.processor.identity, &foreign.PublicKey, spec.Message, nil,
+	)
+	s.Require().ErrorIs(err, encryption.ErrNoPayload)
+	s.Require().Nil(result)
+	spec.Message.Bundles[0].Timestamp++
+	result, err = s.processor.stack.Encryption.HandleMessage(
+		context.Background(), s.processor.identity, &s.processor.identity.PublicKey, spec.Message, nil,
+	)
+	s.Require().Error(err)
+	s.Require().Nil(result)
+}
+
 func (s *ProcessorSuite) TestProcessMessageDatasync() {
 	senderKey, err := crypto.GenerateKey()
 	s.Require().NoError(err)
