@@ -419,6 +419,44 @@ func (s *ProcessorSuite) TestPublicMessageDoesNotAuthenticateInstallation() {
 	s.Require().Empty(response.Messages[0].EncryptionLayer.SenderInstallation)
 }
 
+func (s *ProcessorSuite) TestOwnDeviceActivitySurvivesSDSSyncWithoutMessages() {
+	native, err := sds.NewReliabilityManager(s.logger, nil, sds.WithSyncInterval(time.Millisecond))
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(native.Cleanup()) })
+	s.Require().NoError(native.EnsureChannel("presence-test"))
+	var syncPayload []byte
+	s.Require().Eventually(func() bool {
+		events, tickErr := native.Tick()
+		if tickErr == nil && len(events) > 0 {
+			syncPayload = events[0].Payload
+		}
+		return len(syncPayload) > 0
+	}, time.Second, time.Millisecond)
+	s.Require().NoError(s.processor.stack.Reliability.SetSDSAuthorizer(processorSDSAuthorizerFunc(func(sds.AuthorizationMessage) (bool, error) {
+		return true, nil
+	})))
+
+	db, err := testutils.SetupTestMemorySQLDB(testutils.NewTestDBInitializer([]*bindata.AssetSource{
+		{Names: encryptionmigrations.AssetNames(), AssetFunc: encryptionmigrations.Asset},
+	}))
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
+	sender := encryption.New(encryption.NewSQLitePersistence(db), "other-device", s.logger, trace.NewNoopTracer())
+	spec, err := sender.BuildPublicMessage(s.processor.identity, syncPayload)
+	s.Require().NoError(err)
+	payload, err := proto.Marshal(spec.Message)
+	s.Require().NoError(err)
+	response, err := s.processor.ProcessMessage(&types.ReceivedMessage{
+		Sig: crypto.FromECDSAPub(&s.processor.identity.PublicKey), Hash: []byte("presence"), Payload: payload,
+	})
+	s.Require().NoError(err)
+	s.Require().NotNil(response)
+	s.Require().Empty(response.Messages)
+	s.Require().Equal([]types.InstallationActivity{{
+		InstallationID: "other-device", Timestamp: spec.Message.Bundles[0].Timestamp,
+	}}, response.InstallationActivities)
+}
+
 func (s *ProcessorSuite) TestProcessMessageDatasync() {
 	senderKey, err := crypto.GenerateKey()
 	s.Require().NoError(err)

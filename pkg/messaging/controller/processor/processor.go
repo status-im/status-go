@@ -104,6 +104,7 @@ func (r *Processor) ProcessMessage(msg *messagingtypes.ReceivedMessage) (*messag
 		response.consumedEnvelopeHashes = append(response.consumedEnvelopeHashes, queuedMessagesResponse.consumedEnvelopeHashes...)
 		response.rejectedEnvelopeHashes = append(response.rejectedEnvelopeHashes, queuedMessagesResponse.rejectedEnvelopeHashes...)
 		response.retryableMessages = append(response.retryableMessages, queuedMessagesResponse.retryableMessages...)
+		response.installationActivities = append(response.installationActivities, queuedMessagesResponse.installationActivities...)
 	}
 
 	if msg.FromHashRatchetQueue {
@@ -118,6 +119,7 @@ func (r *Processor) ProcessMessage(msg *messagingtypes.ReceivedMessage) (*messag
 		ConsumedEnvelopeHashes: response.consumedEnvelopeHashes,
 		RejectedEnvelopeHashes: response.rejectedEnvelopeHashes,
 		RetryableMessages:      response.retryableMessages,
+		InstallationActivities: response.installationActivities,
 	}, nil
 }
 
@@ -127,6 +129,7 @@ type processMessageResponse struct {
 	consumedEnvelopeHashes [][]byte
 	rejectedEnvelopeHashes [][]byte
 	retryableMessages      []*messagingtypes.ReceivedMessage
+	installationActivities []messagingtypes.InstallationActivity
 }
 
 type sdsLayerReliability interface {
@@ -212,6 +215,9 @@ func (r *Processor) processMessage(m *messagingtypes.ReceivedMessage) (*processM
 	if err := r.completeReconstructedMessage(responseMessage); err != nil {
 		return nil, errors.Wrap(err, "failed to complete processed segmented message")
 	}
+	if activity := responseMessage.EncryptionLayer.OwnInstallationActivity; activity != nil {
+		response.installationActivities = append(response.installationActivities, *activity)
+	}
 	if responseMessage.SDSSync {
 		response.messages = nil
 		response.consumedEnvelopeHashes = hashes
@@ -277,6 +283,7 @@ func (r *Processor) processQueuedHashRatchetMessages(hashRatchetInfos []*messagi
 			response.consumedEnvelopeHashes = append(response.consumedEnvelopeHashes, r.consumedEnvelopeHashes...)
 			response.rejectedEnvelopeHashes = append(response.rejectedEnvelopeHashes, r.rejectedEnvelopeHashes...)
 			response.retryableMessages = append(response.retryableMessages, r.retryableMessages...)
+			response.installationActivities = append(response.installationActivities, r.installationActivities...)
 		}
 
 		err = r.hashRatchetStorage.DeleteMessages(processedIds)
@@ -384,6 +391,12 @@ func (r *Processor) processEncryptionLayer(ctx context.Context, m *messagingtype
 		m.EncryptionLayer.SenderInstallation = response.SenderInstallation
 		m.EncryptionLayer.HashRatchetGroupID = response.HashRatchetGroupID
 		m.EncryptionLayer.Installations = adapters.FromEncryptionInstallations(response.Installations)
+		if response.OwnInstallationTimestamp > 0 {
+			m.EncryptionLayer.OwnInstallationActivity = &messagingtypes.InstallationActivity{
+				InstallationID: protocolMessage.GetInstallationId(),
+				Timestamp:      response.OwnInstallationTimestamp,
+			}
+		}
 		m.EncryptionLayer.HashRatchetInfo = adapters.FromEncryptionHashRatchets(response.HashRatchetInfo)
 
 		err := r.ProcessSharedSecrets(response.SharedSecrets)

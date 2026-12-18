@@ -107,6 +107,10 @@ func (s *Multidevice) AddInstallations(identity []byte, timestamp int64, install
 	return s.persistence.AddInstallations(identity, timestamp, installations, defaultEnabled)
 }
 
+func (s *Multidevice) AddOwnInstallationsFromBundle(identity []byte, timestamp int64, installations []*Installation, senderID string) ([]*Installation, error) {
+	return s.persistence.AddOwnInstallationsFromBundle(identity, timestamp, installations, senderID)
+}
+
 func (s *Multidevice) SetInstallationMetadata(identity *ecdsa.PublicKey, installationID string, metadata *InstallationMetadata) error {
 	identityC := crypto.CompressPubkey(identity)
 	return s.persistence.SetInstallationMetadata(identityC, installationID, metadata)
