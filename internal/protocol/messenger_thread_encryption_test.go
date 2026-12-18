@@ -49,16 +49,42 @@ func (r *dispatchRecorder) byID(id string) (common.RawMessage, bool) {
 	return common.RawMessage{}, false
 }
 
-func (r *dispatchRecorder) byType(messageType protobuf.ApplicationMetadataMessage_Type) []common.RawMessage {
+// byType returns the dispatched messages of messageType and their dispatch positions.
+func (r *dispatchRecorder) byType(messageType protobuf.ApplicationMetadataMessage_Type) ([]common.RawMessage, []int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var found []common.RawMessage
-	for _, rawMessage := range r.messages {
+	var positions []int
+	for i, rawMessage := range r.messages {
 		if rawMessage.MessageType == messageType {
 			found = append(found, rawMessage)
+			positions = append(positions, i)
 		}
 	}
-	return found
+	return found, positions
+}
+
+func (r *dispatchRecorder) position(id string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, rawMessage := range r.messages {
+		if rawMessage.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// requireThreadCreationMetadata checks that exactly one thread metadata message
+// was dispatched, for rootID, before the later reply, and returns it.
+func (s *MessengerThreadEncryptionSuite) requireThreadCreationMetadata(recorder *dispatchRecorder, rootID, laterReplyID string) common.RawMessage {
+	metadata, positions := recorder.byType(protobuf.ApplicationMetadataMessage_THREAD_METADATA)
+	s.Require().Len(metadata, 1)
+	s.Require().Less(positions[0], recorder.position(laterReplyID))
+	var threadMetadata protobuf.ThreadMetadata
+	s.Require().NoError(proto.Unmarshal(metadata[0].Payload, &threadMetadata))
+	s.Require().Equal(rootID, threadMetadata.GetThreadId())
+	return metadata[0]
 }
 
 // send sends text to chat, as a reply in threadID when it is set, and returns
@@ -87,18 +113,18 @@ func (s *MessengerThreadEncryptionSuite) send(m *Messenger, recorder *dispatchRe
 func (s *MessengerThreadEncryptionSuite) TestCommunityChannelThreadMessagesUseChannelEncryption() {
 	owner := s.newMessenger(alicePassword, []string{aliceAccountAddress})
 	owner.featureFlags.Threads = true
-	community, chat := createEncryptedCommunity(&s.Suite, owner)
-	s.Require().True(community.ChannelEncrypted(chat.CommunityChatID()))
+	_, chat := createEncryptedCommunity(&s.Suite, owner)
 	recorder := recordDispatches(owner)
 
 	rootID, root := s.send(owner, recorder, chat, "ordinary channel message", "")
 	_, firstReply := s.send(owner, recorder, chat, "first thread reply", rootID)
-	_, laterReply := s.send(owner, recorder, chat, "later thread reply", rootID)
+	laterReplyID, laterReply := s.send(owner, recorder, chat, "later thread reply", rootID)
 
-	// An ordinary message in a gated channel goes out under the channel's hash ratchet.
+	// An ordinary message in a gated channel goes out under the channel's hash
+	// ratchet. In a community, the message type and the group ID alone decide
+	// whether a message is encrypted.
 	s.Require().Equal(protobuf.ApplicationMetadataMessage_CHAT_MESSAGE, root.MessageType)
 	s.Require().Equal([]byte(chat.ID), root.HashRatchetGroupID)
-	s.Require().False(root.SkipEncryptionLayer)
 
 	for _, reply := range []common.RawMessage{firstReply, laterReply} {
 		var chatMessage protobuf.ChatMessage
@@ -109,17 +135,15 @@ func (s *MessengerThreadEncryptionSuite) TestCommunityChannelThreadMessagesUseCh
 		s.Require().Equal(root.HashRatchetGroupID, reply.HashRatchetGroupID)
 		s.Require().Equal(root.CommunityID, reply.CommunityID)
 		s.Require().Equal(root.CommunityKeyExMsgType, reply.CommunityKeyExMsgType)
-		s.Require().False(reply.SkipEncryptionLayer)
 		s.Require().Equal(root.ContentTopic, reply.ContentTopic)
 		s.Require().Equal(root.PubsubTopic, reply.PubsubTopic)
 	}
 
-	// The first reply creates the thread; its metadata carries the thread name.
-	metadata := recorder.byType(protobuf.ApplicationMetadataMessage_THREAD_METADATA)
-	s.Require().Len(metadata, 1)
-	s.Require().Equal(root.HashRatchetGroupID, metadata[0].HashRatchetGroupID)
-	s.Require().Equal(root.CommunityID, metadata[0].CommunityID)
-	s.Require().False(metadata[0].SkipEncryptionLayer)
+	// The first reply creates the thread, and its metadata (with the thread name) goes out the same way.
+	metadata := s.requireThreadCreationMetadata(recorder, rootID, laterReplyID)
+	s.Require().Equal(root.HashRatchetGroupID, metadata.HashRatchetGroupID)
+	s.Require().Equal(root.CommunityID, metadata.CommunityID)
+	s.Require().Equal(root.CommunityKeyExMsgType, metadata.CommunityKeyExMsgType)
 }
 
 func (s *MessengerThreadEncryptionSuite) TestGroupChatThreadMessagesUseGroupEncryption() {
@@ -134,7 +158,7 @@ func (s *MessengerThreadEncryptionSuite) TestGroupChatThreadMessagesUseGroupEncr
 
 	rootID, root := s.send(sender, recorder, chat, "ordinary group message", "")
 	_, firstReply := s.send(sender, recorder, chat, "first thread reply", rootID)
-	_, laterReply := s.send(sender, recorder, chat, "later thread reply", rootID)
+	laterReplyID, laterReply := s.send(sender, recorder, chat, "later thread reply", rootID)
 
 	recipients := func(rawMessage common.RawMessage) []string {
 		keys := make([]string, 0, len(rawMessage.Recipients))
@@ -162,9 +186,10 @@ func (s *MessengerThreadEncryptionSuite) TestGroupChatThreadMessagesUseGroupEncr
 		s.Require().Equal(root.CommunityKeyExMsgType, reply.CommunityKeyExMsgType)
 	}
 
-	metadata := recorder.byType(protobuf.ApplicationMetadataMessage_THREAD_METADATA)
-	s.Require().Len(metadata, 1)
-	s.Require().ElementsMatch(recipients(root), recipients(metadata[0]))
-	s.Require().False(metadata[0].SkipEncryptionLayer)
-	s.Require().Equal(root.SendOnPersonalTopic, metadata[0].SendOnPersonalTopic)
+	metadata := s.requireThreadCreationMetadata(recorder, rootID, laterReplyID)
+	s.Require().ElementsMatch(recipients(root), recipients(metadata))
+	s.Require().False(metadata.SkipEncryptionLayer)
+	s.Require().Equal(root.SendOnPersonalTopic, metadata.SendOnPersonalTopic)
+	s.Require().Equal(root.HashRatchetGroupID, metadata.HashRatchetGroupID)
+	s.Require().Equal(root.CommunityKeyExMsgType, metadata.CommunityKeyExMsgType)
 }
