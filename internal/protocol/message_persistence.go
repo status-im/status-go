@@ -1034,6 +1034,33 @@ func (db sqlitePersistence) MessagesByIDs(ids []string) ([]*common.Message, erro
 		return nil, nil
 	}
 
+	// A repeated ID in two chunks would return its message twice.
+	seen := make(map[string]struct{}, len(ids))
+	uniqueIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	ids = uniqueIDs
+
+	// SQLite caps the number of bound parameters per statement.
+	const maxSQLiteHostParameters = 999
+	var messages []*common.Message
+	for start := 0; start < len(ids); start += maxSQLiteHostParameters {
+		end := min(start+maxSQLiteHostParameters, len(ids))
+		chunk, err := db.messagesByIDsChunk(ids[start:end])
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, chunk...)
+	}
+	return messages, nil
+}
+
+func (db sqlitePersistence) messagesByIDsChunk(ids []string) ([]*common.Message, error) {
 	idsArgs := make([]interface{}, 0, len(ids))
 	for _, id := range ids {
 		idsArgs = append(idsArgs, id)

@@ -225,11 +225,11 @@ func TestStaleGasRefreshes(t *testing.T) {
 			ApprovalGasEstimatedAt:     approvalEstimatedAt,
 		}
 	}
-	noApprovalPlaced := func(string) bool { return false }
-	approvalPlaced := func(string) bool { return true }
+	noApprovalPlaced := func(*routes.Path) bool { return false }
+	approvalPlaced := func(*routes.Path) bool { return true }
 
 	type estimators struct{ tx, approval *gasEstimator }
-	run := func(route routes.Route, placed func(string) bool, e estimators) {
+	run := func(route routes.Route, placed func(*routes.Path) bool, e estimators) {
 		refreshNow(route, staleGasRefreshes(route, placed, now, estimatorOf(e.tx), estimatorOf(e.approval)), now)
 	}
 
@@ -304,7 +304,7 @@ func TestMainTxGasEstimatedAt(t *testing.T) {
 func TestGetBestRouteForBuildCarriesRefreshedEstimates(t *testing.T) {
 	now := time.Now()
 	stale := now.Add(-routes.GasEstimateMaxAge - time.Second)
-	approvalPlaced := func(string) bool { return true }
+	approvalPlaced := func(*routes.Path) bool { return true }
 
 	newRouter := func(t *testing.T, estimated uint64) (*Router, *routes.Path) {
 		ctrl := gomock.NewController(t)
@@ -392,7 +392,7 @@ func TestRefreshActiveRouteGasRunsWithoutTheLock(t *testing.T) {
 		}).Times(1)
 
 	r.refreshActiveRouteGas(now, func(route routes.Route) []*gasRefresh {
-		return staleGasRefreshes(route, func(string) bool { return true }, now, r.txGasEstimator, r.approvalGasEstimator)
+		return staleGasRefreshes(route, func(*routes.Path) bool { return true }, now, r.txGasEstimator, r.approvalGasEstimator)
 	})
 
 	require.Equal(t, uint64(150000), old.EstimatedTxGasAmount, "the estimate ran on a copy")
@@ -409,7 +409,7 @@ func TestApplyGasRefreshesKeepsTheEstimatedValue(t *testing.T) {
 		AmountIn:      bigHex(974_800),
 	}
 	route := routes.Route{path}
-	refreshes := staleGasRefreshes(route, func(string) bool { return false }, now,
+	refreshes := staleGasRefreshes(route, func(*routes.Path) bool { return false }, now,
 		estimatorOf(&gasEstimator{gas: 22050, raw: 21000}), estimatorOf(&gasEstimator{}))
 	require.Len(t, refreshes, 1)
 

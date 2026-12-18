@@ -29,6 +29,7 @@ type testState struct {
 	walletDb        *sql.DB
 	mockCtrl        *gomock.Controller
 	ethClientGetter *mock_chainutils.MockEthClientGetter
+	nonceGetter     *mock_chainutils.MockNonceGetter
 	feeManager      *mock_chainutils.MockFeeManager
 	service         *Service
 	api             *API
@@ -89,12 +90,14 @@ func setupTests(t *testing.T) (state testState) {
 	require.NoError(t, err)
 
 	state.ethClientGetter = mock_chainutils.NewMockEthClientGetter(state.mockCtrl)
+	state.nonceGetter = mock_chainutils.NewMockNonceGetter(state.mockCtrl)
 	state.feeManager = mock_chainutils.NewMockFeeManager(state.mockCtrl)
 
 	state.service = NewService(
 		zap.NewNop(),
 		state.walletDb,
 		state.ethClientGetter,
+		state.nonceGetter,
 		state.feeManager,
 		networkManager,
 		&Config{},

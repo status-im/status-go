@@ -226,37 +226,41 @@ func (r *Router) getBalance(ctx context.Context, chainID uint64, token *tokentyp
 }
 
 func (r *Router) resolveSuggestedNonceForPath(ctx context.Context, path *routes.Path, address common.Address, usedNonces map[uint64]uint64) error {
-	var nextNonce uint64
-	if nonce, ok := usedNonces[path.FromChain.ChainID]; ok {
-		nextNonce = nonce + 1
-		r.logger.Debug("resolveSuggestedNonceForPath: reusing local nonce counter",
-			zap.Uint64("chainId", path.FromChain.ChainID),
-			zap.Uint64("nextNonce", nextNonce))
+	chainID, from := path.FromChain.ChainID, cryptotypes.Address(address)
+	approvalPlaced := path.ApprovalRequired && path.SentApprovalNonce != nil
+
+	var nonce uint64
+	var err error
+	if used, ok := usedNonces[chainID]; ok && !approvalPlaced {
+		nonce, err = r.transactor.NextNonceAfter(chainID, from, used)
 	} else {
-		nonce, err := r.transactor.NextNonce(ctx, r.rpcClient, path.FromChain.ChainID, cryptotypes.Address(address))
-		if err != nil {
-			r.logger.Error("resolveSuggestedNonceForPath: NextNonce failed",
-				zap.Uint64("chainId", path.FromChain.ChainID),
-				zap.Stringer("address", address),
-				zap.Error(err))
-			return err
+		nonce, err = r.transactor.NextNonce(ctx, r.rpcClient, chainID, from)
+	}
+	if err != nil {
+		return fmt.Errorf("resolving the next nonce: %w", err)
+	}
+
+	if path.ApprovalRequired {
+		approvalNonce := nonce
+		if approvalPlaced {
+			approvalNonce = uint64(*path.SentApprovalNonce)
 		}
-		nextNonce = nonce
-		r.logger.Debug("resolveSuggestedNonceForPath: fetched nonce from chain",
-			zap.Uint64("chainId", path.FromChain.ChainID),
-			zap.Uint64("nextNonce", nextNonce))
-	}
+		path.SuggestedApprovalTxNonce = (*hexutil.Uint64)(&approvalNonce)
 
-	usedNonces[path.FromChain.ChainID] = nextNonce
-	if !path.ApprovalRequired {
-		path.SuggestedTxNonce = (*hexutil.Uint64)(&nextNonce)
-	} else {
-		path.SuggestedApprovalTxNonce = (*hexutil.Uint64)(&nextNonce)
-		txNonce := nextNonce + 1
-		path.SuggestedTxNonce = (*hexutil.Uint64)(&txNonce)
-
-		usedNonces[path.FromChain.ChainID] = txNonce
+		if nonce <= approvalNonce {
+			nonce, err = r.transactor.NextNonceAfter(chainID, from, approvalNonce)
+			if err != nil {
+				return fmt.Errorf("resolving the nonce after the approval: %w", err)
+			}
+		}
 	}
+	path.SuggestedTxNonce = (*hexutil.Uint64)(&nonce)
+	usedNonces[chainID] = nonce
+
+	r.logger.Debug("resolveSuggestedNonceForPath: resolved",
+		zap.Uint64("chainId", chainID),
+		zap.Uint64("txNonce", nonce),
+		zap.Bool("approvalPlaced", approvalPlaced))
 	return nil
 }
 
@@ -326,8 +330,8 @@ func (r *Router) setPathFields(path *routes.Path, fetchedFees *fees.SuggestedFee
 
 	path.TxGasAmount = path.SuggestedTxGasAmount
 	path.ApprovalGasAmount = path.SuggestedApprovalGasAmount
-	path.TxNonce = path.SuggestedTxNonce
-	path.ApprovalTxNonce = path.SuggestedApprovalTxNonce
+	path.TxNonce, path.TxNonceChosen = path.SuggestedTxNonce, false
+	path.ApprovalTxNonce, path.ApprovalTxNonceChosen = path.SuggestedApprovalTxNonce, false
 
 	return nil
 }
@@ -437,7 +441,9 @@ func (r *Router) applyNonCustomApprovalFees(path *routes.Path, fetchedFees *fees
 // applyCustomApprovalFeeMode applies custom fee mode for approval transaction
 func (r *Router) applyCustomApprovalFeeMode(ctx context.Context, path *routes.Path, fetchedFees *fees.SuggestedFees, eipP1559EnabledChain bool, params *requests.PathTxCustomParams) error {
 
-	path.ApprovalTxNonce = (*hexutil.Uint64)(&params.Nonce)
+	if params.Nonce != nil {
+		path.ApprovalTxNonce, path.ApprovalTxNonceChosen = (*hexutil.Uint64)(params.Nonce), true
+	}
 	path.ApprovalGasAmount = params.GasAmount
 
 	if !eipP1559EnabledChain {
@@ -514,7 +520,9 @@ func (r *Router) applyNonCustomTxFees(path *routes.Path, fetchedFees *fees.Sugge
 // applyCustomTxFeeMode applies custom fee mode for main transaction
 func (r *Router) applyCustomTxFeeMode(ctx context.Context, path *routes.Path, fetchedFees *fees.SuggestedFees, eipP1559EnabledChain bool, params *requests.PathTxCustomParams) error {
 
-	path.TxNonce = (*hexutil.Uint64)(&params.Nonce)
+	if params.Nonce != nil {
+		path.TxNonce, path.TxNonceChosen = (*hexutil.Uint64)(params.Nonce), true
+	}
 	path.TxGasAmount = params.GasAmount
 
 	if !eipP1559EnabledChain {
