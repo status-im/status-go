@@ -690,3 +690,18 @@ func TestReadCommunityTokenMetadata(t *testing.T) {
 		})
 	}
 }
+
+// The contract of a custom token was read before: a transfer of it reads nothing.
+func TestTransferOfCustomTokenKeepsItCustom(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	require.NoError(t, m.UpsertCustom(tokentypes.Token{Token: &types.Token{ChainID: assetA.ChainID, Address: assetA.Address, Symbol: "MINE"}}))
+	claimed(t, m, testCommunity, assetA)
+
+	token, err := m.FindOrCreateTokenByAddress(ctx, assetA.ChainID, assetA.Address)
+
+	require.NoError(t, err)
+	require.Equal(t, "MINE", token.Symbol)
+	require.Contains(t, ordinaryCustoms(t, m), assetA.Address)
+}

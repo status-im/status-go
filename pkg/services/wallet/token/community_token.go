@@ -25,6 +25,9 @@ func (tm *Manager) discoverTokenCommunityID(ctx context.Context, token *tokentyp
 		// Token is invalid or is alrady discovered. Nothing to do here.
 		return
 	}
+	if claim, found, err := tm.communityClaim(ctx, token.ChainID, address); err != nil || (found && claim.confirmed) {
+		return
+	}
 	backend, err := tm.ethClientGetter.EthClient(token.ChainID)
 	if err != nil {
 		return
@@ -45,7 +48,7 @@ func (tm *Manager) discoverTokenCommunityID(ctx context.Context, token *tokentyp
 		return
 	}
 	// An empty community ID prevents further checks.
-	if err := tm.setDiscoveredCommunityID(ctx, token.Token, communityID); err != nil {
+	if err := tm.SaveCommunityClaims(ctx, token.ChainID, map[common.Address]string{address: communityID}); err != nil {
 		logutils.ZapLogger().Error("Cannot update community id", zap.Error(err))
 		return
 	}
