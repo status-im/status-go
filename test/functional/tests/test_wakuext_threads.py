@@ -10,6 +10,11 @@ from resources.enums import MessageContentType, MuteType
 from steps import async_messenger, messenger
 from waku_params import parametrize_waku_light_client, parametrize_waku_light_client_non_lc
 
+
+class _ReceiverThreadSearchChatNotFound(Exception):
+    """The known failure of status-im/status-go#7974, raised only by the final search call."""
+
+
 THREAD_NAME_LIMIT = 50
 THREAD_RENAME_LIMIT = 100
 PERSONAL_SECTION_ID = "personal"
@@ -421,7 +426,7 @@ class TestWakuextThreadExtras:
     @pytest.mark.xfail(
         reason="Receiver-side thread search returns Chat not found; see https://github.com/status-im/status-go/issues/7974",
         strict=True,
-        raises=ApiResponseError,
+        raises=_ReceiverThreadSearchChatNotFound,
     )
     async def test_search_incoming_one_to_one_thread_reply(self, sender, receiver):
         sender_chat_id, receiver_chat_id, _ = await _open_shared_chat(sender, receiver, ChatKind.ONE_TO_ONE)
@@ -442,7 +447,12 @@ class TestWakuextThreadExtras:
         sibling_id = _message_by_text(sibling, sibling_text)["id"]
         await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=sibling_id, timeout=60, check_buffer=True)
 
-        found = receiver.wakuext_service.all_messages_from_thread_which_match_term(receiver_chat_id, thread_id, match, False)
+        try:
+            found = receiver.wakuext_service.all_messages_from_thread_which_match_term(receiver_chat_id, thread_id, match, False)
+        except ApiResponseError as error:
+            if "Chat not found" not in str(error):
+                raise
+            raise _ReceiverThreadSearchChatNotFound(str(error)) from error
         assert [message["id"] for message in found["messages"]] == [reply_id]
 
     @pytest.mark.spec("SC-THRD-03")
