@@ -526,6 +526,24 @@ func TestMessagesByIDsAboveSQLiteParameterLimit(t *testing.T) {
 	require.Len(t, m, len(stored))
 }
 
+func TestMessagesByIDsReturnsARepeatedIDOnce(t *testing.T) {
+	db, err := openTestDB()
+	require.NoError(t, err)
+	p := newSQLitePersistence(db)
+
+	require.NoError(t, insertMinimalMessage(p, "repeated"))
+	ids := make([]string, 1200)
+	for i := range ids {
+		ids[i] = "missing-" + strconv.Itoa(i)
+	}
+	ids[0] = "repeated"
+	ids[len(ids)-1] = "repeated"
+
+	m, err := p.MessagesByIDs(ids)
+	require.NoError(t, err)
+	require.Len(t, m, 1)
+}
+
 func TestMessagesByIDs_WithDiscordMessagesPayload(t *testing.T) {
 	db, err := openTestDB()
 	require.NoError(t, err)
