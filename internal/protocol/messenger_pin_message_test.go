@@ -276,7 +276,6 @@ func (s *MessengerPinMessageSuite) TestHandlePinMessageRejectsThreadReply() {
 	s.Require().Empty(pinned, "the received pin of a thread reply was stored")
 	s.Require().Empty(response.PinMessages())
 	s.Require().Empty(response.Messages())
-	s.T().Fatalf("%s looks fixed; remove the known-failure guard", issue)
 }
 
 func (s *MessengerPinMessageSuite) TestSendPinMessageRejectsTargetFromAnotherChat() {
