@@ -39,3 +39,23 @@ func TestParseTXTReportsAFailedLookup(t *testing.T) {
 	_, err := parseTXT(answer(t, dnsmessage.RCodeNameError, nil))
 	require.Error(t, err)
 }
+
+func TestSplitTXTRecordsJoinsEachRecordsStrings(t *testing.T) {
+	first := []byte("\x05hello\x05 dns!")
+	second := []byte("\x03abc")
+	buf := append([]byte{0, byte(len(first))}, first...)
+	buf = append(buf, 0, byte(len(second)))
+	buf = append(buf, second...)
+
+	records, err := splitTXTRecords(buf)
+	require.NoError(t, err)
+	require.Equal(t, []string{"hello dns!", "abc"}, records)
+}
+
+func TestSplitTXTRecordsRejectsATruncatedList(t *testing.T) {
+	_, err := splitTXTRecords([]byte{0, 9, 3, 'a', 'b', 'c'})
+	require.Error(t, err)
+
+	_, err = splitTXTRecords([]byte{0, 2, 5, 'a'})
+	require.Error(t, err)
+}

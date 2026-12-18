@@ -6,6 +6,6 @@ import "errors"
 
 const supported = false
 
-func queryTXT(string) ([]byte, error) {
+func lookupTXT(string) ([]string, error) {
 	return nil, errors.New("osdns: not supported on this platform")
 }

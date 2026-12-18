@@ -29,26 +29,24 @@ func New() *Resolver {
 // LookupTXT returns the TXT records of domain, each record's strings joined.
 func (r *Resolver) LookupTXT(ctx context.Context, domain string) ([]string, error) {
 	type result struct {
-		answer []byte
-		err    error
+		records []string
+		err     error
 	}
 	done := make(chan result, 1)
 	go func() {
 		defer panics.LogOnPanic()
-		answer, err := queryTXT(domain)
-		done <- result{answer, err}
+		records, err := lookupTXT(domain)
+		done <- result{records, err}
 	}()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case res := <-done:
-		if res.err != nil {
-			return nil, res.err
-		}
-		return parseTXT(res.answer)
+		return res.records, res.err
 	}
 }
 
+// parseTXT reads the TXT records from a DNS response message.
 func parseTXT(answer []byte) ([]string, error) {
 	var p dnsmessage.Parser
 	header, err := p.Start(answer)
@@ -86,4 +84,39 @@ func parseTXT(answer []byte) ([]string, error) {
 		}
 		records = append(records, record)
 	}
+}
+
+// joinTXTData joins the length-prefixed strings of one TXT record's RDATA.
+func joinTXTData(rdata []byte) (string, error) {
+	record := make([]byte, 0, len(rdata))
+	for len(rdata) > 0 {
+		n := int(rdata[0])
+		if 1+n > len(rdata) {
+			return "", errors.New("malformed TXT record")
+		}
+		record = append(record, rdata[1:1+n]...)
+		rdata = rdata[1+n:]
+	}
+	return string(record), nil
+}
+
+// splitTXTRecords reads TXT RDATA entries, each prefixed with a 2-byte big-endian length.
+func splitTXTRecords(buf []byte) ([]string, error) {
+	var records []string
+	for len(buf) > 0 {
+		if len(buf) < 2 {
+			return nil, errors.New("malformed TXT record list")
+		}
+		n := int(buf[0])<<8 | int(buf[1])
+		if 2+n > len(buf) {
+			return nil, errors.New("malformed TXT record list")
+		}
+		record, err := joinTXTData(buf[2 : 2+n])
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+		buf = buf[2+n:]
+	}
+	return records, nil
 }
