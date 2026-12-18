@@ -269,7 +269,9 @@ func (s *MessengerPinMessageSuite) TestHandlePinMessageRejectsThreadReply() {
 
 			// Positive control: the same pinner pins an ordinary message in the same chat.
 			control := buildTestMessage(*chat)
-			control.ID = "control-message-id"
+			// Pin IDs are derived from the hex-decoded message ID, so both IDs must be
+			// distinct valid hex or the two pins share one ID.
+			control.ID = "0xc0"
 			s.Require().NoError(receiver.SaveMessages([]*common.Message{control}))
 			controlResponse := &MessengerResponse{}
 			s.Require().NoError(receiver.handlePinMessage(pinner, 1000, controlResponse, &protobuf.PinMessage{
@@ -284,7 +286,7 @@ func (s *MessengerPinMessageSuite) TestHandlePinMessageRejectsThreadReply() {
 
 			threadID := "thread-id"
 			reply := buildTestMessage(*chat)
-			reply.ID = "thread-reply-id"
+			reply.ID = "0xae"
 			reply.ChatMessage.ThreadId = &threadID
 			if tc.replyFirst {
 				s.Require().NoError(receiver.SaveMessages([]*common.Message{reply}))
@@ -301,6 +303,9 @@ func (s *MessengerPinMessageSuite) TestHandlePinMessageRejectsThreadReply() {
 			if handleErr != nil {
 				s.Require().ErrorIs(handleErr, ErrThreadMessagePinningUnsupported)
 			}
+			for _, pin := range response.PinMessages() {
+				s.Require().NotEqual(controlResponse.PinMessages()[0].ID, pin.ID, "the reply pin reused the control pin's ID")
+			}
 			if !tc.replyFirst {
 				s.Require().NoError(receiver.SaveMessages([]*common.Message{reply}))
 			}
@@ -315,7 +320,10 @@ func (s *MessengerPinMessageSuite) TestHandlePinMessageRejectsThreadReply() {
 			replyPinStored := len(pinnedIDs) == 2 &&
 				(pinnedIDs[0] == reply.ID && pinnedIDs[1] == control.ID || pinnedIDs[0] == control.ID && pinnedIDs[1] == reply.ID)
 			replyPinReturned := len(response.PinMessages()) == 1 && response.PinMessages()[0].MessageId == reply.ID
-			if handleErr == nil && replyPinStored && replyPinReturned && len(response.Messages()) == 1 {
+			replyPinAnnounced := len(response.Messages()) == 1 &&
+				response.Messages()[0].ContentType == protobuf.ChatMessage_SYSTEM_MESSAGE_PINNED_MESSAGE &&
+				response.Messages()[0].ResponseTo == reply.ID
+			if handleErr == nil && replyPinStored && replyPinReturned && replyPinAnnounced {
 				s.T().Skipf("known failure: the receiver stored the thread reply pin; see %s", knownIssue7973)
 			}
 
