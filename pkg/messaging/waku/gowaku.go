@@ -85,6 +85,7 @@ import (
 	"github.com/status-im/status-go/pkg/messaging/sdstest"
 	"github.com/status-im/status-go/pkg/messaging/waku/common"
 	"github.com/status-im/status-go/pkg/messaging/waku/fleets"
+	"github.com/status-im/status-go/pkg/messaging/waku/osdns"
 	"github.com/status-im/status-go/pkg/messaging/waku/types"
 )
 
@@ -487,6 +488,10 @@ func (w *Waku) dnsDiscover(ctx context.Context, enrtreeAddress string, apply fnA
 		}
 		if resolver != nil {
 			opts = append(opts, dnsdisc.WithResolver(resolver))
+		} else if nameserver == "" {
+			if osResolver := osdns.New(); osResolver != nil {
+				opts = append(opts, dnsdisc.WithResolver(osResolver))
+			}
 		}
 
 		discoveredNodes, err := dnsdisc.RetrieveNodes(ctx, enrtreeAddress, opts...)

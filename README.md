@@ -45,7 +45,7 @@ make statusgo-ios-library ARCH=arm64 \
   IPHONE_SDK=iphonesimulator IOS_TARGET=14.0
 ```
 
-Android uses NDK 27.2.12479018 and API 28 or newer; use `HOST_OS=linux` on Linux.
+Android uses NDK 27.2.12479018 and API 29 or newer; use `HOST_OS=linux` on Linux.
 iOS requires Xcode, with minimum iOS 13 for devices and Intel simulators, or 14
 for arm64 simulators. The token library uses the same SDK and minimum as the Go
 consumer. For Linux cross builds,
