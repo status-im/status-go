@@ -4,9 +4,15 @@ import (
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 )
 
+type InstallationActivity struct {
+	InstallationID string
+	Timestamp      int64
+}
+
 type HandleMessageResponse struct {
-	Messages        []*Message
-	AckedMessageIDs []cryptotypes.HexBytes
+	Messages               []*Message
+	AckedMessageIDs        []cryptotypes.HexBytes
+	InstallationActivities []InstallationActivity
 	// ConsumedEnvelopeHashes identifies control-message envelopes to confirm
 	// even though they produce no application messages.
 	ConsumedEnvelopeHashes [][]byte

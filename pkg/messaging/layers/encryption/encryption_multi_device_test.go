@@ -1,6 +1,7 @@
 package encryption
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"fmt"
 	"testing"
@@ -158,6 +159,59 @@ func (s *EncryptionServiceMultiDeviceSuite) TestProcessPublicBundle() {
 	s.Require().Equal(2, len(alice1MergedBundle3.GetSignedPreKeys()))
 	s.Require().NotNil(alice1MergedBundle3.GetSignedPreKeys()["alice1"])
 	s.Require().NotNil(alice1MergedBundle3.GetSignedPreKeys()["alice3"])
+}
+
+func (s *EncryptionServiceMultiDeviceSuite) TestOwnBundleActivityOnlyUpdatesSender() {
+	key := s.services[aliceUser].key
+	receiver := s.services[aliceUser].services[0]
+	sender := s.services[aliceUser].services[1]
+	other := s.services[aliceUser].services[2]
+
+	senderBundle, err := sender.GetBundle(key)
+	s.Require().NoError(err)
+	otherBundle, err := other.GetBundle(key)
+	s.Require().NoError(err)
+	_, err = receiver.ProcessPublicBundle(key, senderBundle)
+	s.Require().NoError(err)
+	_, err = receiver.ProcessPublicBundle(key, otherBundle)
+	s.Require().NoError(err)
+	_, err = sender.ProcessPublicBundle(key, otherBundle)
+	s.Require().NoError(err)
+	s.Require().NoError(sender.EnableInstallation(&key.PublicKey, "alice3"))
+
+	older, err := sender.BuildPublicMessage(key, []byte("older"))
+	s.Require().NoError(err)
+	newer, err := sender.BuildPublicMessage(key, []byte("newer"))
+	s.Require().NoError(err)
+	s.Require().Greater(newer.Message.Bundles[0].Timestamp, older.Message.Bundles[0].Timestamp)
+	s.Require().Contains(newer.Message.Bundles[0].SignedPreKeys, "alice3")
+
+	response, err := receiver.HandleMessage(context.Background(), key, &key.PublicKey, newer.Message, nil)
+	s.Require().NoError(err)
+	s.Require().Equal(newer.Message.Bundles[0].Timestamp, response.OwnInstallationTimestamp)
+	_, err = receiver.HandleMessage(context.Background(), key, &key.PublicKey, older.Message, nil)
+	s.Require().NoError(err)
+
+	installations, err := receiver.GetOurInstallations(&key.PublicKey)
+	s.Require().NoError(err)
+	timestamps := make(map[string]int64)
+	for _, installation := range installations {
+		timestamps[installation.ID] = installation.Timestamp
+	}
+	s.Require().Equal(newer.Message.Bundles[0].Timestamp, timestamps["alice2"])
+	s.Require().Equal(otherBundle.Timestamp, timestamps["alice3"])
+
+	foreignEnvelope, err := sender.BuildPublicMessage(key, []byte("foreign"))
+	s.Require().NoError(err)
+	s.Require().Greater(foreignEnvelope.Message.Bundles[0].Timestamp, newer.Message.Bundles[0].Timestamp)
+	response, err = receiver.HandleMessage(context.Background(), key, &s.services[bobUser].key.PublicKey, foreignEnvelope.Message, nil)
+	s.Require().NoError(err)
+	s.Require().Zero(response.OwnInstallationTimestamp)
+	installations, err = receiver.GetOurInstallations(&key.PublicKey)
+	s.Require().NoError(err)
+	for _, installation := range installations {
+		s.Require().Equal(timestamps[installation.ID], installation.Timestamp)
+	}
 }
 
 func (s *EncryptionServiceMultiDeviceSuite) TestProcessPublicBundleOutOfOrder() {

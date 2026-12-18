@@ -52,6 +52,35 @@ func (s *SQLLitePersistenceTestSuite) TestAddInstallations() {
 	s.Require().Equal(installations, addedInstallations)
 }
 
+func (s *SQLLitePersistenceTestSuite) TestOwnBundleUpdatesOnlySenderTimestamp() {
+	identity := []byte("alice")
+	installations := []*Installation{{ID: "sender", Version: 1}, {ID: "other", Version: 1}}
+	_, err := s.service.AddInstallations(identity, 100, installations, true)
+	s.Require().NoError(err)
+	s.Require().NoError(s.service.SetInstallationMetadata(identity, "sender", &InstallationMetadata{Name: "phone"}))
+
+	added, err := s.service.AddOwnInstallationsFromBundle(identity, 200,
+		[]*Installation{{ID: "sender", Version: 2}, {ID: "other", Version: 2}, {ID: "new", Version: 1}}, "sender")
+	s.Require().NoError(err)
+	s.Require().Len(added, 1)
+	s.Require().Equal("new", added[0].ID)
+
+	_, err = s.service.AddOwnInstallationsFromBundle(identity, 150, installations, "sender")
+	s.Require().NoError(err)
+	actual, err := s.service.GetInstallations(identity)
+	s.Require().NoError(err)
+	byID := make(map[string]*Installation)
+	for _, installation := range actual {
+		byID[installation.ID] = installation
+	}
+	s.Require().Equal(int64(200), byID["sender"].Timestamp)
+	s.Require().Equal(int64(100), byID["other"].Timestamp)
+	s.Require().Zero(byID["new"].Timestamp)
+	s.Require().True(byID["sender"].Enabled)
+	s.Require().Equal("phone", byID["sender"].InstallationMetadata.Name)
+	s.Require().Equal(uint32(2), byID["other"].Version)
+}
+
 func (s *SQLLitePersistenceTestSuite) TestAddInstallationVersions() {
 	identity := []byte("alice")
 	installations := []*Installation{

@@ -1308,6 +1308,19 @@ func (m *Messenger) handleInstallations(installations []*types.Installation) {
 	}
 }
 
+func (m *Messenger) handleInstallationActivities(activities []types.InstallationActivity, response *MessengerResponse) {
+	for _, activity := range activities {
+		installation, ok := m.allInstallations.Load(activity.InstallationID)
+		if !ok || installation == nil || activity.Timestamp <= installation.Timestamp {
+			continue
+		}
+		updated := *installation
+		updated.Timestamp = activity.Timestamp
+		m.allInstallations.Store(activity.InstallationID, &updated)
+		response.AddInstallation(&updated)
+	}
+}
+
 // handleEncryptionLayerSubscriptions handles events from the encryption layer
 func (m *Messenger) handleEncryptionLayerSubscriptions(subscriptions *types.EncryptionSubscriptions) {
 	m.shutdownWaitGroup.Add(1)
@@ -3767,6 +3780,7 @@ func (m *Messenger) handleRetrievedMessagesWithSDSRetries(chatWithMessages map[t
 					allMessagesProcessed = false
 				}
 			}
+			m.handleInstallationActivities(handleMessagesResponse.InstallationActivities, messageState.Response)
 
 			m.processCommunityChanges(messageState)
 
