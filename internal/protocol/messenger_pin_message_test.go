@@ -197,9 +197,12 @@ func (s *MessengerPinMessageSuite) TestSendPinMessageRejectsThreadMessage() {
 	pinMessage := common.NewPinMessage()
 	pinMessage.ChatId = chat.ID
 	pinMessage.MessageId = threadMessage.ID
-	pinMessage.Pinned = true
-	_, err := s.m.SendPinMessage(context.Background(), pinMessage)
-	s.Require().ErrorIs(err, ErrThreadMessagePinningUnsupported)
+	for _, pinned := range []bool{true, false} {
+		pinMessage.Pinned = pinned
+		response, err := s.m.SendPinMessage(context.Background(), pinMessage)
+		s.Require().ErrorIs(err, ErrThreadMessagePinningUnsupported)
+		s.Require().Nil(response)
+	}
 
 	pinnedMessages, _, err := s.m.PinnedMessageByChatID(chat.ID, "", 10)
 	s.Require().NoError(err)
@@ -207,43 +210,165 @@ func (s *MessengerPinMessageSuite) TestSendPinMessageRejectsThreadMessage() {
 }
 
 func (s *MessengerPinMessageSuite) TestHandlePinMessageBeforeTarget() {
-	theirMessenger := s.newMessenger()
-	theirChat := CreateOneToOneChat("missing-pin-target", &s.privateKey.PublicKey, s.m.getTimesource())
-	s.Require().NoError(theirMessenger.SaveChat(theirChat))
+	for _, pinned := range []bool{true, false} {
+		name := "pending pin becomes visible"
+		if !pinned {
+			name = "newer unpin supersedes pending pin"
+		}
+		s.Run(name, func() {
+			receiver := s.newMessenger()
+			chat := CreateOneToOneChat("missing-pin-target", &s.privateKey.PublicKey, receiver.getTimesource())
+			s.Require().NoError(receiver.SaveChat(chat))
 
-	target := buildTestMessage(*theirChat)
-	target.ID = "pending-message-id"
+			target := buildTestMessage(*chat)
+			target.ID = "0x01"
+			pin := &protobuf.PinMessage{
+				ChatId:      chat.ID,
+				MessageId:   target.ID,
+				Pinned:      true,
+				Clock:       target.Clock + 1,
+				MessageType: protobuf.MessageType_ONE_TO_ONE,
+			}
+			pinner := &contacts.Contact{ID: s.m.myHexIdentity()}
+			state := receiver.buildMessageState()
+			s.Require().NoError(receiver.handlePinMessage(pinner, 1000, state.Response, pin, false))
+			if !pinned {
+				unpin := &protobuf.PinMessage{
+					ChatId:      pin.ChatId,
+					MessageId:   pin.MessageId,
+					Clock:       pin.Clock + 1,
+					MessageType: pin.MessageType,
+				}
+				s.Require().NoError(receiver.handlePinMessage(pinner, 1000, state.Response, unpin, false))
+				s.Require().NoError(receiver.handlePinMessage(pinner, 1000, state.Response, pin, false))
+			}
 
-	pinMessage := &protobuf.PinMessage{
-		ChatId:      theirChat.ID,
-		MessageId:   target.ID,
-		Pinned:      true,
-		Clock:       1,
-		MessageType: protobuf.MessageType_ONE_TO_ONE,
+			response, err := receiver.saveDataAndPrepareResponse(state)
+			s.Require().NoError(err)
+			s.Require().Empty(response.PinMessages())
+			s.Require().Empty(response.Messages())
+			s.Require().Empty(response.Chats())
+
+			state = receiver.buildMessageState()
+			state.Response.AddMessage(target)
+			response, err = receiver.saveDataAndPrepareResponse(state)
+			s.Require().NoError(err)
+			s.Require().Len(response.PinMessages(), 1)
+			s.Require().Equal(target.ID, response.PinMessages()[0].MessageId)
+			s.Require().Equal(pinned, response.PinMessages()[0].Pinned)
+
+			pinnedMessages, _, err := receiver.PinnedMessageByChatID(chat.ID, "", 10)
+			s.Require().NoError(err)
+			if pinned {
+				s.Require().Len(pinnedMessages, 1)
+				s.Require().Equal(target.ID, pinnedMessages[0].Message.ID)
+				s.Require().Len(response.Messages(), 2)
+			} else {
+				s.Require().Empty(pinnedMessages)
+				s.Require().Len(response.Messages(), 1)
+			}
+
+			response, err = receiver.saveDataAndPrepareResponse(receiver.buildMessageState())
+			s.Require().NoError(err)
+			s.Require().Empty(response.PinMessages())
+			s.Require().Empty(response.Messages())
+		})
 	}
-	response := &MessengerResponse{}
-	err := theirMessenger.handlePinMessage(
-		&contacts.Contact{ID: s.m.myHexIdentity()},
-		1000,
-		response,
-		pinMessage,
-		false,
-	)
-	s.Require().NoError(err)
-	s.Require().Len(response.PinMessages(), 1)
-	s.Require().Equal(target.ID, response.PinMessages()[0].MessageId)
-	s.Require().Len(response.Messages(), 1)
+}
 
-	pinnedMessages, _, err := theirMessenger.PinnedMessageByChatID(theirChat.ID, "", 10)
-	s.Require().NoError(err)
-	s.Require().Empty(pinnedMessages)
+func (s *MessengerPinMessageSuite) TestHandlePinMessageRejectsThreadReply() {
+	for _, order := range []string{"reply first", "pin first", "same batch"} {
+		s.Run(order, func() {
+			receiver := s.newMessenger()
+			chat := CreateOneToOneChat("incoming-pin", &s.privateKey.PublicKey, receiver.getTimesource())
+			s.Require().NoError(receiver.SaveChat(chat))
+			pinner := &contacts.Contact{ID: s.m.myHexIdentity()}
 
-	s.Require().NoError(theirMessenger.SaveMessages([]*common.Message{target}))
+			// The same sender can pin an ordinary message in this chat.
+			control := buildTestMessage(*chat)
+			control.ID = "0x01"
+			s.Require().NoError(receiver.SaveMessages([]*common.Message{control}))
+			controlResponse := &MessengerResponse{}
+			s.Require().NoError(receiver.handlePinMessage(pinner, 1000, controlResponse, &protobuf.PinMessage{
+				ChatId:      chat.ID,
+				MessageId:   control.ID,
+				Pinned:      true,
+				Clock:       control.Clock + 1,
+				MessageType: protobuf.MessageType_ONE_TO_ONE,
+			}, false))
+			s.Require().Len(controlResponse.PinMessages(), 1)
 
-	pinnedMessages, _, err = theirMessenger.PinnedMessageByChatID(theirChat.ID, "", 10)
-	s.Require().NoError(err)
-	s.Require().Len(pinnedMessages, 1)
-	s.Require().Equal(target.ID, pinnedMessages[0].Message.ID)
+			unread := chat.UnviewedMessagesCount
+			chatClock := chat.LastClockValue
+			threadID := "thread-id"
+			reply := buildTestMessage(*chat)
+			reply.ID = "0x02"
+			reply.ThreadId = &threadID
+			state := receiver.buildMessageState()
+			switch order {
+			case "reply first":
+				s.Require().NoError(receiver.SaveMessages([]*common.Message{reply}))
+			case "same batch":
+				state.Response.AddMessage(reply)
+			}
+
+			s.Require().NoError(receiver.handlePinMessage(pinner, 1000, state.Response, &protobuf.PinMessage{
+				ChatId:      chat.ID,
+				MessageId:   reply.ID,
+				Pinned:      true,
+				Clock:       reply.Clock + 2,
+				MessageType: protobuf.MessageType_ONE_TO_ONE,
+			}, false))
+
+			response, err := receiver.saveDataAndPrepareResponse(state)
+			s.Require().NoError(err)
+			s.Require().Empty(response.PinMessages())
+			if order == "pin first" {
+				s.Require().Empty(response.Messages())
+				state = receiver.buildMessageState()
+				state.Response.AddMessage(reply)
+				response, err = receiver.saveDataAndPrepareResponse(state)
+				s.Require().NoError(err)
+				s.Require().Empty(response.PinMessages())
+			}
+			if order == "reply first" {
+				s.Require().Empty(response.Messages())
+			} else {
+				s.Require().Len(response.Messages(), 1)
+				s.Require().Equal(reply.ID, response.Messages()[0].ID)
+			}
+
+			// An incoming unpin for a thread reply must also have no effects.
+			unpinResponse := &MessengerResponse{}
+			s.Require().NoError(receiver.handlePinMessage(pinner, 1000, unpinResponse, &protobuf.PinMessage{
+				ChatId:      chat.ID,
+				MessageId:   reply.ID,
+				Clock:       reply.Clock + 3,
+				MessageType: protobuf.MessageType_ONE_TO_ONE,
+			}, false))
+			s.Require().Empty(unpinResponse.PinMessages())
+			s.Require().Empty(unpinResponse.Messages())
+			s.Require().Equal(unread, chat.UnviewedMessagesCount)
+			s.Require().Equal(chatClock, chat.LastClockValue)
+
+			pinned, _, err := receiver.PinnedMessageByChatID(chat.ID, "", 10)
+			s.Require().NoError(err)
+			s.Require().Len(pinned, 1)
+			s.Require().Equal(control.ID, pinned[0].Message.ID)
+
+			var count int
+			for _, table := range []string{"pin_messages", "pending_pin_messages"} {
+				err := receiver.persistence.db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE message_id = ?", reply.ID).Scan(&count)
+				s.Require().NoError(err)
+				s.Require().Zero(count)
+			}
+			err = receiver.persistence.db.QueryRow(`
+				SELECT COUNT(*) FROM user_messages WHERE response_to = ? AND content_type = ?`,
+				reply.ID, protobuf.ChatMessage_SYSTEM_MESSAGE_PINNED_MESSAGE).Scan(&count)
+			s.Require().NoError(err)
+			s.Require().Zero(count)
+		})
+	}
 }
 
 // knownIssue7973 tracks https://github.com/status-im/status-go/issues/7973: a
