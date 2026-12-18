@@ -48,7 +48,8 @@ func (tm *Manager) readContractCommunity(ctx context.Context, chainID uint64, ad
 		Context: ctx,
 	})
 	if err != nil {
-		return "", false
+		// A contract without baseTokenURI names no community.
+		return "", isUnusableAnswer(err)
 	}
 	communityID := CommunityIDFromTokenURI(uri)
 	return communityID, communityID != "" || uri == ""

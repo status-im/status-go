@@ -646,6 +646,8 @@ type metadataClient struct {
 	decimals    []byte
 	decimalsErr error
 	tokenURI    string
+	tokenURIErr error
+	calls       *int
 }
 
 func (c metadataClient) EthClient(uint64) (ethclient.EthClientInterface, error) { return c, nil }
@@ -670,6 +672,12 @@ func (c metadataClient) CallContract(_ context.Context, call ethereum.CallMsg, _
 		return c.decimals, c.decimalsErr
 	}
 	if method.Name == "baseTokenURI" {
+		if c.calls != nil {
+			*c.calls++
+		}
+		if c.tokenURIErr != nil {
+			return nil, c.tokenURIErr
+		}
 		return method.Outputs.Pack(c.tokenURI)
 	}
 	return method.Outputs.Pack("text")
@@ -744,4 +752,22 @@ func TestNewTokenNamingACommunityIsHiddenUntilVerified(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Most ERC20s have no baseTokenURI.
+func TestContractWithoutTokenURINamesNoCommunity(t *testing.T) {
+	m, cleanup := setupTestTokenDB(t)
+	defer cleanup()
+	calls := 0
+	client := metadataClient{decimals: common.LeftPadBytes([]byte{18}, 32), tokenURIErr: revertError{}, calls: &calls}
+	m.ContractMaker = contracts.NewContractMaker(client)
+	m.ethClientGetter = client
+
+	for range 3 {
+		_, err := m.FindOrCreateTokenByAddress(context.Background(), assetA.ChainID, assetA.Address)
+		require.NoError(t, err)
+	}
+
+	require.Contains(t, ordinaryCustoms(t, m), assetA.Address)
+	require.Equal(t, 1, calls)
 }
