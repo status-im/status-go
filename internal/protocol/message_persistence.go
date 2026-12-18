@@ -3446,6 +3446,10 @@ func (db sqlitePersistence) saveMessages(messages []*common.Message, updateThrea
 		_ = tx.Rollback()
 	}()
 
+	return db.saveMessagesInTx(tx, messages, updateThreadNames)
+}
+
+func (db sqlitePersistence) saveMessagesInTx(tx *sql.Tx, messages []*common.Message, updateThreadNames bool) (err error) {
 	query := sqlutil.In("INSERT INTO user_messages("+userMessagesAllFields+") VALUES (%s)", db.tableUserMessagesAllFieldsCount())
 	stmt, err := tx.Prepare(query)
 	if err != nil {

@@ -3645,16 +3645,15 @@ func (m *Messenger) handleImportedMessages(messagesToHandle map[types.ChatFilter
 		m.handleImportMessagesMutex.Unlock()
 	}
 
-	messagesToSave := messageState.Response.Messages()
-	if len(messagesToSave) > 0 {
-		m.logger.Debug("saving %d app messages", zap.Int("count", len(messagesToSave)))
+	// The archive's receive pass resolves pending pins into the response
+	// returned to the client after the imported targets have been saved.
+	if messages := messageState.Response.Messages(); len(messages) > 0 {
 		m.handleMessagesMutex.Lock()
-		err := m.SaveMessages(messagesToSave)
+		err := m.SaveMessages(messages)
+		m.handleMessagesMutex.Unlock()
 		if err != nil {
-			m.handleMessagesMutex.Unlock()
 			return err
 		}
-		m.handleMessagesMutex.Unlock()
 	}
 
 	// Save chats if they were modified
@@ -4088,6 +4087,10 @@ func (m *Messenger) saveDataAndPrepareResponse(messageState *ReceivedMessageStat
 		return nil, err
 	}
 
+	if err := m.saveReceivedMessages(messageState.Response); err != nil {
+		return nil, err
+	}
+
 	if len(messageState.Response.chats) > 0 {
 		err = m.saveChats(messageState.Response.Chats())
 		if err != nil {
@@ -4097,10 +4100,6 @@ func (m *Messenger) saveDataAndPrepareResponse(messageState *ReceivedMessageStat
 
 	messagesToSave := messageState.Response.Messages()
 	if len(messagesToSave) > 0 {
-		err = m.SaveMessages(messagesToSave)
-		if err != nil {
-			return nil, err
-		}
 		m.touchThreadActivity(messagesToSave, func(message *common.Message) bool { return message.New })
 		if err := m.updateThreadFollowsFromMessages(messagesToSave, messageState.Response); err != nil {
 			return nil, err
