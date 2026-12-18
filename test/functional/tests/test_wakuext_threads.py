@@ -276,6 +276,7 @@ class TestWakuextThreadExtras:
         return await async_backend_new_profile("receiver", waku_light_client=waku_light_client)
 
     @pytest.mark.spec("SC-THRD-02")
+    @pytest.mark.spec("SC-THRD-40")
     async def test_start_thread_from_new_message(self, sender, receiver):
         sender_chat_id, receiver_chat_id = await _seed_one_to_one(sender, receiver)
 
@@ -305,6 +306,7 @@ class TestWakuextThreadExtras:
         assert reply_text in _texts(receiver.wakuext_service.chat_messages_in_thread(receiver_chat_id, root["id"], limit=20))
 
     @pytest.mark.spec("SC-THRD-02")
+    @pytest.mark.spec("SC-THRD-40")
     async def test_start_thread_keeps_full_text_when_name_omitted(self, sender, receiver):
         sender_chat_id, _ = await _seed_one_to_one(sender, receiver)
 
