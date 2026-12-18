@@ -30,6 +30,7 @@ import (
 	"github.com/status-im/status-go/internal/images"
 	"github.com/status-im/status-go/internal/protocol/common"
 	"github.com/status-im/status-go/internal/protocol/communities"
+	"github.com/status-im/status-go/internal/protocol/contacts"
 	"github.com/status-im/status-go/internal/protocol/discord"
 	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/internal/protocol/requests"
@@ -3964,6 +3965,78 @@ func (s *MessengerCommunitiesSuite) TestHandleImport() {
 	s.Require().NoError(err)
 	s.Require().NotNil(chat)
 	s.Require().Equal(0, int(chat.UnviewedMessagesCount))
+}
+
+func (s *MessengerCommunitiesSuite) TestHandleArchiveResolvesPendingPins() {
+	community, chat := s.createCommunity()
+	s.advertiseCommunityTo(community, s.owner, s.alice)
+	s.joinCommunity(community, s.owner, s.alice)
+
+	filter := s.alice.messaging.ChatFilterByChatID(community.UniversalChatID())
+	s.Require().NotNil(filter)
+	signer := &contacts.Contact{ID: s.owner.myHexIdentity()}
+	rootID, replyID := "0xc0", "0xc1"
+	pinResponse := &MessengerResponse{}
+	var archived []*protobuf.WakuMessage
+
+	for i, id := range []string{rootID, replyID} {
+		s.Require().NoError(s.alice.handlePinMessage(signer, 1000, pinResponse, &protobuf.PinMessage{
+			ChatId:      chat.ID,
+			MessageId:   id,
+			Pinned:      true,
+			Clock:       3,
+			MessageType: protobuf.MessageType_COMMUNITY_CHAT,
+		}, false))
+		target := &protobuf.ChatMessage{
+			Text:        "archived target",
+			ChatId:      chat.ID,
+			ContentType: protobuf.ChatMessage_TEXT_PLAIN,
+			MessageType: protobuf.MessageType_COMMUNITY_CHAT,
+			Clock:       uint64(i + 1),
+			Timestamp:   1,
+		}
+		if id == replyID {
+			target.ThreadId = &rootID
+		}
+		payload, err := proto.Marshal(target)
+		s.Require().NoError(err)
+		wrapped, err := v1protocol.WrapIntoAppLayerMessage(payload, protobuf.ApplicationMetadataMessage_CHAT_MESSAGE, s.owner.identity)
+		s.Require().NoError(err)
+		archived = append(archived, &protobuf.WakuMessage{
+			Sig:          crypto.FromECDSAPub(&s.owner.identity.PublicKey),
+			Topic:        filter.ContentTopic().Bytes(),
+			Payload:      wrapped,
+			ThirdPartyId: id,
+			Timestamp:    1,
+			Hash:         []byte{byte(i + 1)},
+		})
+	}
+	s.Require().Empty(pinResponse.PinMessages())
+	s.Require().Empty(pinResponse.Messages())
+
+	response, err := s.alice.handleArchiveMessages(archived)
+	s.Require().NoError(err)
+	s.Require().Len(response.PinMessages(), 1)
+	s.Require().Equal(rootID, response.PinMessages()[0].MessageId)
+	s.Require().NotNil(response.PinMessages()[0].Message.Message)
+
+	var announcements []string
+	for _, message := range response.Messages() {
+		if message.ContentType == protobuf.ChatMessage_SYSTEM_MESSAGE_PINNED_MESSAGE {
+			announcements = append(announcements, message.ResponseTo)
+		}
+	}
+	s.Require().Equal([]string{rootID}, announcements)
+
+	pinned, _, err := s.alice.PinnedMessageByChatID(chat.ID, "", 10)
+	s.Require().NoError(err)
+	s.Require().Len(pinned, 1)
+	s.Require().Equal(rootID, pinned[0].Message.ID)
+
+	response, err = s.alice.handleArchiveMessages(archived)
+	s.Require().NoError(err)
+	s.Require().Empty(response.PinMessages())
+	s.Require().Empty(response.Messages())
 }
 
 func (s *MessengerCommunitiesSuite) TestGetCommunityIdFromKey() {
