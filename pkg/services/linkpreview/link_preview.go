@@ -7,6 +7,7 @@ import (
 	neturl "net/url"
 	"regexp"
 	"strings"
+	"sync"
 
 	"go.uber.org/zap"
 	"golang.org/x/net/publicsuffix"
@@ -147,8 +148,6 @@ func NewDefaultHTTPClient() *http.Client {
 func UnfurlURLs(urls []string, httpClient *http.Client, statusDataProvider unfurlers.StatusDataProvider, logger *zap.Logger) (UnfurlURLsResponse, error) {
 	response := UnfurlURLsResponse{}
 
-	// Unfurl in a loop
-
 	response.LinkPreviews = make([]*common.LinkPreview, 0, len(urls))
 	response.StatusLinkPreviews = make([]*common.StatusLinkPreview, 0, len(urls))
 
@@ -156,37 +155,65 @@ func UnfurlURLs(urls []string, httpClient *http.Client, statusDataProvider unfur
 		httpClient = NewDefaultHTTPClient()
 	}
 
-	for _, url := range urls {
-		if sharedurls.IsThreadURL(url) {
-			preview, err := unfurlers.NewStatusUnfurler(url, statusDataProvider, logger).UnfurlThread()
-			if err != nil {
-				logger.Warn("failed to unfurl thread link")
-				response.LinkPreviews = append(response.LinkPreviews, common.NewUnknownThreadPreview(url))
-				continue
+	type unfurlResult struct {
+		linkPreview   *common.LinkPreview
+		statusPreview *common.StatusLinkPreview
+	}
+	results := make([]unfurlResult, len(urls))
+	var wg sync.WaitGroup
+	// Unfurl several URLs at once, but bound the number of in-flight unfurls
+	// so a burst of URLs does not open an unbounded number of connections.
+	sem := make(chan struct{}, UnfurledLinksPerMessageLimit)
+
+	for i, url := range urls {
+		wg.Add(1)
+		go func(i int, url string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			if sharedurls.IsThreadURL(url) {
+				preview, err := unfurlers.NewStatusUnfurler(url, statusDataProvider, logger).UnfurlThread()
+				if err != nil {
+					logger.Warn("failed to unfurl thread link")
+					results[i].linkPreview = common.NewUnknownThreadPreview(url)
+					return
+				}
+				results[i].linkPreview = preview
+				return
 			}
-			response.LinkPreviews = append(response.LinkPreviews, preview)
-			continue
-		}
 
-		logger.Debug("unfurling", zap.String("url", url))
+			logger.Debug("unfurling", zap.String("url", url))
 
-		if sharedurls.IsStatusSharedURL(url) {
-			unfurler := unfurlers.NewStatusUnfurler(url, statusDataProvider, logger)
-			preview, err := unfurler.Unfurl()
-			if err != nil {
-				logger.Warn("failed to unfurl status link", zap.String("url", url), zap.Error(err))
-				continue
+			if sharedurls.IsStatusSharedURL(url) {
+				unfurler := unfurlers.NewStatusUnfurler(url, statusDataProvider, logger)
+				preview, err := unfurler.Unfurl()
+				if err != nil {
+					logger.Warn("failed to unfurl status link", zap.String("url", url), zap.Error(err))
+					return
+				}
+				results[i].statusPreview = preview
+				return
 			}
-			response.StatusLinkPreviews = append(response.StatusLinkPreviews, preview)
-			continue
-		}
 
-		p, err := UnfurlURL(url, httpClient, logger)
-		if err != nil {
-			logger.Warn("failed to unfurl", zap.String("url", url), zap.Error(err))
-			continue
+			p, err := UnfurlURL(url, httpClient, logger)
+			if err != nil {
+				logger.Warn("failed to unfurl", zap.String("url", url), zap.Error(err))
+				return
+			}
+			results[i].linkPreview = p
+		}(i, url)
+	}
+	wg.Wait()
+
+	// Assemble results in input order so the output stays deterministic.
+	for _, r := range results {
+		if r.linkPreview != nil {
+			response.LinkPreviews = append(response.LinkPreviews, r.linkPreview)
 		}
-		response.LinkPreviews = append(response.LinkPreviews, p)
+		if r.statusPreview != nil {
+			response.StatusLinkPreviews = append(response.StatusLinkPreviews, r.statusPreview)
+		}
 	}
 
 	return response, nil
