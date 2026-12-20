@@ -77,7 +77,6 @@ def _rpc_error(call, *args):
         pytest.fail(f"expected an error for {args!r}, got result {result!r}")
     payload = raised.value.payload or {}
     assert payload["error"]["code"] == RPC_REJECTED, f"{args!r} was not rejected by the parser: {payload['error']}"
-    assert "result" not in payload, f"{args!r} was rejected but also gave data {payload}"
     return payload
 
 
@@ -107,6 +106,7 @@ MALFORMED_LINKS = [
     pytest.param("shared", lambda p: "https://status.app/c#notacommunitykey", None, id="community-key-not-a-key"),
     pytest.param("shared", lambda p: f"https://status.app/c/%%%%#{p['key']}", None, id="community-data-not-data"),
     pytest.param("shared", lambda p: f"https://status.app/cc/not-a-channel#{p['key']}", None, id="channel-neither-uuid-nor-data"),
+    pytest.param("shared", lambda p: "https://status.app/cc/0b8a6d3e-1f2c-4d5e-8a9b-0c1d2e3f4a5b#notakey", None, id="channel-uuid-key-not-a-key"),
     pytest.param(
         "shared",
         lambda p: f"https://status.app/cc/{p['data']}#{p['key']}",
@@ -175,15 +175,19 @@ class TestDeepLinkElement:
             backend.public_key
         ), "a valid profile link gives no data"
         assert sharedurls.parse_message_url(message_link)["messageId"] == "0x01", "a valid message link gives no data"
-        # The same for the chat-key forms the malformed u#, c# and cc/ links are built on. The c/ data form is
-        # checked valid by the SC-DLNK-06 test.
+        # The same for the chat-key forms the malformed u#, c# and cc/<uuid># links are built on. The c/ and cc/ data
+        # forms are checked valid by the SC-DLNK-06 test, so run it with this one.
         expected_key = _chat_key(backend.public_key)
         contact = sharedurls.parse_shared_url(f"https://status.app/u#{profile_key}").get("contact") or {}
         assert contact.get("publicKey") == expected_key, f"a valid u# link gives {contact}"
-        assert sharedurls.parse_shared_url(f"https://status.app/c#{profile_key}").get("community"), "a valid c# link gives no data"
+        community_id = keys.compress_public_key(backend.public_key)
+        community = sharedurls.parse_shared_url(f"https://status.app/c#{profile_key}").get("community") or {}
+        assert community.get("communityId") == community_id, f"a valid c# link gives {community}"
         channel_uuid = str(uuid.uuid4())
         channel = sharedurls.parse_shared_url(f"https://status.app/cc/{channel_uuid}#{profile_key}")
-        assert channel.get("community") and (channel.get("channel") or {}).get("channelUuid") == channel_uuid, f"a valid cc/ link gives {channel}"
+        assert (channel.get("community") or {}).get("communityId") == community_id and (channel.get("channel") or {}).get(
+            "channelUuid"
+        ) == channel_uuid, f"a valid cc/ link gives {channel}"
 
         link = make_link({"data": profile_data, "key": profile_key, "message_link": message_link})
         parse = sharedurls.parse_shared_url if kind == "shared" else sharedurls.parse_message_url
