@@ -6,7 +6,14 @@ from eth_hash.auto import keccak
 
 from clients.signals import SignalType
 from resources.constants import COLD_WALLET_TYPE_STATUS_KEYCARD, user_1, user_mnemonic_12
-from steps.keycard import KEYCARD_PAIRING_SECURE_CHANNEL_V2, assert_keystore_state, card_keys_of, keycard_pairing_of, keypair_addresses
+from steps.keycard import (
+    KEYCARD_PAIRING_SECURE_CHANNEL_V2,
+    assert_keystore_state,
+    card_keys_of,
+    keycard_pairing_of,
+    keypair_addresses,
+    keystore_file_addresses,
+)
 
 KEYCARD_INSTANCE_UID = "mock-keycard-instance-uid"
 KEYCARD_PAIRING_FROM_FILE = "mock-keycard-pairing-from-file"
@@ -61,6 +68,9 @@ class TestKeycardProfileFromSeedPhrase:
         assert keypair["cold-wallet"] == COLD_WALLET_TYPE_STATUS_KEYCARD, "Expected the profile key pair to be on a Keycard"
         # The keys stay on the card: none of the key pair's accounts gets a local keystore file.
         assert_keystore_state(backend, keypair_addresses(keypair), card["encryption_public_key"], present=False)
+        on_card = {a.lower().removeprefix("0x") for a in keypair_addresses(keypair)}
+        on_disk = on_card & keystore_file_addresses(backend)
+        assert not on_disk, f"Expected no keystore file on disk for the card's accounts, found {sorted(on_disk)}"
 
         login = self._log_in_again_with_the_card(backend, card)
         assert not login.get("error"), f"Expected the new profile to log in with the card, got: {login.get('error')}"
@@ -80,6 +90,9 @@ class TestKeycardProfileFromSeedPhrase:
         keypair = backend.accounts_service.get_keypair_by_key_uid(card["key_uid"])
         assert keypair["cold-wallet"] == COLD_WALLET_TYPE_STATUS_KEYCARD, "Expected the restored key pair to be on a Keycard"
         assert_keystore_state(backend, keypair_addresses(keypair), card["encryption_public_key"], present=False)
+        on_card = {a.lower().removeprefix("0x") for a in keypair_addresses(keypair)}
+        on_disk = on_card & keystore_file_addresses(backend)
+        assert not on_disk, f"Expected no keystore file on disk for the card's accounts, found {sorted(on_disk)}"
         assert keypair["derived-from"].lower() == card["master_address"], "Expected the master address of the seed phrase"
         assert keypair["xpub"] == user_1.wallet_xpub, "Expected the wallet xpub of the seed phrase"
         addresses = {a["address"].lower() for a in keypair["accounts"]}
