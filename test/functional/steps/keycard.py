@@ -76,6 +76,13 @@ def keystore_file_addresses(backend) -> set:
     return {a.lower() for a in re.findall(r'"address"\s*:\s*"(?:0x)?([0-9a-fA-F]{40})"', text)}
 
 
+def assert_no_key_files_on_disk(backend):
+    """The backend holds only the keycard profile under test, so no key file of any address may exist: this also
+    covers a file that does not decrypt with the card's key, which verifyKeystoreFileForAccount reports as absent."""
+    on_disk = keystore_file_addresses(backend)
+    assert not on_disk, f"Expected no keystore file on disk for a keycard profile, found files for {sorted(on_disk)}"
+
+
 def mock_pairing(key_uid, suffix=""):
     return f"mock-pairing-{key_uid[:8]}{suffix}"
 
