@@ -9,10 +9,10 @@ from resources.constants import COLD_WALLET_TYPE_STATUS_KEYCARD, user_1, user_mn
 from steps.keycard import (
     KEYCARD_PAIRING_SECURE_CHANNEL_V2,
     assert_keystore_state,
+    assert_no_key_files_on_disk,
     card_keys_of,
     keycard_pairing_of,
     keypair_addresses,
-    keystore_file_addresses,
 )
 
 KEYCARD_INSTANCE_UID = "mock-keycard-instance-uid"

@@ -1,6 +1,5 @@
 import hashlib
 import os
-import re
 
 from eth_account import Account
 from eth_account.hdaccount import key_from_seed, seed_from_mnemonic
@@ -60,27 +59,22 @@ def assert_keystore_state(backend, addresses, password: str, present: bool):
         assert resp is present, f"Expected {expectation} for {address} with password {password!r}"
 
 
-def keystore_file_addresses(backend) -> set:
-    """Lower-case addresses, without 0x, of every key file under the backend's keystore folder, read from the files.
-    Fails if the folder does not exist, so a wrong path cannot pass as "no files"."""
+def keystore_files(backend) -> list:
+    """Every file under the backend's keystore folder. Fails if the folder does not exist, so a wrong path cannot
+    pass as "no files"."""
     root = f"{backend.data_dir}/keystore"
     if backend.container:
-        text = backend.container_exec(f'test -d "{root}" && find "{root}" -type f -exec cat {{}} +')
-    else:
-        assert os.path.isdir(root), f"Expected the keystore folder {root}"
-        text = ""
-        for folder, _, files in os.walk(root):
-            for name in files:
-                with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
-                    text += f.read()
-    return {a.lower() for a in re.findall(r'"address"\s*:\s*"(?:0x)?([0-9a-fA-F]{40})"', text)}
+        found = backend.container_exec(f'test -d "{root}" && find "{root}" -type f')
+        return [line for line in found.splitlines() if line]
+    assert os.path.isdir(root), f"Expected the keystore folder {root}"
+    return [os.path.join(folder, name) for folder, _, names in os.walk(root) for name in names]
 
 
 def assert_no_key_files_on_disk(backend):
-    """The backend holds only the keycard profile under test, so no key file of any address may exist: this also
-    covers a file that does not decrypt with the card's key, which verifyKeystoreFileForAccount reports as absent."""
-    on_disk = keystore_file_addresses(backend)
-    assert not on_disk, f"Expected no keystore file on disk for a keycard profile, found files for {sorted(on_disk)}"
+    """The backend holds only the keycard profile under test, so its keystore folder must hold no file at all. This
+    also covers a file that does not decrypt with the card's key, which verifyKeystoreFileForAccount reports as absent."""
+    files = keystore_files(backend)
+    assert not files, f"Expected no keystore file on disk for a keycard profile, found {sorted(files)}"
 
 
 def mock_pairing(key_uid, suffix=""):
