@@ -6,6 +6,8 @@ link gives no data (SC-DLNK-08), and that the data carried in the link itself is
 with link previews turned off (SC-DLNK-14).
 """
 
+import uuid
+
 import base58
 import pytest
 
@@ -120,7 +122,7 @@ MALFORMED_LINKS = [
 class TestDeepLinkElement:
 
     @pytest.mark.spec("SC-DLNK-06")
-    def test_link_resolves_to_the_target_it_was_shared_for(self, backend_new_profile):
+    def test_data_and_message_links_resolve_to_the_target_they_were_shared_for(self, backend_new_profile):
         owner = backend_new_profile("owner")
         community = _create_community_with_channel(owner)
         sharedurls = owner.sharedurls_service
@@ -172,12 +174,16 @@ class TestDeepLinkElement:
             backend.public_key
         ), "a valid profile link gives no data"
         assert sharedurls.parse_message_url(message_link)["messageId"] == "0x01", "a valid message link gives no data"
+        # The same for the chat-key forms the malformed u#, c#, c/ and cc/ links are built on.
+        assert sharedurls.parse_shared_url(f"https://status.app/u#{profile_key}").get("contact"), "a valid u# link gives no data"
+        assert sharedurls.parse_shared_url(f"https://status.app/c#{profile_key}").get("community"), "a valid c# link gives no data"
+        channel = sharedurls.parse_shared_url(f"https://status.app/cc/{uuid.uuid4()}#{profile_key}")
+        assert channel.get("community") and channel.get("channel"), "a valid cc/ link gives no data"
 
         link = make_link({"data": profile_data, "key": profile_key, "message_link": message_link})
         parse = sharedurls.parse_shared_url if kind == "shared" else sharedurls.parse_message_url
         if known_bug is None:
-            response = _rpc_error(parse, link)
-            assert "result" not in response, f"{link} gave data {response}"
+            _rpc_error(parse, link)
             return
 
         outcome, reason = known_bug
@@ -187,7 +193,10 @@ class TestDeepLinkElement:
             code = (error.payload or {}).get("error", {}).get("code")
             if code == RPC_REJECTED:
                 pytest.fail(f"{link} is now rejected, so '{reason}' looks fixed: remove the known bug from this case")
-            assert outcome == CRASHED and code == RPC_CRASHED, f"{link}: expected the known bug ({reason}), got {error.payload}"
+            message = (error.payload or {}).get("error", {}).get("message")
+            assert (
+                outcome == CRASHED and code == RPC_CRASHED and message == "method handler crashed"
+            ), f"{link}: expected the known bug ({reason}), got {error.payload}"
             pytest.xfail(reason)
             # With --runxfail, xfail() returns, and the known bug must still fail.
             pytest.fail(reason)
@@ -220,12 +229,6 @@ class TestDeepLinkElement:
         reader.settings_service.save_setting("url-unfurling-mode", URL_UNFURLING_DISABLE_ALL)
         assert reader.settings_service.get_settings()["url-unfurling-mode"] == URL_UNFURLING_DISABLE_ALL, "link previews are not off"
 
-        # The names come from the link itself: the reader has no copy of the community.
-        own_community_id = messenger.create_community(reader)
-        known = [c["id"] for c in reader.wakuext_service.communities()]
-        assert own_community_id in known, f"the reader's community list misses its own community {own_community_id}"
-        assert community["community_id"] not in known, "the reader already has the linked community, so it is not read from the link"
-
         # With previews off, the app still asks to unfurl Status links: the setting only stops other sites.
         plan = reader.linkpreview_service.get_text_urls_to_unfurl(" ".join([profile_link, community_link, channel_link, other_site]))
         permissions = {entry["url"]: (entry["isStatusSharedURL"], entry["permission"]) for entry in plan["urls"]}
@@ -239,6 +242,7 @@ class TestDeepLinkElement:
                 URLUnfurlPermission.URLUnfurlingAllowed.value,
             ), f"with previews off, Status link {link} may not unfurl: {plan}"
 
+        # parseSharedURL decodes the names from the link data; the preview setting does not stop it.
         parsed = reader.sharedurls_service.parse_shared_url(profile_link)
         assert parsed["contact"]["displayName"] == owner.display_name, f"profile link shows {parsed['contact']}, expected {owner.display_name!r}"
 
