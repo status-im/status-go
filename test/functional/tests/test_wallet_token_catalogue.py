@@ -163,10 +163,12 @@ class TestSecondLoginLoadsTokens:
     @pytest.fixture(autouse=True)
     def setup_backend(self, backend_new_profile):
         self.backend = backend_new_profile("relogin")
-        # Auto refresh stays off for the relogin (a new profile is created with it off), so no remote list is fetched.
+        # Auto refresh stays off for the relogin, so no remote list is fetched. A new profile is created with it off;
+        # saving it too fails loudly if the setting is ever renamed (getSettings omits a false value).
         assert not self.backend.settings_service.get_settings().get(
             "auto-refresh-tokens-enabled"
         ), "Token-list auto refresh is on: the relogin could load remote lists"
+        self.backend.settings_service.save_setting("auto-refresh-tokens-enabled", False)
 
     def _log_out_and_in_again(self):
         # The same status-backend process, as when the user logs out and in without closing the app.
