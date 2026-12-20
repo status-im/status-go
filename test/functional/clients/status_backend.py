@@ -449,6 +449,20 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
         data = self._set_wallet_secrets(data)
         return self.api_request_json(method, data)
 
+    def login_with_dek(self, key_uid, dek: str):
+        SignalClient.disconnect(self)
+        SignalClient.connect(self)
+        self.wait_until_connected()
+        self._mark_login_signal()
+        method = "LoginAccount"
+        data = {
+            "keyUid": key_uid,
+            "dek": dek,
+        }
+        data = self._set_proxy_credentials(data)
+        data = self._set_wallet_secrets(data)
+        return self.api_request_json(method, data, quiet=True)
+
     def login_with_keycard(self, key_uid, password: str, keycard_whisper_private_key: str, kdf_iterations=0, wallet_xpub=None):
         self.password = password
         SignalClient.disconnect(self)
@@ -677,14 +691,14 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
                     raise TimeoutError(f"LogosStorage client was not started after {timeout} seconds: {ex}")
                 time.sleep(0.5)
 
-    def get_connection_string_for_bootstrapping_another_device(self, message_sync_enabled=False):
+    def get_connection_string_for_bootstrapping_another_device(self, message_sync_enabled=False, password=None):
         method = "GetConnectionStringForBootstrappingAnotherDevice"
         data = {
             "senderConfig": {
                 "keystorePath": os.path.join(self.data_dir, "keystore", self.key_uid),
                 "deviceType": "macos",
                 "keyUID": self.key_uid,
-                "password": self.password,
+                "password": self.password if password is None else password,
                 "chatKey": "",
                 "messageSyncingEnabled": message_sync_enabled,
             },
@@ -692,7 +706,7 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
                 "timeout": 5 * 60 * 1000,
             },
         }
-        response = self.api_request(method, data)
+        response = self.api_request(method, data, quiet=password is not None)
         return response.content.decode()
 
     def input_connection_string_for_bootstrapping(self, connection_string):
@@ -781,6 +795,14 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
         response = self.api_request_json(method, data)
         self.password = new_password
         return response
+
+    def export_profile_dek(self, password: str):
+        method = "ExportProfileDEK"
+        data = {
+            "keyUID": self.key_uid,
+            "password": password,
+        }
+        return self.api_request_json(method, data, quiet=True)["dek"]
 
     def get_profile_encryption_info(self):
         method = "GetProfileEncryptionInfo"
