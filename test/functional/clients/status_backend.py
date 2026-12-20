@@ -433,6 +433,28 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
         self._mark_login_signal()
         return self.api_request_json(method, data)
 
+    def restore_account_onto_keycard_and_login(
+        self,
+        mnemonic: str,
+        keycard_instance_uid: str,
+        password: str,
+        keycard_pairing_key: str = "",
+        keycard_secure_channel_v2: bool = False,
+        **kwargs,
+    ):
+        # The request the app sends after it loads a seed phrase onto a card: a new profile or a restored one.
+        # The seed phrase comes with the card's instance UID and no keycard data; status-go replaces the
+        # password with the card's encryption public key.
+        self._set_display_name(**kwargs)
+        data = self._create_account_request(password=password, **kwargs)
+        data["mnemonic"] = mnemonic
+        data["keycardInstanceUID"] = keycard_instance_uid
+        data["keycardPairingKey"] = keycard_pairing_key
+        data["keycardSecureChannelV2"] = keycard_secure_channel_v2
+        self._boot_api_config = copy.deepcopy(data.get("apiConfig", {}))
+        self._mark_login_signal()
+        return self.api_request_json("RestoreAccountAndLogin", data)
+
     def login(self, key_uid, password: str, kdf_iterations=256000):
         self.password = password
         SignalClient.disconnect(self)
