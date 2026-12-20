@@ -68,7 +68,9 @@ class TestKeycardProfileFromSeedPhrase:
         assert keypair["cold-wallet"] == COLD_WALLET_TYPE_STATUS_KEYCARD, "Expected the profile key pair to be on a Keycard"
         # The keys stay on the card: none of the key pair's accounts gets a local keystore file.
         assert_keystore_state(backend, keypair_addresses(keypair), card["encryption_public_key"], present=False)
-        on_card = {a.lower().removeprefix("0x") for a in keypair_addresses(keypair)}
+        # The card's own addresses come from the seed phrase, so a wrong key pair answer cannot hide a key file.
+        card_addresses = [card["master_address"], card["chat_address"], card["wallet_address"]] + keypair_addresses(keypair)
+        on_card = {a.lower().removeprefix("0x") for a in card_addresses}
         on_disk = on_card & keystore_file_addresses(backend)
         assert not on_disk, f"Expected no keystore file on disk for the card's accounts, found {sorted(on_disk)}"
 
@@ -90,7 +92,9 @@ class TestKeycardProfileFromSeedPhrase:
         keypair = backend.accounts_service.get_keypair_by_key_uid(card["key_uid"])
         assert keypair["cold-wallet"] == COLD_WALLET_TYPE_STATUS_KEYCARD, "Expected the restored key pair to be on a Keycard"
         assert_keystore_state(backend, keypair_addresses(keypair), card["encryption_public_key"], present=False)
-        on_card = {a.lower().removeprefix("0x") for a in keypair_addresses(keypair)}
+        # The card's own addresses come from the seed phrase, so a wrong key pair answer cannot hide a key file.
+        card_addresses = [card["master_address"], card["chat_address"], card["wallet_address"]] + keypair_addresses(keypair)
+        on_card = {a.lower().removeprefix("0x") for a in card_addresses}
         on_disk = on_card & keystore_file_addresses(backend)
         assert not on_disk, f"Expected no keystore file on disk for the card's accounts, found {sorted(on_disk)}"
         assert keypair["derived-from"].lower() == card["master_address"], "Expected the master address of the seed phrase"
