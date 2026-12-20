@@ -67,19 +67,19 @@ class TestLoginWithStoredKey:
         backend = backend_new_profile("stored-key-wrong")
         dek = backend.export_profile_dek(backend.password)
         wrong_dek = secrets.token_hex(32)
-        assert wrong_dek != dek
 
-        with pytest.raises(AssertionError, match="Unexpected error during login"):
+        # A wrong key opens no database; other DEK-login errors mean the feature is broken.
+        with pytest.raises(AssertionError, match="failed to open database"):
             _login_with_stored_key(backend, wrong_dek)
 
     @pytest.mark.spec("SC-RPWD-05")
-    def test_stored_key_is_a_key_and_needs_the_password_to_export(self, backend_new_profile):
+    def test_stored_key_is_a_key_and_a_wrong_password_cannot_export_it(self, backend_new_profile):
         backend = backend_new_profile("stored-key-export")
         dek = backend.export_profile_dek(backend.password)
 
         assert DEK_PATTERN.fullmatch(dek)
 
-        with pytest.raises(ApiResponseError):
+        with pytest.raises(ApiResponseError, match="incorrect password provided"):
             backend.export_profile_dek(backend.password + "-wrong")
 
     @pytest.mark.spec("SC-RPWD-07")
@@ -90,8 +90,9 @@ class TestLoginWithStoredKey:
 
         backend.change_database_password(backend.password, new_password)
 
-        assert backend.export_profile_dek(new_password) == dek
         _login_with_stored_key(backend, dek)
+        # After a stored-key login the session has no password cached, so the export unwraps the file.
+        assert backend.export_profile_dek(new_password) == dek
 
     @pytest.mark.spec("SC-RPWD-07")
     @pytest.mark.asyncio
@@ -120,7 +121,7 @@ class TestLoginWithStoredKey:
 
         backend.login_with_dek(backend.key_uid, old_dek)
         signal = await async_backend.wait_for_signal(SignalType.NODE_LOGIN, timeout=60, check_buffer=True, after_seq=signal.seq)
-        assert signal.raw["event"].get("error")
+        assert "failed to open database" in (signal.raw["event"].get("error") or "")
 
         backend.login_with_dek(backend.key_uid, new_dek)
         signal = await async_backend.wait_for_signal(SignalType.NODE_LOGIN, timeout=60, check_buffer=True, after_seq=signal.seq)
