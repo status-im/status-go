@@ -33,6 +33,15 @@ class _Egress:
     def hosts(self):
         return list(_ConnectRecorder.hosts)
 
+    def settled_count(self, quiet=2):
+        """Number of requests once none has arrived for `quiet` seconds: a request sent before logout lands first."""
+        count, since = len(self.hosts()), time.monotonic()
+        while time.monotonic() - since < quiet:
+            time.sleep(0.2)
+            if len(self.hosts()) != count:
+                count, since = len(self.hosts()), time.monotonic()
+        return count
+
     def token_list_requests(self, since=0):
         return [host for host in self.hosts()[since:] if host in TOKEN_LIST_HOSTS]
 
@@ -61,7 +70,8 @@ def egress():
 def _catalogue(backend):
     return {
         token_list["id"]: frozenset(
-            (token["chainId"], token["address"].lower(), token["name"], token["symbol"], token["decimals"]) for token in token_list["tokens"]
+            (token["chainId"], token["address"].lower(), token["name"], token["symbol"], token["decimals"], token.get("crossChainId"))
+            for token in token_list["tokens"]
         )
         for token_list in backend.wallet_service.get_all_token_lists()
     }
@@ -137,18 +147,21 @@ class TestTokenListRefreshRequests:
         backend = profile(auto_refresh_tokens_enabled=True, thirdparty_services_enabled=False, **REFRESH_INTERVALS)
         assert backend.settings_service.thirdparty_services_enabled() is False
 
+        # A loaded catalogue means the token manager has started and would have scheduled a refresh.
+        _loaded_catalogue(backend)
         time.sleep(QUIET_WINDOW)
         assert egress.token_list_requests() == []
 
     @pytest.mark.spec("SC-TCAT-14")
-    def test_no_token_list_request_after_auto_refresh_is_turned_off(self, profile, egress):
+    def test_no_token_list_request_after_auto_refresh_is_turned_off_and_relogin(self, profile, egress):
         backend = profile(auto_refresh_tokens_enabled=True, **REFRESH_INTERVALS)
         egress.wait_for_token_list_request()
 
         backend.settings_service.save_setting("auto-refresh-tokens-enabled", False)
         backend.logout()
-        seen = len(egress.hosts())
+        seen = egress.settled_count()
         _login(backend, **REFRESH_INTERVALS)
 
+        _loaded_catalogue(backend)
         time.sleep(QUIET_WINDOW)
         assert egress.token_list_requests(since=seen) == []
