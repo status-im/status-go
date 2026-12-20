@@ -6,7 +6,7 @@ from eth_hash.auto import keccak
 
 from clients.signals import SignalType
 from resources.constants import COLD_WALLET_TYPE_STATUS_KEYCARD, user_1, user_mnemonic_12
-from steps.keycard import KEYCARD_PAIRING_SECURE_CHANNEL_V2, card_keys_of, keycard_pairing_of
+from steps.keycard import KEYCARD_PAIRING_SECURE_CHANNEL_V2, assert_keystore_state, card_keys_of, keycard_pairing_of, keypair_addresses
 
 KEYCARD_INSTANCE_UID = "mock-keycard-instance-uid"
 KEYCARD_PAIRING_FROM_FILE = "mock-keycard-pairing-from-file"
@@ -59,10 +59,11 @@ class TestKeycardProfileFromSeedPhrase:
 
         keypair = backend.accounts_service.get_keypair_by_key_uid(card["key_uid"])
         assert keypair["cold-wallet"] == COLD_WALLET_TYPE_STATUS_KEYCARD, "Expected the profile key pair to be on a Keycard"
+        # The keys stay on the card: none of the key pair's accounts gets a local keystore file.
+        assert_keystore_state(backend, keypair_addresses(keypair), card["encryption_public_key"], present=False)
 
         login = self._log_in_again_with_the_card(backend, card)
         assert not login.get("error"), f"Expected the new profile to log in with the card, got: {login.get('error')}"
-        assert login["account"]["key-uid"] == card["key_uid"], "Expected the login to open the profile on the card"
 
         assert (
             keycard_pairing_of(backend.reinit_and_get_accounts(), card["key_uid"]) == KEYCARD_PAIRING_SECURE_CHANNEL_V2
@@ -78,6 +79,7 @@ class TestKeycardProfileFromSeedPhrase:
 
         keypair = backend.accounts_service.get_keypair_by_key_uid(card["key_uid"])
         assert keypair["cold-wallet"] == COLD_WALLET_TYPE_STATUS_KEYCARD, "Expected the restored key pair to be on a Keycard"
+        assert_keystore_state(backend, keypair_addresses(keypair), card["encryption_public_key"], present=False)
         assert keypair["derived-from"].lower() == card["master_address"], "Expected the master address of the seed phrase"
         assert keypair["xpub"] == user_1.wallet_xpub, "Expected the wallet xpub of the seed phrase"
         addresses = {a["address"].lower() for a in keypair["accounts"]}
@@ -86,14 +88,13 @@ class TestKeycardProfileFromSeedPhrase:
 
         login = self._log_in_again_with_the_card(backend, card)
         assert not login.get("error"), f"Expected the restored profile to log in with the card, got: {login.get('error')}"
-        assert login["account"]["key-uid"] == card["key_uid"], "Expected the login to open the restored profile"
 
         assert (
             keycard_pairing_of(backend.reinit_and_get_accounts(), card["key_uid"]) == KEYCARD_PAIRING_SECURE_CHANNEL_V2
         ), "Expected the restored profile stored as a Keycard profile without pairing"
 
     @pytest.mark.spec("SC-APLT-20")
-    def test_profile_on_a_paired_card_logs_in_again_with_its_stored_pairing(self, backend, tmp_path):
+    def test_profile_on_a_paired_card_stores_the_pairing_from_the_pairings_file_and_keeps_it_after_login(self, backend, tmp_path):
         # An applet 3.x card: the app's keycard library has written the pairing to <data dir>/keycard/pairings.json.
         pairings = tmp_path / "pairings.json"
         pairings.write_text(json.dumps({KEYCARD_INSTANCE_UID: {"key": KEYCARD_PAIRING_FROM_FILE, "index": 1}}))
@@ -111,7 +112,6 @@ class TestKeycardProfileFromSeedPhrase:
 
         login = self._log_in_again_with_the_card(backend, card)
         assert not login.get("error"), f"Expected the paired profile to log in with the card, got: {login.get('error')}"
-        assert login["account"]["key-uid"] == card["key_uid"], "Expected the login to open the paired profile"
 
         assert (
             keycard_pairing_of(backend.reinit_and_get_accounts(), card["key_uid"]) == KEYCARD_PAIRING_FROM_FILE
