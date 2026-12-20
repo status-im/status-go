@@ -51,3 +51,9 @@ class SharedURLsService(Service):
 
     def parse_thread_url(self, url: str):
         return self.rpc_request("parseThreadURL", [url])
+
+    def share_message_url(self, chat_id: str, message_id: str):
+        return self.rpc_request("shareMessageURL", [chat_id, message_id])
+
+    def parse_message_url(self, url: str):
+        return self.rpc_request("parseMessageURL", [url])
