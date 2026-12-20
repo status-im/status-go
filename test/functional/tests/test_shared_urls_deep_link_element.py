@@ -94,13 +94,13 @@ MALFORMED_LINKS = [
     pytest.param(
         "shared",
         lambda p: f"https://status.app/u/{p['data']}#notakey",
-        (ACCEPTED, "status-go parseUserURLWithData does not check the key (bug draft 3)"),
+        (ACCEPTED, "status-go parseUserURLWithData does not check the key"),
         id="profile-data-link-with-key-not-a-key",
     ),
     pytest.param(
         "shared",
         lambda p: "https://status.app/u/#notakey",
-        (ACCEPTED, "status-go parseUserURLWithData does not check the key (bug draft 3)"),
+        (ACCEPTED, "status-go parseUserURLWithData does not check the key"),
         id="profile-link-empty-data-key-not-a-key",
     ),
     pytest.param("shared", lambda p: "https://status.app/c#notacommunitykey", None, id="community-key-not-a-key"),
@@ -110,7 +110,7 @@ MALFORMED_LINKS = [
     pytest.param(
         "shared",
         lambda p: f"https://status.app/cc/{p['data']}#{p['key']}",
-        (CRASHED, "status-go parseCommunityChannelURLWithData panics on nil Community (bug draft 1)"),
+        (CRASHED, "status-go parseCommunityChannelURLWithData panics on nil Community"),
         id="profile-data-in-a-channel-link",
     ),
     pytest.param("shared", lambda p: f"https://status.app/x/{p['data']}#{p['key']}", None, id="status-app-path-no-link-type"),
