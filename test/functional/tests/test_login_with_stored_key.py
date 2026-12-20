@@ -65,7 +65,7 @@ class TestLoginWithStoredKey:
     @pytest.mark.spec("SC-RPWD-03")
     def test_wrong_stored_key_does_not_log_in(self, backend_new_profile):
         backend = backend_new_profile("stored-key-wrong")
-        dek = backend.export_profile_dek(backend.password)
+        assert backend.export_profile_dek(backend.password), "The profile has no stored key to export"
         wrong_dek = secrets.token_hex(32)
 
         # A wrong key opens no database; other DEK-login errors mean the feature is broken.
