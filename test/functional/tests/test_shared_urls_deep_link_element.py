@@ -77,6 +77,7 @@ def _rpc_error(call, *args):
         pytest.fail(f"expected an error for {args!r}, got result {result!r}")
     payload = raised.value.payload or {}
     assert payload["error"]["code"] == RPC_REJECTED, f"{args!r} was not rejected by the parser: {payload['error']}"
+    assert "result" not in payload, f"{args!r} was rejected but also gave data {payload}"
     return payload
 
 
@@ -174,11 +175,15 @@ class TestDeepLinkElement:
             backend.public_key
         ), "a valid profile link gives no data"
         assert sharedurls.parse_message_url(message_link)["messageId"] == "0x01", "a valid message link gives no data"
-        # The same for the chat-key forms the malformed u#, c#, c/ and cc/ links are built on.
-        assert sharedurls.parse_shared_url(f"https://status.app/u#{profile_key}").get("contact"), "a valid u# link gives no data"
+        # The same for the chat-key forms the malformed u#, c# and cc/ links are built on. The c/ data form is
+        # checked valid by the SC-DLNK-06 test.
+        expected_key = _chat_key(backend.public_key)
+        contact = sharedurls.parse_shared_url(f"https://status.app/u#{profile_key}").get("contact") or {}
+        assert contact.get("publicKey") == expected_key, f"a valid u# link gives {contact}"
         assert sharedurls.parse_shared_url(f"https://status.app/c#{profile_key}").get("community"), "a valid c# link gives no data"
-        channel = sharedurls.parse_shared_url(f"https://status.app/cc/{uuid.uuid4()}#{profile_key}")
-        assert channel.get("community") and channel.get("channel"), "a valid cc/ link gives no data"
+        channel_uuid = str(uuid.uuid4())
+        channel = sharedurls.parse_shared_url(f"https://status.app/cc/{channel_uuid}#{profile_key}")
+        assert channel.get("community") and (channel.get("channel") or {}).get("channelUuid") == channel_uuid, f"a valid cc/ link gives {channel}"
 
         link = make_link({"data": profile_data, "key": profile_key, "message_link": message_link})
         parse = sharedurls.parse_shared_url if kind == "shared" else sharedurls.parse_message_url
