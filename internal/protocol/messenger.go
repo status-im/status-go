@@ -4571,13 +4571,15 @@ func (m *Messenger) filterOutHiddenChatMessages(messages []*common.Message) ([]*
 	var filteredMessages []*common.Message
 
 	for _, message := range messages {
-		chatVisible, ok := chatVisibilityCache[message.ChatId]
-		if ok && chatVisible {
-			filteredMessages = append(filteredMessages, message)
+		chatID := message.LocalChatID
+		if visible, cached := chatVisibilityCache[chatID]; cached {
+			if visible {
+				filteredMessages = append(filteredMessages, message)
+			}
 			continue
 		}
 
-		chat, ok := m.allChats.Load(message.ChatId)
+		chat, ok := m.allChats.Load(chatID)
 		if !ok {
 			return nil, ErrChatNotFoundError
 		}
@@ -4605,7 +4607,7 @@ func (m *Messenger) filterOutHiddenChatMessages(messages []*common.Message) ([]*
 		}
 
 		canView := community.CanView(&m.identity.PublicKey, chat.CommunityChannelID())
-		chatVisibilityCache[chat.ID] = canView
+		chatVisibilityCache[chatID] = canView
 
 		if canView {
 			filteredMessages = append(filteredMessages, message)
