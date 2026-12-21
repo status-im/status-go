@@ -79,6 +79,53 @@ func TestThreadSearch(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestSearchReceivedOneToOneThreadReply(t *testing.T) {
+	db, err := openTestDB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	p := newSQLitePersistence(db)
+
+	const chatID, receiverID, threadID = "sender", "receiver", "thread-root"
+	chat := &Chat{ID: chatID, ChatType: ChatTypeOneToOne}
+	require.NoError(t, p.SaveChats([]*Chat{chat}))
+	messenger := &Messenger{persistence: p, allChats: &chatMap{}}
+	messenger.allChats.Store(chatID, chat)
+
+	// On the receiving side, the wire chat ID identifies the recipient.
+	thread := threadID
+	require.NoError(t, p.SaveMessages([]*common.Message{
+		{ID: threadID, LocalChatID: chatID, From: chatID, ChatMessage: &protobuf.ChatMessage{ChatId: receiverID, Text: "thread root"}},
+		{ID: "received", LocalChatID: chatID, From: chatID, ChatMessage: &protobuf.ChatMessage{ChatId: receiverID, Text: "needle received", ThreadId: &thread}},
+		{ID: "sent", LocalChatID: chatID, From: receiverID, ChatMessage: &protobuf.ChatMessage{ChatId: chatID, Text: "needle sent", ThreadId: &thread}},
+	}))
+	require.NoError(t, p.UpsertThread(threadID, chatID, threadID, "Thread"))
+
+	for _, search := range []struct {
+		name string
+		run  func() ([]*common.Message, error)
+	}{
+		{"thread", func() ([]*common.Message, error) {
+			return messenger.AllMessagesFromThreadWhichMatchTerm(chatID, threadID, "needle", false)
+		}},
+		{"per-chat", func() ([]*common.Message, error) {
+			return messenger.AllMessageByChatIDWhichMatchTerm(chatID, "needle", false)
+		}},
+		{"multi-chat", func() ([]*common.Message, error) {
+			return messenger.AllMessagesFromChatsAndCommunitiesWhichMatchTerm(nil, []string{chatID}, "needle", false)
+		}},
+	} {
+		t.Run(search.name, func(t *testing.T) {
+			messages, err := search.run()
+			require.NoError(t, err)
+			var ids []string
+			for _, message := range messages {
+				ids = append(ids, message.ID)
+			}
+			require.ElementsMatch(t, []string{"received", "sent"}, ids)
+		})
+	}
+}
+
 func TestThreadSearchAcrossChatsAndCommunities(t *testing.T) {
 	db, err := openTestDB()
 	require.NoError(t, err)
