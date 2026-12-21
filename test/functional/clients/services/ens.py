@@ -37,3 +37,6 @@ class EnsService(Service):
 
     def price(self, chain_id):
         return self.rpc_request("price", [chain_id])
+
+    def link_status(self, chain_id, username, chat_key, accounts):
+        return self.rpc_request("linkStatus", [chain_id, username, chat_key, accounts])

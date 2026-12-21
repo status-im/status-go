@@ -165,6 +165,15 @@ class WakuextService(Service):
     def start_messenger(self):
         self.rpc_request("startMessenger")
 
+    def get_our_installations(self):
+        return self.rpc_request("getOurInstallations") or []
+
+    def enable_installation_and_pair(self, installation_id: str):
+        return self.rpc_request("enableInstallationAndPair", [{"installationId": installation_id}])
+
+    def enable_installation_and_sync(self, installation_id: str):
+        return self.rpc_request("enableInstallationAndSync", [{"installationId": installation_id}])
+
     def send_contact_request(self, contact_id: str, message: str):
         params = [{"id": contact_id, "message": message}]
         response = self.rpc_request("sendContactRequest", params)

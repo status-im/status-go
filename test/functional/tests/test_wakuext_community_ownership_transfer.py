@@ -127,19 +127,20 @@ class TestCommunityOwnershipTransfer:
         )
 
         # On ownership change the new owner kicks all members. Member B (a regular member) auto-rejoins
-        # via its revealed accounts; wait for Member A to be owner with Member B re-added.
+        # via its revealed accounts. Members queue the new owner's description until the owner
+        # verification loop runs (every 2 minutes), so wait longer than that interval.
         community_ownership.wait_until_owner_and_members_present(
             backend=member_a_backend,
             community_id=community_id,
             owner_public_key=member_a_backend.public_key,
             expected_member_public_keys=[member_a_backend.public_key, member_b_backend.public_key],
-            attempts=45,
+            attempts=90,
             delay=2,
         )
 
         # The ex-owner created the community and has no revealed accounts, so it can't auto-rejoin; it
         # must manually re-join once it has observed the kick.
-        community_ownership.wait_until_kicked_from_community(owner_backend, community_id, member_a_backend.public_key)
+        community_ownership.wait_until_kicked_from_community(owner_backend, community_id, member_a_backend.public_key, attempts=90)
         community_ownership.rejoin_ex_owner_and_accept(
             ex_owner_backend=owner_backend,
             new_owner_backend=member_a_backend,
@@ -157,7 +158,7 @@ class TestCommunityOwnershipTransfer:
                 member_a_backend.public_key,
                 member_b_backend.public_key,
             ],
-            attempts=45,
+            attempts=90,
             delay=2,
         )
         assert new_community is not None, "New owner's community not found"

@@ -32,6 +32,38 @@ type pairingEnvelopeHandler struct {
 	expired chan string
 }
 
+func (s *MessengerPairingSuite) TestPairingResendKeepsValidTargetedRequest() {
+	s.m.SetPaused(true)
+	payload, err := proto.Marshal(&protobuf.SyncPairInstallation{
+		InstallationId:       s.m.installationID,
+		TargetInstallationId: uuid.NewString(),
+	})
+	s.Require().NoError(err)
+
+	id := uuid.NewString()
+	s.Require().NoError(s.m.persistence.SaveRawMessage(&common.RawMessage{
+		ID:           id,
+		Payload:      payload,
+		MessageType:  protobuf.ApplicationMetadataMessage_SYNC_PAIR_INSTALLATION,
+		ResendType:   common.ResendTypeRawMessage,
+		ResendMethod: common.ResendMethodSendPairInstallation,
+		SendCount:    1,
+	}))
+	ids, err := s.m.persistence.ExpiredMessagesIDs(s.m.config.messageResendMaxCount)
+	s.Require().NoError(err)
+	s.Require().Contains(ids, id)
+
+	s.Require().NoError(s.m.UpdateRawMessageLastSent(id, 0))
+	_, shouldResend, err := s.m.processMessageID(id)
+	s.Require().True(shouldResend)
+	_ = err // send may fail while paused; the retry decision is what this test covers
+
+	kept, err := s.m.persistence.RawMessageByID(id)
+	s.Require().NoError(err)
+	s.Require().NotNil(kept)
+	s.Require().Equal(payload, kept.Payload)
+}
+
 func (s *MessengerPairingSuite) TestPairingResendDiscardsInvalidRecords() {
 	// Exercise the resend path directly without competing with the background watcher.
 	s.m.SetPaused(true)

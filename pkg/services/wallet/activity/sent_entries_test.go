@@ -3,6 +3,7 @@ package activity
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"math/big"
 	"testing"
 	"time"
@@ -79,21 +80,30 @@ func TestSentSwapShowsIndexedReceivedAmount(t *testing.T) {
 		require.NoError(t, alchemy.NewPersistence(db).SaveTransfers([]alchemy.Transfer{transfer}, 1, TestSenderAddr))
 	}
 
-	amountIn := func(t *testing.T, db *sql.DB) *big.Int {
+	swapEntry := func(t *testing.T, db *sql.DB) Entry {
 		deps := FilterDependencies{db: db, tokenSymbols: func(tokens []ac.Token) []string { return make([]string, len(tokens)) }}
 		ids, err := getTransactionsOrder(context.Background(), db, []eth.Address{TestSenderAddr}, []walletCommon.ChainID{1}, Filter{}, DefaultOffset, DefaultLimit)
 		require.NoError(t, err)
 		entries, err := getEntriesByTransactionIDs(context.Background(), deps, ids)
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
-		return entries[0].amountIn.ToInt()
+		require.Equal(t, ac.SwapAT, entries[0].activityType)
+		require.NotNil(t, entries[0].tokenIn)
+		require.Equal(t, ac.Erc20, entries[0].tokenIn.TokenType)
+		return entries[0]
+	}
+
+	amountIn := func(t *testing.T, db *sql.DB) *big.Int {
+		return swapEntry(t, db).amountIn.ToInt()
 	}
 
 	t.Run("quote until the transfers are indexed", func(t *testing.T) {
 		db, cleanup := setupTestDB(t)
 		defer cleanup()
 		saveSent(t, db, usdc)
-		require.Equal(t, quoted, amountIn(t, db))
+		entry := swapEntry(t, db)
+		require.Equal(t, usdc.Address, entry.tokenIn.Address)
+		require.Equal(t, quoted, entry.amountIn.ToInt())
 	})
 
 	t.Run("received amount once indexed", func(t *testing.T) {
@@ -102,7 +112,23 @@ func TestSentSwapShowsIndexedReceivedAmount(t *testing.T) {
 		saveSent(t, db, usdc)
 		insertTestAlchemyTransfer(t, db, TestSenderAddr, hash, timestamp, 0.002, TestEthereumChainToken, TestSenderAddr, TestExternalAddr)
 		saveIndexedErc20(t, db, usdc.Address, received)
-		require.Equal(t, received, amountIn(t, db))
+		entry := swapEntry(t, db)
+		require.Equal(t, usdc.Address, entry.tokenIn.Address)
+		require.Equal(t, received, entry.amountIn.ToInt())
+		require.NotEqual(t, quoted, entry.amountIn.ToInt())
+
+		payload, err := json.Marshal(&entry)
+		require.NoError(t, err)
+		var decoded struct {
+			ActivityType ac.Type   `json:"activityType"`
+			AmountIn     string    `json:"amountIn"`
+			TokenIn      *ac.Token `json:"tokenIn"`
+		}
+		require.NoError(t, json.Unmarshal(payload, &decoded))
+		require.Equal(t, ac.SwapAT, decoded.ActivityType)
+		require.NotNil(t, decoded.TokenIn)
+		require.Equal(t, usdc.Address, decoded.TokenIn.Address)
+		require.Equal(t, hexutil.EncodeBig(received), decoded.AmountIn)
 	})
 
 	t.Run("quote when another token arrived", func(t *testing.T) {
@@ -128,7 +154,15 @@ func TestSentSwapShowsIndexedReceivedAmount(t *testing.T) {
 		defer cleanup()
 		saveSent(t, db, TestEthereumChainToken)
 		saveIndexedErc20(t, db, TestEthereumChainToken.Address, received)
-		require.Equal(t, quoted, amountIn(t, db))
+
+		deps := FilterDependencies{db: db, tokenSymbols: func(tokens []ac.Token) []string { return make([]string, len(tokens)) }}
+		ids, err := getTransactionsOrder(context.Background(), db, []eth.Address{TestSenderAddr}, []walletCommon.ChainID{1}, Filter{}, DefaultOffset, DefaultLimit)
+		require.NoError(t, err)
+		entries, err := getEntriesByTransactionIDs(context.Background(), deps, ids)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		require.Equal(t, ac.SwapAT, entries[0].activityType)
+		require.Equal(t, quoted, entries[0].amountIn.ToInt())
 	})
 
 	t.Run("bridge keeps the quote", func(t *testing.T) {
@@ -137,7 +171,15 @@ func TestSentSwapShowsIndexedReceivedAmount(t *testing.T) {
 		bridged := &tokentypes.Token{Token: &wsdktypes.Token{Address: usdc.Address, ChainID: 10}}
 		saveSent(t, db, bridged)
 		saveIndexedErc20(t, db, usdc.Address, received)
-		require.Equal(t, quoted, amountIn(t, db))
+
+		deps := FilterDependencies{db: db, tokenSymbols: func(tokens []ac.Token) []string { return make([]string, len(tokens)) }}
+		ids, err := getTransactionsOrder(context.Background(), db, []eth.Address{TestSenderAddr}, []walletCommon.ChainID{1}, Filter{}, DefaultOffset, DefaultLimit)
+		require.NoError(t, err)
+		entries, err := getEntriesByTransactionIDs(context.Background(), deps, ids)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		require.Equal(t, ac.BridgeAT, entries[0].activityType)
+		require.Equal(t, quoted, entries[0].amountIn.ToInt())
 	})
 }
 

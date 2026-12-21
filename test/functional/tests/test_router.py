@@ -2,10 +2,12 @@ import re
 import uuid as uuid_lib
 
 import pytest
+from web3 import Web3
 from web3.types import Wei  # type: ignore
 
 import resources.constants as constants
 from clients.api import ApiResponseError
+from clients.signals import SignalType
 from resources.constants import BURN_ADDRESS
 from utils import wallet_utils
 from utils.anvil_lock import anvil_lock
@@ -225,3 +227,88 @@ class TestRouter:
         assert routes["Route"][0]["TxMaxFeesPerGas"].upper() == tx_max_fees_per_gas.upper()
         assert routes["Route"][0]["TxPriorityFee"].upper() == tx_priority_fee.upper()
         wallet_utils.check_fees_for_path(constants.processor_name_transfer, gas_fee_mode, routes["Route"][0]["ApprovalRequired"], routes["Route"])
+
+    def _native_send_params(self, uuid, amount_in="0xde0b6b3a7640000"):
+        native_token_key = wallet_utils.get_token_key(constants.ANVIL_NETWORK_ID, constants.NATIVE_TOKEN_ADDRESS)
+        return {
+            "uuid": uuid,
+            "sendType": 0,
+            "addrFrom": self.wallet_address,
+            "addrTo": BURN_ADDRESS,
+            "amountIn": amount_in,
+            "amountOut": "0x0",
+            "tokenKey": native_token_key,
+            "tokenIDIsOwnerToken": False,
+            "toTokenKey": native_token_key,
+            "fromChainID": constants.ANVIL_NETWORK_ID,
+            "toChainID": constants.ANVIL_NETWORK_ID,
+            "gasFeeMode": constants.gas_fee_mode_medium,
+        }
+
+    def _route_nonce(self, routes):
+        return int(routes["Route"][0]["TxNonce"], 16)
+
+    def _build_and_sign(self, uuid):
+        build_tx = wallet_utils.build_transactions_from_route(self.rpc_client, uuid)
+        return wallet_utils.sign_messages(self.rpc_client, build_tx["signingDetails"]["hashes"], self.wallet_address)
+
+    def _send_router_and_read_error(self, uuid, signatures):
+        with self.rpc_client.expect_signal(SignalType.WALLET_ROUTER_TRANSACTIONS_SENT, timeout=60) as sent_exp:
+            self.rpc_client.wallet_service.send_router_transactions_with_signatures(uuid, signatures)
+        event = sent_exp.result.get("event") or {}
+        return (event.get("sendDetails") or {}).get("errorResponse") or event.get("errorResponse")
+
+    def test_pending_send_does_not_reuse_its_nonce(self):
+        first_uuid = str(uuid_lib.uuid4())
+        first_params = self._native_send_params(first_uuid)
+        with anvil_lock():
+            first_routes = wallet_utils.get_suggested_routes(self.rpc_client, **first_params)
+            first_nonce = self._route_nonce(first_routes)
+            first_signatures = self._build_and_sign(first_uuid)
+
+            self.anvil_client.provider.make_request("evm_setAutomine", [False])
+            try:
+                error = self._send_router_and_read_error(first_uuid, first_signatures)
+                assert not error, f"first pending send failed: {error}"
+
+                second_uuid = str(uuid_lib.uuid4())
+                second_routes = wallet_utils.get_suggested_routes(self.rpc_client, **self._native_send_params(second_uuid))
+                second_nonce = self._route_nonce(second_routes)
+                assert second_nonce == first_nonce + 1, f"second route reused pending nonce {first_nonce}: got {second_nonce}"
+            finally:
+                self.anvil_client.provider.make_request("evm_setAutomine", [True])
+                self.anvil_client.provider.make_request("evm_mine", [])
+
+    def test_stale_route_with_taken_nonce_is_refused(self):
+        stale_uuid = str(uuid_lib.uuid4())
+        wallet = Web3.to_checksum_address(self.wallet_address)
+        with anvil_lock():
+            stale_routes = wallet_utils.get_suggested_routes(self.rpc_client, **self._native_send_params(stale_uuid))
+            stale_nonce = self._route_nonce(stale_routes)
+            stale_signatures = self._build_and_sign(stale_uuid)
+
+            self.anvil_client.provider.make_request("evm_setAutomine", [False])
+            try:
+                self.anvil_client.provider.make_request("anvil_impersonateAccount", [wallet])
+                try:
+                    self.anvil_client.eth.send_transaction(
+                        {
+                            "from": wallet,
+                            "to": BURN_ADDRESS,
+                            "value": 1,
+                            "nonce": stale_nonce,
+                            "gas": 21000,
+                            "gasPrice": max(self.anvil_client.eth.gas_price * 2, 1),
+                        }
+                    )
+
+                    refused = self._send_router_and_read_error(stale_uuid, stale_signatures)
+                    assert refused, "stale route with a taken nonce was sent"
+                    code = refused.get("code") if isinstance(refused, dict) else str(refused)
+                    details = refused.get("details") if isinstance(refused, dict) else str(refused)
+                    assert code == "WT-007" or "WT-007" in str(refused) or "nonce" in str(details).lower(), refused
+                finally:
+                    self.anvil_client.provider.make_request("anvil_stopImpersonatingAccount", [wallet])
+            finally:
+                self.anvil_client.provider.make_request("evm_setAutomine", [True])
+                self.anvil_client.provider.make_request("evm_mine", [])

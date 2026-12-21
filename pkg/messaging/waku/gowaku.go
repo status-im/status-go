@@ -52,6 +52,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/event"
+	ethdisc "github.com/ethereum/go-ethereum/p2p/dnsdisc"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 
 	"github.com/libp2p/go-libp2p"
@@ -469,6 +470,21 @@ func (w *Waku) getDiscV5BootstrapNodes(ctx context.Context, useOnlyDnsDiscCache 
 
 type fnApplyToEachPeer func(d dnsdisc.DiscoveredNode, wg *sync.WaitGroup)
 
+func dnsDiscoveryOptions(nameserver string, resolver ethdisc.Resolver) []dnsdisc.DNSDiscoveryOption {
+	var opts []dnsdisc.DNSDiscoveryOption
+	if nameserver != "" {
+		opts = append(opts, dnsdisc.WithNameserver(nameserver))
+	}
+	if resolver != nil {
+		opts = append(opts, dnsdisc.WithResolver(resolver))
+	} else if nameserver == "" {
+		if osResolver := osdns.New(); osResolver != nil {
+			opts = append(opts, dnsdisc.WithResolver(osResolver))
+		}
+	}
+	return opts
+}
+
 func (w *Waku) dnsDiscover(ctx context.Context, enrtreeAddress string, apply fnApplyToEachPeer, useOnlyCache bool) error {
 	w.logger.Info("retrieving nodes", zap.String("enr", enrtreeAddress))
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -479,20 +495,7 @@ func (w *Waku) dnsDiscover(ctx context.Context, enrtreeAddress string, apply fnA
 
 	discNodes, ok := w.dnsAddressCache[enrtreeAddress]
 	if !ok && !useOnlyCache {
-		nameserver := w.cfg.Nameserver
-		resolver := w.cfg.Resolver
-
-		var opts []dnsdisc.DNSDiscoveryOption
-		if nameserver != "" {
-			opts = append(opts, dnsdisc.WithNameserver(nameserver))
-		}
-		if resolver != nil {
-			opts = append(opts, dnsdisc.WithResolver(resolver))
-		} else if nameserver == "" {
-			if osResolver := osdns.New(); osResolver != nil {
-				opts = append(opts, dnsdisc.WithResolver(osResolver))
-			}
-		}
+		opts := dnsDiscoveryOptions(w.cfg.Nameserver, w.cfg.Resolver)
 
 		discoveredNodes, err := dnsdisc.RetrieveNodes(ctx, enrtreeAddress, opts...)
 		if err != nil {
