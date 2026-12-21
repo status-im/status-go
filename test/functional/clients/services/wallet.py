@@ -66,6 +66,15 @@ class WalletService(Service):
     ):
         return self.rpc_request("getAllTokenLists")
 
+    def get_tokens_of_interest_for_active_networks_mode(self):
+        return self.rpc_request("getTokensOfInterestForActiveNetworksMode")
+
+    def get_tokens_for_active_networks_mode(self):
+        return self.rpc_request("getTokensForActiveNetworksMode")
+
+    def get_tokens_by_keys(self, keys: list):
+        return self.rpc_request("getTokensByKeys", [keys])
+
     def get_crypto_on_ramps(
         self,
     ):

@@ -59,3 +59,16 @@ func TestSplitTXTRecordsRejectsATruncatedList(t *testing.T) {
 	_, err = splitTXTRecords([]byte{0, 2, 5, 'a'})
 	require.Error(t, err)
 }
+
+func TestNewFollowsPlatformSupport(t *testing.T) {
+	if supported {
+		require.NotNil(t, New())
+		return
+	}
+	require.Nil(t, New())
+}
+
+func TestLookupTXTDoesNotHideErrors(t *testing.T) {
+	_, err := lookupTXT("this-name-should-not-resolve.invalid")
+	require.Error(t, err)
+}

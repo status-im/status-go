@@ -11,7 +11,7 @@ from clients.api import ApiResponseError
 from clients.foundry import retry_anvil_read
 from clients.signals import SignalType
 import resources.constants as constants
-from steps import async_messenger
+from steps import async_messenger, messenger
 from utils import wallet_utils
 from utils.anvil_lock import anvil_lock
 from utils.config import Config
@@ -23,6 +23,14 @@ CHAIN_ID = constants.ANVIL_NETWORK_ID
 
 def random_ens_username():
     return f"test{uuid.uuid4().hex[:8]}"
+
+
+def _login_account_name(backend):
+    accounts = backend.reinit_and_get_accounts() or []
+    named = next((account for account in accounts if account.get("name")), None)
+    if named:
+        return named.get("name")
+    return None
 
 
 def wait_for_saved_username(backend, full_name, saved=True, timeout=10):
@@ -70,6 +78,14 @@ def cast_keccak(foundry, text):
     result = foundry.container.exec_run(cmd)
     if result.exit_code != 0:
         raise RuntimeError(f"cast keccak failed: {result.output.decode().strip()}")
+    return result.output.decode().strip()
+
+
+def cast_namehash(foundry, name):
+    cmd = f"cast namehash '{name}'"
+    result = foundry.container.exec_run(cmd)
+    if result.exit_code != 0:
+        raise RuntimeError(f"cast namehash failed: {result.output.decode().strip()}")
     return result.output.decode().strip()
 
 
@@ -592,12 +608,32 @@ class TestEnsRouterRegistration:
                 "decimals": 18,
             }
         ]
+        self._ens_login_kwargs = {
+            "token_overrides": token_overrides,
+            "multicall_contract_address": multicall3_deployer.contract_address,
+        }
         return backend_recovered_profile(
             name="ens_router_user",
             user=constants.user_1,
-            token_overrides=token_overrides,
-            multicall_contract_address=multicall3_deployer.contract_address,
+            **self._ens_login_kwargs,
         )
+
+    def _relogin_ens_backend(self, backend):
+        backend.login(backend.key_uid, backend.password)
+        backend.wait_for_login()
+        backend.wakuext_service.start_messenger()
+        backend.wallet_service.start_wallet()
+
+    def _wait_for_login_account_name(self, backend, expected, timeout=45):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            last = _login_account_name(backend)
+            self._relogin_ens_backend(backend)
+            if last == expected:
+                return last
+            time.sleep(1)
+        return last
 
     def test_ens_register_via_router(self, backend):
         """Register ENS name via wallet router (production flow used by status-app)."""
@@ -814,3 +850,81 @@ class TestEnsRouterRegistration:
             owner = backend.ens_service.owner_of(CHAIN_ID, full_name)
             assert owner == "0x0000000000000000000000000000000000000000", f"Owner should be zero after release: {owner}"
             wait_for_saved_username(backend, full_name, saved=False)
+
+    def test_link_status_normalizes_and_rejects_invalid_names(self, backend):
+        wallet = messenger.wallet_address(backend)
+        mixed = backend.ens_service.link_status(CHAIN_ID, "Alice.eth", backend.public_key, [wallet])
+        assert mixed.get("name") == "alice.eth", mixed
+        assert mixed.get("state") != "invalidName", mixed
+
+        invalid = backend.ens_service.link_status(CHAIN_ID, "a b.eth", backend.public_key, [wallet])
+        assert invalid.get("state") == "invalidName", invalid
+
+        too_short = backend.ens_service.link_status(CHAIN_ID, "ab.stateofus.eth", backend.public_key, [wallet])
+        assert too_short.get("state") == "notRegistrable", too_short
+        assert too_short.get("reason") == "tooShort", too_short
+        assert too_short.get("minLength"), too_short
+
+        invalid_chars = backend.ens_service.link_status(CHAIN_ID, "a-bcd.stateofus.eth", backend.public_key, [wallet])
+        assert invalid_chars.get("state") == "notRegistrable", invalid_chars
+        assert invalid_chars.get("reason") == "invalidCharacters", invalid_chars
+
+        address_like = backend.ens_service.link_status(CHAIN_ID, "0xabcdef123456.stateofus.eth", backend.public_key, [wallet])
+        assert address_like.get("state") == "notRegistrable", address_like
+        assert address_like.get("reason") == "addressLike", address_like
+
+    def test_app_status_text_record_resolves_chat_key(self, backend):
+        username = random_ens_username()
+        full_name = f"{username}.stateofus.eth"
+        no_chat_key = "0x04" + "0" * 128
+
+        with anvil_lock():
+            register_ens_name(
+                self.foundry,
+                self.ens_addresses,
+                username,
+                constants.DEPLOYER_ACCOUNT.address,
+                no_chat_key,
+            )
+            sync_registry_to_well_known(self.foundry, self.ens_addresses["registry"], username)
+
+        assert backend.ens_service.public_key_of(CHAIN_ID, full_name) == "", "a name without a chat key or app.status record must resolve to no key"
+
+        namehash = cast_namehash(self.foundry, full_name)
+        resolver = backend.ens_service.resolver(CHAIN_ID, full_name)
+        assert resolver, "registered name has no resolver"
+        with anvil_lock():
+            cast_send(
+                self.foundry,
+                resolver,
+                "setText(bytes32,string,string)",
+                [namehash, "app.status", backend.public_key],
+            )
+
+        resolved = backend.ens_service.public_key_of(CHAIN_ID, full_name)
+        assert resolved.lower() == backend.public_key.lower(), f"app.status text record did not resolve the chat key: {resolved}"
+
+    def test_preferred_ens_name_updates_login_account_name(self, backend):
+        username = random_ens_username()
+        full_name = f"{username}.stateofus.eth"
+        display_name = backend.settings_service.get_settings().get("display-name")
+        assert display_name, "profile has no display name"
+
+        register_and_sync_ens_name(
+            self.foundry,
+            self.ens_addresses,
+            username,
+            constants.DEPLOYER_ACCOUNT.address,
+            backend.public_key,
+        )
+        backend.ens_service.add(CHAIN_ID, full_name)
+        wait_for_saved_username(backend, full_name)
+        backend.settings_service.save_setting("preferred-name", full_name)
+
+        login_name = self._wait_for_login_account_name(backend, full_name)
+        assert login_name == full_name, f"login account name stayed {login_name!r}, expected {full_name}"
+
+        backend.ens_service.remove(CHAIN_ID, full_name)
+        backend.settings_service.save_setting("preferred-name", "")
+        login_restored = self._wait_for_login_account_name(backend, display_name)
+        assert login_restored == display_name, f"login account name stayed {login_restored!r}, expected {display_name}"
