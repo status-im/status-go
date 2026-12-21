@@ -364,10 +364,13 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
             "messageArchiveInterval": kwargs.get("message_archive_interval", None),
             "torrentConfigEnabled": False,
             "torrentConfigPort": 9025,
-            "thirdpartyServicesEnabled": True,
+            "thirdpartyServicesEnabled": kwargs.get("thirdparty_services_enabled", True),
         }
         if kwargs.get("zero_onboarded"):
             data["zeroOnboarded"] = True
+        if "auto_refresh_tokens_enabled" in kwargs:
+            data["autoRefreshTokensEnabled"] = kwargs["auto_refresh_tokens_enabled"]
+        data = self._set_token_lists_refresh_intervals(data, kwargs)
 
         verify_ens = kwargs.get("verify_ens_contract_address")
         if verify_ens is not None:
@@ -383,6 +386,15 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
             data["efpBaseURL"] = kwargs["efp_base_url"]
         data = self._set_community_token_deployer_overrides(data, kwargs)
         data = self._set_custom_tokens(data, kwargs)
+        return data
+
+    def _set_token_lists_refresh_intervals(self, data, kwargs):
+        for kwarg, field in (
+            ("tokens_lists_auto_refresh_interval", "tokensListsAutoRefreshInterval"),
+            ("tokens_lists_auto_refresh_check_interval", "tokensListsAutoRefreshCheckInterval"),
+        ):
+            if kwarg in kwargs:
+                data[field] = kwargs[kwarg]
         return data
 
     def _mark_login_signal(self):
@@ -455,7 +467,7 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
         self._mark_login_signal()
         return self.api_request_json("RestoreAccountAndLogin", data)
 
-    def login(self, key_uid, password: str, kdf_iterations=256000):
+    def login(self, key_uid, password: str, kdf_iterations=256000, **kwargs):
         self.password = password
         SignalClient.disconnect(self)
         SignalClient.connect(self)
@@ -469,6 +481,7 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
         }
         data = self._set_proxy_credentials(data)
         data = self._set_wallet_secrets(data)
+        data = self._set_token_lists_refresh_intervals(data, kwargs)
         return self.api_request_json(method, data)
 
     def login_with_dek(self, key_uid, dek: str):
