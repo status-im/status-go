@@ -445,6 +445,28 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
         self._mark_login_signal()
         return self.api_request_json(method, data)
 
+    def restore_account_onto_keycard_and_login(
+        self,
+        mnemonic: str,
+        keycard_instance_uid: str,
+        password: str,
+        keycard_pairing_key: str = "",
+        keycard_secure_channel_v2: bool = False,
+        **kwargs,
+    ):
+        # The request the app sends after it loads a seed phrase onto a card: a new profile or a restored one.
+        # The seed phrase comes with the card's instance UID and no keycard data; status-go replaces the
+        # password with the card's encryption public key.
+        self._set_display_name(**kwargs)
+        data = self._create_account_request(password=password, **kwargs)
+        data["mnemonic"] = mnemonic
+        data["keycardInstanceUID"] = keycard_instance_uid
+        data["keycardPairingKey"] = keycard_pairing_key
+        data["keycardSecureChannelV2"] = keycard_secure_channel_v2
+        self._boot_api_config = copy.deepcopy(data.get("apiConfig", {}))
+        self._mark_login_signal()
+        return self.api_request_json("RestoreAccountAndLogin", data)
+
     def login(self, key_uid, password: str, kdf_iterations=256000, **kwargs):
         self.password = password
         SignalClient.disconnect(self)
@@ -461,6 +483,20 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
         data = self._set_wallet_secrets(data)
         data = self._set_token_lists_refresh_intervals(data, kwargs)
         return self.api_request_json(method, data)
+
+    def login_with_dek(self, key_uid, dek: str):
+        SignalClient.disconnect(self)
+        SignalClient.connect(self)
+        self.wait_until_connected()
+        self._mark_login_signal()
+        method = "LoginAccount"
+        data = {
+            "keyUid": key_uid,
+            "dek": dek,
+        }
+        data = self._set_proxy_credentials(data)
+        data = self._set_wallet_secrets(data)
+        return self.api_request_json(method, data, quiet=True)
 
     def login_with_keycard(self, key_uid, password: str, keycard_whisper_private_key: str, kdf_iterations=0, wallet_xpub=None):
         self.password = password
@@ -690,14 +726,14 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
                     raise TimeoutError(f"LogosStorage client was not started after {timeout} seconds: {ex}")
                 time.sleep(0.5)
 
-    def get_connection_string_for_bootstrapping_another_device(self, message_sync_enabled=False):
+    def get_connection_string_for_bootstrapping_another_device(self, message_sync_enabled=False, password=None):
         method = "GetConnectionStringForBootstrappingAnotherDevice"
         data = {
             "senderConfig": {
                 "keystorePath": os.path.join(self.data_dir, "keystore", self.key_uid),
                 "deviceType": "macos",
                 "keyUID": self.key_uid,
-                "password": self.password,
+                "password": self.password if password is None else password,
                 "chatKey": "",
                 "messageSyncingEnabled": message_sync_enabled,
             },
@@ -705,7 +741,7 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
                 "timeout": 5 * 60 * 1000,
             },
         }
-        response = self.api_request(method, data)
+        response = self.api_request(method, data, quiet=password is not None)
         return response.content.decode()
 
     def input_connection_string_for_bootstrapping(self, connection_string):
@@ -794,6 +830,14 @@ class StatusBackend(RpcClient, SignalClient, ApiClient):
         response = self.api_request_json(method, data)
         self.password = new_password
         return response
+
+    def export_profile_dek(self, password: str):
+        method = "ExportProfileDEK"
+        data = {
+            "keyUID": self.key_uid,
+            "password": password,
+        }
+        return self.api_request_json(method, data, quiet=True)["dek"]
 
     def get_profile_encryption_info(self):
         method = "GetProfileEncryptionInfo"

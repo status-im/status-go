@@ -149,6 +149,14 @@ func (s *SQLitePersistence) GetInstallations(identity []byte) ([]*Installation, 
 
 // AddInstallations adds the installations for a given identity, maintaining the enabled flag
 func (s *SQLitePersistence) AddInstallations(identity []byte, timestamp int64, installations []*Installation, defaultEnabled bool) ([]*Installation, error) {
+	return s.addInstallations(identity, timestamp, installations, defaultEnabled, "", false)
+}
+
+func (s *SQLitePersistence) AddOwnInstallationsFromBundle(identity []byte, timestamp int64, installations []*Installation, senderID string) ([]*Installation, error) {
+	return s.addInstallations(identity, timestamp, installations, false, senderID, true)
+}
+
+func (s *SQLitePersistence) addInstallations(identity []byte, timestamp int64, installations []*Installation, defaultEnabled bool, senderID string, ownBundle bool) ([]*Installation, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -157,7 +165,7 @@ func (s *SQLitePersistence) AddInstallations(identity []byte, timestamp int64, i
 	var insertedInstallations []*Installation
 
 	for _, installation := range installations {
-		stmt, err := tx.Prepare(`SELECT enabled, version, deleted
+		stmt, err := tx.Prepare(`SELECT enabled, version, deleted, timestamp
 					 FROM installations
 					 WHERE identity = ? AND installation_id = ?
 					 LIMIT 1`)
@@ -170,11 +178,17 @@ func (s *SQLitePersistence) AddInstallations(identity []byte, timestamp int64, i
 		// We don't override version once we saw one
 		var oldVersion uint32
 		var deleted bool
+		var oldTimestamp int64
 		latestVersion := installation.Version
 
-		err = stmt.QueryRow(identity, installation.ID).Scan(&oldEnabled, &oldVersion, &deleted)
+		err = stmt.QueryRow(identity, installation.ID).Scan(&oldEnabled, &oldVersion, &deleted, &oldTimestamp)
 		if err != nil && err != sql.ErrNoRows {
 			return nil, err
+		}
+
+		deviceTimestamp := timestamp
+		if ownBundle && installation.ID != senderID {
+			deviceTimestamp = oldTimestamp
 		}
 
 		if err == sql.ErrNoRows {
@@ -188,7 +202,7 @@ func (s *SQLitePersistence) AddInstallations(identity []byte, timestamp int64, i
 			_, err = stmt.Exec(
 				identity,
 				installation.ID,
-				timestamp,
+				deviceTimestamp,
 				defaultEnabled,
 				latestVersion,
 			)
@@ -218,7 +232,7 @@ func (s *SQLitePersistence) AddInstallations(identity []byte, timestamp int64, i
 			defer stmt.Close()
 
 			_, err = stmt.Exec(
-				timestamp,
+				deviceTimestamp,
 				oldEnabled,
 				latestVersion,
 				identity,

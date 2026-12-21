@@ -547,6 +547,10 @@ func (p *Protocol) BuildDHMessage(myIdentityKey *ecdsa.PrivateKey, destination *
 
 // ProcessPublicBundle processes a received X3DH bundle.
 func (p *Protocol) ProcessPublicBundle(myIdentityKey *ecdsa.PrivateKey, bundle *Bundle) ([]*multidevice.Installation, error) {
+	return p.processPublicBundle(myIdentityKey, bundle, false, "")
+}
+
+func (p *Protocol) processPublicBundle(myIdentityKey *ecdsa.PrivateKey, bundle *Bundle, ownMessage bool, senderID string) ([]*multidevice.Installation, error) {
 	logger := p.logger.With(zap.String("site", "ProcessPublicBundle"))
 
 	if err := p.encryptor.ProcessPublicBundle(myIdentityKey, bundle); err != nil {
@@ -571,6 +575,9 @@ func (p *Protocol) ProcessPublicBundle(myIdentityKey *ecdsa.PrivateKey, bundle *
 		logger.Panic("identity from bundle and compressed are not equal")
 	}
 
+	if !enabled && ownMessage {
+		return p.multidevice.AddOwnInstallationsFromBundle(bundle.GetIdentity(), bundle.GetTimestamp(), installations, senderID)
+	}
 	return p.multidevice.AddInstallations(bundle.GetIdentity(), bundle.GetTimestamp(), installations, enabled)
 }
 
@@ -685,12 +692,13 @@ type HashRatchetInfo struct {
 type DecryptMessageResponse struct {
 	// SenderInstallation is set only after decrypting a Double Ratchet
 	// message addressed to this installation.
-	SenderInstallation string
-	DecryptedMessage   []byte
-	Installations      []*multidevice.Installation
-	SharedSecrets      []*sharedsecret.Secret
-	HashRatchetInfo    []*HashRatchetInfo
-	HashRatchetGroupID []byte
+	SenderInstallation       string
+	OwnInstallationTimestamp int64
+	DecryptedMessage         []byte
+	Installations            []*multidevice.Installation
+	SharedSecrets            []*sharedsecret.Secret
+	HashRatchetInfo          []*HashRatchetInfo
+	HashRatchetGroupID       []byte
 }
 
 func (p *Protocol) HandleHashRatchetKeysPayload(ctx context.Context, groupID []byte, encodedKeys []byte, myIdentityKey *ecdsa.PrivateKey, theirIdentityKey *ecdsa.PublicKey) ([]*HashRatchetInfo, error) {
@@ -830,14 +838,24 @@ func (p *Protocol) HandleMessage(
 		return nil, errors.New("encryption service not initialized")
 	}
 
+	ownSenderID := ""
+	if theirPublicKey != nil && theirPublicKey.Equal(&myIdentityKey.PublicKey) &&
+		protocolMessage.GetInstallationId() != p.multidevice.InstallationID() {
+		ownSenderID = protocolMessage.GetInstallationId()
+	}
+
 	// Process bundles
 	for _, bundle := range protocolMessage.GetBundles() {
 		// Should we stop processing if the bundle cannot be verified?
-		newInstallations, err := p.ProcessPublicBundle(myIdentityKey, bundle)
+		newInstallations, err := p.processPublicBundle(myIdentityKey, bundle, true, ownSenderID)
 		if err != nil {
 			return nil, err
 		}
 		response.Installations = newInstallations
+		if ownSenderID != "" && bytes.Equal(bundle.GetIdentity(), crypto.CompressPubkey(&myIdentityKey.PublicKey)) &&
+			bundle.GetSignedPreKeys()[ownSenderID] != nil && bundle.GetTimestamp() > response.OwnInstallationTimestamp {
+			response.OwnInstallationTimestamp = bundle.GetTimestamp()
+		}
 	}
 
 	// Check if it's a public message
@@ -870,6 +888,9 @@ func (p *Protocol) HandleMessage(
 		}
 
 		if err != nil {
+			if err == ErrNotPairedDevice && response.OwnInstallationTimestamp > 0 {
+				return response, err
+			}
 			return nil, err
 		}
 
@@ -917,6 +938,9 @@ func (p *Protocol) HandleMessage(
 	}
 
 	// Return error
+	if response.OwnInstallationTimestamp > 0 {
+		return response, ErrNoPayload
+	}
 	return nil, ErrNoPayload
 }
 

@@ -1,7 +1,13 @@
+import hashlib
+import os
+
 from eth_account import Account
+from eth_account.hdaccount import key_from_seed, seed_from_mnemonic
+from eth_keys.datatypes import PrivateKey, PublicKey
 
 PATH_EIP1581_CHAT = "m/43'/60'/1581'/0'/0"
 PATH_EIP1581_ENCRYPTION = "m/43'/60'/1581'/1'/0"
+PATH_DEFAULT_WALLET = "m/44'/60'/0'/0/0"
 
 KEYCARD_UID = "mock-keycard-uid"
 KEYCARD_PAIRING_SECURE_CHANNEL_V2 = "secure-channel-v2"
@@ -23,11 +29,52 @@ def derive_chat_address(mnemonic: str) -> str:
     return Account.from_mnemonic(mnemonic, account_path=PATH_EIP1581_CHAT).address.lower()
 
 
+def _key_at(mnemonic: str, path: str) -> PrivateKey:
+    return PrivateKey(key_from_seed(seed_from_mnemonic(mnemonic, ""), path))
+
+
+def _uncompressed_hex(public_key: PublicKey) -> str:
+    return "0x04" + public_key.to_bytes().hex()
+
+
+def card_keys_of(mnemonic: str) -> dict:
+    """The keys a card loaded with this seed phrase holds, derived here with BIP-32 and EIP-1581 so that
+    no status-go code is the oracle. The key UID is the SHA-256 of the master public key."""
+    master = _key_at(mnemonic, "m")
+    chat = _key_at(mnemonic, PATH_EIP1581_CHAT)
+    return {
+        "key_uid": "0x" + hashlib.sha256(bytes.fromhex(_uncompressed_hex(master.public_key)[2:])).hexdigest(),
+        "master_address": master.public_key.to_checksum_address().lower(),
+        "chat_private_key": chat.to_hex(),
+        "chat_address": chat.public_key.to_checksum_address().lower(),
+        "wallet_address": _key_at(mnemonic, PATH_DEFAULT_WALLET).public_key.to_checksum_address().lower(),
+        "encryption_public_key": _uncompressed_hex(_key_at(mnemonic, PATH_EIP1581_ENCRYPTION).public_key),
+    }
+
+
 def assert_keystore_state(backend, addresses, password: str, present: bool):
     for address in addresses:
         resp = backend.accounts_service.verify_keystore_file_for_account(address, password)
         expectation = "a keystore file" if present else "no keystore file"
         assert resp is present, f"Expected {expectation} for {address} with password {password!r}"
+
+
+def keystore_files(backend) -> list:
+    """Every file under the backend's keystore folder. Fails if the folder does not exist, so a wrong path cannot
+    pass as "no files"."""
+    root = f"{backend.data_dir}/keystore"
+    if backend.container:
+        found = backend.container_exec(f'test -d "{root}" && find "{root}" -type f')
+        return [line for line in found.splitlines() if line]
+    assert os.path.isdir(root), f"Expected the keystore folder {root}"
+    return [os.path.join(folder, name) for folder, _, names in os.walk(root) for name in names]
+
+
+def assert_no_key_files_on_disk(backend):
+    """The backend holds only the keycard profile under test, so its keystore folder must hold no file at all. This
+    also covers a file that does not decrypt with the card's key, which verifyKeystoreFileForAccount reports as absent."""
+    files = keystore_files(backend)
+    assert not files, f"Expected no keystore file on disk for a keycard profile, found {sorted(files)}"
 
 
 def mock_pairing(key_uid, suffix=""):

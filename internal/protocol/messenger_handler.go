@@ -850,97 +850,6 @@ func (m *Messenger) HandleSyncThreadMessagesRead(ctx context.Context, state *Rec
 	return nil
 }
 
-func (m *Messenger) handlePinMessage(pinner *contacts.Contact, whisperTimestamp uint64, response *MessengerResponse, message *protobuf.PinMessage, forceSeen bool) error {
-	logger := m.logger.With(zap.String("site", "HandlePinMessage"))
-
-	logger.Info("Handling pin message")
-
-	publicKey, err := pinner.PublicKey()
-	if err != nil {
-		return err
-	}
-
-	pinMessage := &common.PinMessage{
-		PinMessage: message,
-		// MessageID:        message.MessageId,
-		WhisperTimestamp: whisperTimestamp,
-		From:             pinner.ID,
-		SigPubKey:        publicKey,
-		Alias:            pinner.Alias,
-	}
-
-	chat, err := m.matchChatEntity(pinMessage, protobuf.ApplicationMetadataMessage_PIN_MESSAGE)
-	if err != nil {
-		return err // matchChatEntity returns a descriptive error message
-	}
-	pinMessage.ID, err = generatePinMessageID(&m.identity.PublicKey, pinMessage, chat)
-	if err != nil {
-		return err
-	}
-
-	// If deleted-at is greater, ignore message
-	if chat.DeletedAtClockValue >= pinMessage.Clock {
-		return nil
-	}
-
-	if c, ok := m.allChats.Load(chat.ID); ok {
-		chat = c
-	}
-
-	// Set the LocalChatID for the message
-	pinMessage.LocalChatID = chat.ID
-
-	inserted, err := m.persistence.SavePinMessage(pinMessage)
-	if err != nil {
-		return err
-	}
-
-	// Nothing to do, returning
-	if !inserted {
-		m.logger.Info("pin message already processed")
-		return nil
-	}
-
-	if message.Pinned {
-		id, err := generatePinMessageNotificationID(&m.identity.PublicKey, pinMessage, chat)
-		if err != nil {
-			return err
-		}
-		systemMessage := &common.Message{
-			ChatMessage: &protobuf.ChatMessage{
-				Clock:       message.Clock,
-				Timestamp:   whisperTimestamp,
-				ChatId:      chat.ID,
-				MessageType: message.MessageType,
-				ResponseTo:  message.MessageId,
-				ContentType: protobuf.ChatMessage_SYSTEM_MESSAGE_PINNED_MESSAGE,
-			},
-			WhisperTimestamp: whisperTimestamp,
-			ID:               id,
-			LocalChatID:      chat.ID,
-			From:             pinner.ID,
-		}
-
-		if forceSeen {
-			systemMessage.Seen = true
-		}
-
-		response.AddMessage(systemMessage)
-		chat.UnviewedMessagesCount++
-	}
-
-	if chat.LastClockValue < message.Clock {
-		chat.LastClockValue = message.Clock
-	}
-
-	response.AddPinMessage(pinMessage)
-
-	// Set in the modified maps chat
-	response.AddChat(chat)
-	m.allChats.Store(chat.ID, chat)
-	return nil
-}
-
 func (m *Messenger) HandlePinMessage(ctx context.Context, state *ReceivedMessageState, message *protobuf.PinMessage, statusMessage *common.StatusMessage, fromArchive bool) error {
 	return m.handlePinMessage(state.CurrentMessageState.Contact, state.CurrentMessageState.WhisperTimestamp, state.Response, message, fromArchive)
 }
@@ -1299,6 +1208,8 @@ func (m *Messenger) HandleSyncPairInstallation(ctx context.Context, state *Recei
 		return err
 	}
 
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
 	installation, ok := state.AllInstallations.Load(message.InstallationId)
 	if !ok {
 		return errors.New("installation not found")
@@ -1309,9 +1220,9 @@ func (m *Messenger) HandleSyncPairInstallation(ctx context.Context, state *Recei
 		DeviceType: message.DeviceType,
 	}
 
-	installation.InstallationMetadata = metadata
-	// TODO(samyoul) remove storing of an updated reference pointer?
-	state.AllInstallations.Store(message.InstallationId, installation)
+	updated := cloneInstallation(installation)
+	updated.InstallationMetadata = metadata
+	state.AllInstallations.Store(message.InstallationId, updated)
 	state.ModifiedInstallations.Store(message.InstallationId, true)
 	targeted := message.TargetInstallationId == m.installationID
 	state.TargetedInstallations.Store(message.InstallationId, targeted)
@@ -2818,8 +2729,10 @@ func (m *Messenger) matchChatEntity(chatEntity ChatEntity, messageType protobuf.
 
 			chat = CreateOneToOneChat(chatID[:8], pubKey, m.getTimesource())
 		}
-		// if we are the sender, the chat must be active
-		chat.Active = true
+		if messageType != protobuf.ApplicationMetadataMessage_PIN_MESSAGE {
+			// If we are the sender, the chat must be active.
+			chat.Active = true
+		}
 		return chat, nil
 	case chatEntity.GetMessageType() == protobuf.MessageType_ONE_TO_ONE:
 		// It's an incoming private chatEntity. ChatID is calculated from the signature.
@@ -2833,8 +2746,9 @@ func (m *Messenger) matchChatEntity(chatEntity ChatEntity, messageType protobuf.
 		}
 		// We set the chat as inactive and will create a notification
 		// if it's not coming from a contact
-		contact, ok := m.allContacts.Load(chatID)
-		chat.Active = chat.Active || (ok && contact.Added())
+		if messageType != protobuf.ApplicationMetadataMessage_PIN_MESSAGE {
+			m.activateChatForContact(chat)
+		}
 		return chat, nil
 	case chatEntity.GetMessageType() == protobuf.MessageType_COMMUNITY_CHAT:
 		chatID := chatEntity.GetChatId()
@@ -2888,6 +2802,11 @@ func (m *Messenger) matchChatEntity(chatEntity ChatEntity, messageType protobuf.
 	default:
 		return nil, errors.New("can not match a chat because there is no valid case")
 	}
+}
+
+func (m *Messenger) activateChatForContact(chat *Chat) {
+	contact, ok := m.allContacts.Load(chat.ID)
+	chat.Active = chat.Active || (ok && contact.Added())
 }
 
 func (m *Messenger) messageExists(messageID string, existingMessagesMap map[string]bool) (bool, error) {

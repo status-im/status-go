@@ -31,11 +31,12 @@ type SegmentationLayer struct {
 // also its presence does not guarantee encryption.
 type EncryptionLayer struct {
 	// Payload after having been processed by the encryption layer
-	Payload            []byte `json:"-"`
-	SenderInstallation string `json:"-"`
-	Installations      []*Installation
-	HashRatchetInfo    []*HashRatchetInfo
-	HashRatchetGroupID []byte `json:"-"`
+	Payload                 []byte                `json:"-"`
+	SenderInstallation      string                `json:"-"`
+	OwnInstallationActivity *InstallationActivity `json:"-"`
+	Installations           []*Installation
+	HashRatchetInfo         []*HashRatchetInfo
+	HashRatchetGroupID      []byte `json:"-"`
 }
 
 // Message encapsulates layers of the protocol

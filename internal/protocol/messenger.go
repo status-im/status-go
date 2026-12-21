@@ -135,6 +135,7 @@ type Messenger struct {
 	selfContactSubscriptions   []chan *SelfContactChangeEvent
 	allContacts                *contactMap
 	allInstallations           *installationMap
+	installationMutex          sync.Mutex
 	modifiedInstallations      *stringBoolMap
 	installationID             string
 	database                   *sql.DB
@@ -1298,13 +1299,32 @@ func (m *Messenger) attachIdentityImagesToChatIdentity(context ChatContext, ci *
 
 // handleInstallations adds the installations in the installations map
 func (m *Messenger) handleInstallations(installations []*types.Installation) {
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
+
 	for _, installation := range installations {
 		if installation.Identity == contacts.ContactIDFromPublicKey(&m.identity.PublicKey) {
 			if _, ok := m.allInstallations.Load(installation.ID); !ok {
-				m.allInstallations.Store(installation.ID, installation)
+				m.allInstallations.Store(installation.ID, cloneInstallation(installation))
 				m.modifiedInstallations.Store(installation.ID, true)
 			}
 		}
+	}
+}
+
+func (m *Messenger) handleInstallationActivities(activities []types.InstallationActivity, response *MessengerResponse) {
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
+
+	for _, activity := range activities {
+		installation, ok := m.allInstallations.Load(activity.InstallationID)
+		if !ok || installation == nil || activity.Timestamp <= installation.Timestamp {
+			continue
+		}
+		updated := *installation
+		updated.Timestamp = activity.Timestamp
+		m.allInstallations.Store(activity.InstallationID, &updated)
+		response.AddInstallation(&updated)
 	}
 }
 
@@ -3645,16 +3665,15 @@ func (m *Messenger) handleImportedMessages(messagesToHandle map[types.ChatFilter
 		m.handleImportMessagesMutex.Unlock()
 	}
 
-	messagesToSave := messageState.Response.Messages()
-	if len(messagesToSave) > 0 {
-		m.logger.Debug("saving %d app messages", zap.Int("count", len(messagesToSave)))
+	// The archive's receive pass resolves pending pins into the response
+	// returned to the client after the imported targets have been saved.
+	if messages := messageState.Response.Messages(); len(messages) > 0 {
 		m.handleMessagesMutex.Lock()
-		err := m.SaveMessages(messagesToSave)
+		err := m.SaveMessages(messages)
+		m.handleMessagesMutex.Unlock()
 		if err != nil {
-			m.handleMessagesMutex.Unlock()
 			return err
 		}
-		m.handleMessagesMutex.Unlock()
 	}
 
 	// Save chats if they were modified
@@ -3767,6 +3786,7 @@ func (m *Messenger) handleRetrievedMessagesWithSDSRetries(chatWithMessages map[t
 					allMessagesProcessed = false
 				}
 			}
+			m.handleInstallationActivities(handleMessagesResponse.InstallationActivities, messageState.Response)
 
 			m.processCommunityChanges(messageState)
 
@@ -4045,7 +4065,11 @@ func (m *Messenger) saveDataAndPrepareResponse(messageState *ReceivedMessageStat
 	}
 
 	messageState.ModifiedInstallations.Range(func(id string, value bool) (shouldContinue bool) {
-		installation, _ := messageState.AllInstallations.Load(id)
+		installation, ok := messageState.AllInstallations.Load(id)
+		if !ok || installation == nil {
+			m.logger.Debug("skipping modified installation no longer in cache", zap.String("installation-id", id))
+			return true
+		}
 		messageState.Response.AddInstallation(installation)
 		if installation.InstallationMetadata != nil {
 			err = m.setInstallationMetadata(id, installation.InstallationMetadata)
@@ -4088,6 +4112,10 @@ func (m *Messenger) saveDataAndPrepareResponse(messageState *ReceivedMessageStat
 		return nil, err
 	}
 
+	if err := m.saveReceivedMessages(messageState.Response); err != nil {
+		return nil, err
+	}
+
 	if len(messageState.Response.chats) > 0 {
 		err = m.saveChats(messageState.Response.Chats())
 		if err != nil {
@@ -4097,10 +4125,6 @@ func (m *Messenger) saveDataAndPrepareResponse(messageState *ReceivedMessageStat
 
 	messagesToSave := messageState.Response.Messages()
 	if len(messagesToSave) > 0 {
-		err = m.SaveMessages(messagesToSave)
-		if err != nil {
-			return nil, err
-		}
 		m.touchThreadActivity(messagesToSave, func(message *common.Message) bool { return message.New })
 		if err := m.updateThreadFollowsFromMessages(messagesToSave, messageState.Response); err != nil {
 			return nil, err

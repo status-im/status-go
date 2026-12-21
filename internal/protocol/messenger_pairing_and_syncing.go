@@ -24,6 +24,15 @@ type InstallationIDProvider interface {
 	Validate() error
 }
 
+func cloneInstallation(installation *messagingtypes.Installation) *messagingtypes.Installation {
+	cloned := *installation
+	if installation.InstallationMetadata != nil {
+		metadata := *installation.InstallationMetadata
+		cloned.InstallationMetadata = &metadata
+	}
+	return &cloned
+}
+
 func (m *Messenger) EnableInstallationAndSync(request *requests.EnableInstallationAndSync) (*MessengerResponse, error) {
 	if err := request.Validate(); err != nil {
 		return nil, err
@@ -73,17 +82,21 @@ func (m *Messenger) EnableInstallationAndPair(request InstallationIDProvider) (*
 		Timestamp: timestamp,
 	}
 
+	m.installationMutex.Lock()
 	_, err := m.messaging.AddInstallation(myIdentity, timestamp, installation, true)
 	if err != nil {
+		m.installationMutex.Unlock()
 		return nil, err
 	}
 	i, ok := m.allInstallations.Load(installationID)
 	if !ok {
 		i = installation
 	} else {
+		i = cloneInstallation(i)
 		i.Enabled = true
 	}
 	m.allInstallations.Store(installationID, i)
+	m.installationMutex.Unlock()
 	response, err := m.SendPairInstallation(context.Background(), request.GetInstallationID(), nil)
 	if err != nil {
 		return nil, err
@@ -553,13 +566,25 @@ func (m *Messenger) Installations() []*messagingtypes.Installation {
 }
 
 func (m *Messenger) setInstallationMetadata(id string, data *messagingtypes.InstallationMetadata) error {
+	if data == nil {
+		return errors.New("no installation metadata")
+	}
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
+
 	installation, ok := m.allInstallations.Load(id)
 	if !ok {
 		return errors.New("no installation found")
 	}
 
-	installation.InstallationMetadata = data
-	return m.messaging.SetInstallationMetadata(m.IdentityPublicKey(), id, data)
+	if err := m.messaging.SetInstallationMetadata(m.IdentityPublicKey(), id, data); err != nil {
+		return err
+	}
+	updated := cloneInstallation(installation)
+	metadata := *data
+	updated.InstallationMetadata = &metadata
+	m.allInstallations.Store(id, updated)
+	return nil
 }
 
 func (m *Messenger) SetInstallationMetadata(id string, data *messagingtypes.InstallationMetadata) error {
@@ -567,17 +592,31 @@ func (m *Messenger) SetInstallationMetadata(id string, data *messagingtypes.Inst
 }
 
 func (m *Messenger) SetInstallationName(id string, name string) error {
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
+
 	installation, ok := m.allInstallations.Load(id)
 	if !ok {
 		return errors.New("no installation found")
 	}
 
-	installation.InstallationMetadata.Name = name
-	return m.messaging.SetInstallationName(m.IdentityPublicKey(), id, name)
+	if installation.InstallationMetadata == nil {
+		return errors.New("no installation metadata")
+	}
+	if err := m.messaging.SetInstallationName(m.IdentityPublicKey(), id, name); err != nil {
+		return err
+	}
+	updated := cloneInstallation(installation)
+	updated.InstallationMetadata.Name = name
+	m.allInstallations.Store(id, updated)
+	return nil
 }
 
 // EnableInstallation enables an installation and returns the installation
 func (m *Messenger) EnableInstallation(id string) (*messagingtypes.Installation, error) {
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
+
 	installation, ok := m.allInstallations.Load(id)
 	if !ok {
 		return nil, errors.New("no installation found")
@@ -587,13 +626,16 @@ func (m *Messenger) EnableInstallation(id string) (*messagingtypes.Installation,
 	if err != nil {
 		return nil, err
 	}
-	installation.Enabled = true
-	// TODO(samyoul) remove storing of an updated reference pointer?
-	m.allInstallations.Store(id, installation)
-	return installation, nil
+	updated := cloneInstallation(installation)
+	updated.Enabled = true
+	m.allInstallations.Store(id, updated)
+	return updated, nil
 }
 
 func (m *Messenger) DisableInstallation(id string) error {
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
+
 	installation, ok := m.allInstallations.Load(id)
 	if !ok {
 		return errors.New("no installation found")
@@ -603,13 +645,16 @@ func (m *Messenger) DisableInstallation(id string) error {
 	if err != nil {
 		return err
 	}
-	installation.Enabled = false
-	// TODO(samyoul) remove storing of an updated reference pointer?
-	m.allInstallations.Store(id, installation)
+	updated := cloneInstallation(installation)
+	updated.Enabled = false
+	m.allInstallations.Store(id, updated)
 	return nil
 }
 
 func (m *Messenger) DeleteInstallation(id string) error {
+	m.installationMutex.Lock()
+	defer m.installationMutex.Unlock()
+
 	_, ok := m.allInstallations.Load(id)
 	if !ok {
 		return errors.New("no installation found")
