@@ -371,7 +371,11 @@ func (r *Reliability) Start(dispatch MessageDispatcher, installationDispatch ...
 			return err
 		}
 	}
+	if r.paused && !r.offline {
+		r.startCatchUpLocked()
+	}
 	if err := r.buildNode(r.desiredTickLocked()); err != nil {
+		r.stopCatchUpLocked()
 		return err
 	}
 	r.started = true
@@ -527,7 +531,7 @@ func (r *Reliability) SetOnline(online bool) error {
 	r.offline = !online
 	r.stopCatchUpLocked()
 	if online {
-		if r.paused {
+		if r.started && r.paused {
 			r.startCatchUpLocked()
 		}
 		r.bringFirstRetriesForwardLocked()
@@ -540,9 +544,6 @@ func (r *Reliability) SetOnline(online bool) error {
 // message would go out only on the second tick, ten minutes later.
 // Caller must hold r.mu.
 func (r *Reliability) startCatchUpLocked() {
-	if !r.started {
-		return
-	}
 	pending, err := datasync.HasEarlySends(r.mvdsPersistence.StateStore())
 	if err != nil {
 		r.logger.Error("failed to look for held messages on reconnect", zap.Error(err))
@@ -570,6 +571,7 @@ func (r *Reliability) startCatchUpLocked() {
 		_ = r.applyLocked("catch-up ended") // logs its failure
 	})
 	r.catchUpTimer = timer
+	r.logger.Info("messages are waiting while paused, sending at the normal interval", zap.Duration("window", r.catchUpWindow))
 }
 
 // Caller must hold r.mu.

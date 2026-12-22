@@ -654,6 +654,30 @@ func TestReliabilityCatchUpEndsWithStateChange(t *testing.T) {
 	}
 }
 
+// A message held when the previous process ended must not wait for the paused
+// interval either when messaging starts in the background.
+func TestReliabilityPausedStartSendsHeldMessages(t *testing.T) {
+	previous := newTestReliability(t)
+	require.NoError(t, previous.Start(noopDispatch))
+	require.NoError(t, previous.SetOnline(false))
+	queueTestMessage(t, previous)
+	previous.Close()
+
+	r, err := NewReliability(previous.mvdsPersistence, previous.identity, func(string, []MissingDependency, string) error { return nil }, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(r.Close)
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+
+	select {
+	case messages := <-dispatched:
+		require.Equal(t, [][]byte{[]byte("hello")}, messages)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not dispatched after starting in the background")
+	}
+}
+
 func queueTestMessage(t *testing.T, r *Reliability) {
 	t.Helper()
 	peer, err := crypto.GenerateKey()
