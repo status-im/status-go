@@ -1211,7 +1211,10 @@ func (w *Waku) runConnectionMonitoringLoop() {
 				observeConnectionState()
 			}
 		case <-w.connectionNotifChan:
-			if !paused {
+			if paused {
+				// Messages held while offline wait for this.
+				w.publishConnectionState()
+			} else {
 				observeConnectionState()
 			}
 		}
@@ -1252,12 +1255,16 @@ func (w *Waku) ConnectionState() types.ConnectionState {
 	return w.connState
 }
 
-func (w *Waku) checkForConnectionChanges() types.ConnectionState {
-
+// publishConnectionState derives the connection state and reports it to the
+// subscribers, without acting on it: unlike checkForConnectionChanges it
+// neither restarts discovery nor marks the node offline, which would stop it
+// from dialing discovered peers.
+func (w *Waku) publishConnectionState() types.ConnectionState {
 	state := w.deriveConnectionState()
 	isOnline := state.IsOnline()
 
 	w.connStatusMu.Lock()
+	defer w.connStatusMu.Unlock()
 
 	w.connState = state
 	latestConnStatus := types.ConnStatus{
@@ -1272,7 +1279,11 @@ func (w *Waku) checkForConnectionChanges() types.ConnectionState {
 		}
 	}
 
-	w.connStatusMu.Unlock()
+	return state
+}
+
+func (w *Waku) checkForConnectionChanges() types.ConnectionState {
+	state := w.publishConnectionState()
 
 	// Build the proposed next state. checkForConnectionChanges never originates
 	// a Type change (the comment below acknowledges this), and it has no OS
@@ -1281,7 +1292,7 @@ func (w *Waku) checkForConnectionChanges() types.ConnectionState {
 	prevState, _ := w.snapshotState()
 	next := connection.State{
 		Type:    prevState.Type, //setting state type as previous one since there won't be a change here
-		Offline: !isOnline,
+		Offline: !state.IsOnline(),
 	}
 	if w.shouldFireConnectionChanged(next) {
 		w.ConnectionChanged(next)
