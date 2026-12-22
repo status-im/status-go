@@ -39,9 +39,9 @@ func newGateHarness() *gateHarness {
 func TestDeliveryGateFollowsOSConnectivity(t *testing.T) {
 	h := newGateHarness()
 
-	h.gate.setOSOffline(true)
-	h.gate.setOSOffline(true)
-	h.gate.setOSOffline(false)
+	require.NoError(t, h.gate.setOSOffline(true))
+	require.NoError(t, h.gate.setOSOffline(true))
+	require.NoError(t, h.gate.setOSOffline(false))
 
 	require.Equal(t, []bool{false, true}, h.applied)
 }
@@ -51,22 +51,22 @@ func TestDeliveryGateFollowsOSConnectivity(t *testing.T) {
 func TestDeliveryGateHoldsAfterLastingNodeDisconnect(t *testing.T) {
 	h := newGateHarness()
 
-	h.gate.setNodeOnline(false)
+	require.NoError(t, h.gate.setNodeOnline(false))
 	require.Empty(t, h.applied, "a fresh disconnect must not hold messages yet")
 	require.Len(t, h.timers, 1)
 
 	h.timers[0].fire()
 	require.Equal(t, []bool{false}, h.applied)
 
-	h.gate.setNodeOnline(true)
+	require.NoError(t, h.gate.setNodeOnline(true))
 	require.Equal(t, []bool{false, true}, h.applied)
 }
 
 func TestDeliveryGateIgnoresShortNodeDisconnect(t *testing.T) {
 	h := newGateHarness()
 
-	h.gate.setNodeOnline(false)
-	h.gate.setNodeOnline(true)
+	require.NoError(t, h.gate.setNodeOnline(false))
+	require.NoError(t, h.gate.setNodeOnline(true))
 	require.True(t, h.timers[0].stopped)
 
 	h.timers[0].fire() // a timer that fires despite Stop must have no effect
@@ -76,13 +76,13 @@ func TestDeliveryGateIgnoresShortNodeDisconnect(t *testing.T) {
 func TestDeliveryGateNeedsBothSourcesToDeliver(t *testing.T) {
 	h := newGateHarness()
 
-	h.gate.setOSOffline(true)
-	h.gate.setNodeOnline(false)
+	require.NoError(t, h.gate.setOSOffline(true))
+	require.NoError(t, h.gate.setNodeOnline(false))
 	h.timers[0].fire()
-	h.gate.setOSOffline(false)
+	require.NoError(t, h.gate.setOSOffline(false))
 	require.Equal(t, []bool{false}, h.applied, "the node is still disconnected")
 
-	h.gate.setNodeOnline(true)
+	require.NoError(t, h.gate.setNodeOnline(true))
 	require.Equal(t, []bool{false, true}, h.applied)
 }
 
@@ -91,13 +91,13 @@ func TestDeliveryGateNeedsBothSourcesToDeliver(t *testing.T) {
 func TestDeliveryGateWaitsForNodeAfterShortNetworkDrop(t *testing.T) {
 	h := newGateHarness()
 
-	h.gate.setOSOffline(true)
-	h.gate.setNodeOnline(false)
-	h.gate.setOSOffline(false)
+	require.NoError(t, h.gate.setOSOffline(true))
+	require.NoError(t, h.gate.setNodeOnline(false))
+	require.NoError(t, h.gate.setOSOffline(false))
 	require.Equal(t, []bool{false}, h.applied, "the node has not reconnected yet")
 	require.True(t, h.timers[0].stopped)
 
-	h.gate.setNodeOnline(true)
+	require.NoError(t, h.gate.setNodeOnline(true))
 	require.Equal(t, []bool{false, true}, h.applied)
 }
 
@@ -106,8 +106,8 @@ func TestDeliveryGateWaitsForNodeAfterShortNetworkDrop(t *testing.T) {
 func TestDeliveryGateKeepsGraceWhenOnlineIsReportedAgain(t *testing.T) {
 	h := newGateHarness()
 
-	h.gate.setNodeOnline(false)
-	h.gate.setOSOffline(false)
+	require.NoError(t, h.gate.setNodeOnline(false))
+	require.NoError(t, h.gate.setOSOffline(false))
 	require.Empty(t, h.applied)
 	require.False(t, h.timers[0].stopped)
 }
