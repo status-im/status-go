@@ -82,7 +82,6 @@ const (
 	AbstractMainnet  uint64 = 2741
 	AbstractTestnet  uint64 = 11124
 	ZkSyncMainnet    uint64 = 324
-	ZkSyncSepolia    uint64 = 300
 	SoneiumMainnet   uint64 = 1868
 	SoneiumMinato    uint64 = 1946
 	ScrollMainnet    uint64 = 534352
@@ -121,7 +120,6 @@ var (
 		KatanaBokuto:     true,
 		InkSepolia:       true,
 		AbstractTestnet:  true,
-		ZkSyncSepolia:    true,
 		SoneiumMinato:    true,
 		RobinhoodTestnet: true,
 		BSCTestnet:       true,
@@ -148,7 +146,6 @@ func ZkSyncETHTokenAddress() common.Address {
 func AdditionalNativeTokenAddresses() map[uint64][]common.Address {
 	return map[uint64][]common.Address{
 		ZkSyncMainnet: {ZkSyncETHTokenAddress()},
-		ZkSyncSepolia: {ZkSyncETHTokenAddress()},
 	}
 }
 
@@ -197,7 +194,7 @@ func (c ChainID) IsMainnet() bool {
 		SoneiumMainnet, ScrollMainnet, RobinhoodMainnet:
 		return true
 	case EthereumHoodi, EthereumSepolia, OptimismSepolia, ArbitrumSepolia, BaseSepolia, LineaSepolia,
-		UnichainSepolia, KatanaBokuto, InkSepolia, AbstractTestnet, ZkSyncSepolia,
+		UnichainSepolia, KatanaBokuto, InkSepolia, AbstractTestnet,
 		SoneiumMinato, RobinhoodTestnet,
 		BSCTestnet:
 		return false
@@ -229,7 +226,6 @@ func AllChainIDs() []ChainID {
 		ChainID(AbstractMainnet),
 		ChainID(AbstractTestnet),
 		ChainID(ZkSyncMainnet),
-		ChainID(ZkSyncSepolia),
 		ChainID(SoneiumMainnet),
 		ChainID(SoneiumMinato),
 		ChainID(ScrollMainnet),
@@ -276,7 +272,6 @@ var AverageBlockDurationForChain = map[ChainID]time.Duration{
 	ChainID(AbstractMainnet):  time.Duration(2000) * time.Millisecond,
 	ChainID(AbstractTestnet):  time.Duration(2000) * time.Millisecond,
 	ChainID(ZkSyncMainnet):    time.Duration(2000) * time.Millisecond,
-	ChainID(ZkSyncSepolia):    time.Duration(2000) * time.Millisecond,
 	ChainID(SoneiumMainnet):   time.Duration(2000) * time.Millisecond,
 	ChainID(SoneiumMinato):    time.Duration(2000) * time.Millisecond,
 	ChainID(ScrollMainnet):    time.Duration(2000) * time.Millisecond,
@@ -324,7 +319,6 @@ var ethAddressesByChainID = map[uint64]common.Address{
 	KatanaBokuto:     common.HexToAddress("0x0000000000000000000000000000000000000000"),
 	InkSepolia:       common.HexToAddress("0x0000000000000000000000000000000000000000"),
 	AbstractTestnet:  common.HexToAddress("0x0000000000000000000000000000000000000000"),
-	ZkSyncSepolia:    common.HexToAddress("0x0000000000000000000000000000000000000000"),
 	SoneiumMinato:    common.HexToAddress("0x0000000000000000000000000000000000000000"),
 	RobinhoodTestnet: common.HexToAddress("0x0000000000000000000000000000000000000000"),
 }
@@ -375,7 +369,6 @@ var usdcEVMAddressesByChainID = map[uint64]common.Address{
 	InkMainnet:      common.HexToAddress("0x2d270e6886d130d724215a266106e6832161eaed"),
 	InkSepolia:      common.HexToAddress("0xfabab97dc620294d2b0b0e46c68964e326300ac4"),
 	ZkSyncMainnet:   common.HexToAddress("0x1d17cbcf0d6d143135ae902365d2e5e2a16538d4"),
-	ZkSyncSepolia:   common.HexToAddress("0xe045de5638162fa134807cb558e15a3f5a7f8535"),
 	SoneiumMainnet:  common.HexToAddress("0xba9986d2381edf1da03b0b9c1f8b00dc4aacc369"),
 	ScrollMainnet:   common.HexToAddress("0x06efdbff2a14a7c8e15944d1f4a48f9f95f663a4"),
 }

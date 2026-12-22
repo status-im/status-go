@@ -57,7 +57,6 @@ var alchemyNFTDirectHosts = map[uint64]string{
 	walletCommon.AbstractMainnet:  "https://abstract-mainnet.g.alchemy.com",
 	walletCommon.AbstractTestnet:  "https://abstract-sepolia.g.alchemy.com",
 	walletCommon.ZkSyncMainnet:    "https://zksync-mainnet.g.alchemy.com",
-	walletCommon.ZkSyncSepolia:    "https://zksync-sepolia.g.alchemy.com",
 	walletCommon.SoneiumMainnet:   "https://soneium-mainnet.g.alchemy.com",
 	walletCommon.SoneiumMinato:    "https://soneium-minato.g.alchemy.com",
 	walletCommon.ScrollMainnet:    "https://scroll-mainnet.g.alchemy.com",

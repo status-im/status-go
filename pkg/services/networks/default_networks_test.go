@@ -24,7 +24,7 @@ func TestBuildDefaultNetworks(t *testing.T) {
 
 	actualNetworks := BuildDefaultNetworks(walletConfig, true)
 
-	require.Len(t, actualNetworks, 28)
+	require.Len(t, actualNetworks, 27)
 	for _, n := range actualNetworks {
 		var err error
 		switch n.ChainID {
@@ -48,7 +48,6 @@ func TestBuildDefaultNetworks(t *testing.T) {
 		case common.AbstractMainnet:
 		case common.AbstractTestnet:
 		case common.ZkSyncMainnet:
-		case common.ZkSyncSepolia:
 		case common.SoneiumMainnet:
 		case common.SoneiumMinato:
 		case common.ScrollMainnet:
