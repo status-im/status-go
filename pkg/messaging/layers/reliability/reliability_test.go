@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -593,4 +594,70 @@ func TestReliabilityReconnectRetriesFirstAttemptPromptly(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("first retry was not brought forward on reconnect")
 	}
+}
+
+// A message sent offline must not wait for the paused interval when the
+// connection comes back in the background. The interval is only lifted for the
+// catch-up window, and an unacknowledged message then gets an early retry
+// instead of one ~240 paused intervals away.
+func TestReliabilityPausedReconnectSendsHeldMessages(t *testing.T) {
+	r := newTestReliability(t)
+	r.catchUpWindow = 2 * time.Second
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+	t.Cleanup(r.Close)
+
+	require.NoError(t, r.SetOnline(false))
+	queueTestMessage(t, r)
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.SetOnline(true))
+	require.Nil(t, r.PeriodicSyncContext(), "catching up must not resume periodic sync")
+
+	select {
+	case messages := <-dispatched:
+		require.Equal(t, [][]byte{[]byte("hello")}, messages)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not dispatched after reconnecting in the background")
+	}
+
+	require.Eventually(t, func() bool { return r.currentTick() == pausedDuration }, 5*time.Second, 20*time.Millisecond)
+	states, err := r.mvdsPersistence.StateStore().All(math.MaxInt64)
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	require.EqualValues(t, 1, states[0].SendCount)
+	require.Equal(t, r.datasync.Load().CurrentEpoch()+1, states[0].SendEpoch)
+}
+
+func TestReliabilityCatchUpEndsWithStateChange(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(r *Reliability) error
+		tick   time.Duration
+	}{
+		"resumed":       {change: func(r *Reliability) error { return r.SetPaused(false) }, tick: datasync.DatasyncTicker},
+		"offline again": {change: func(r *Reliability) error { return r.SetOnline(false) }, tick: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTestReliability(t)
+			r.catchUpWindow = 500 * time.Millisecond
+			require.NoError(t, r.Start(noopDispatch))
+			t.Cleanup(r.Close)
+
+			require.NoError(t, r.SetPaused(true))
+			require.NoError(t, r.SetOnline(false))
+			queueTestMessage(t, r)
+			require.NoError(t, r.SetOnline(true))
+			require.Equal(t, datasync.DatasyncTicker, r.currentTick())
+
+			require.NoError(t, tc.change(r))
+			require.Never(t, func() bool { return r.currentTick() != tc.tick }, 2*r.catchUpWindow, 20*time.Millisecond)
+		})
+	}
+}
+
+func queueTestMessage(t *testing.T, r *Reliability) {
+	t.Helper()
+	peer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	_, err = r.WrapAndQueueMessageForDispatch(&peer.PublicKey, []byte("hello"))
+	require.NoError(t, err)
 }

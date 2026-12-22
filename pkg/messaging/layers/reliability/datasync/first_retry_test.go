@@ -47,3 +47,25 @@ func TestBringFirstRetriesForward(t *testing.T) {
 	}
 	require.Equal(t, map[byte]int64{1: firstAllowed, 2: epoch + 2, 3: epoch + 1, 4: epoch + 480}, epochs)
 }
+
+func TestHasEarlySends(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sendCounts []uint64
+		expected   bool
+	}{
+		"empty":               {expected: false},
+		"never sent":          {sendCounts: []uint64{3, 0}, expected: true},
+		"first retry pending": {sendCounts: []uint64{3, 1}, expected: true},
+		"only later retries":  {sendCounts: []uint64{2, 3}, expected: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := state.NewSyncState()
+			for i, count := range tc.sendCounts {
+				require.NoError(t, store.Add(state.State{Type: state.MESSAGE, MessageID: state.MessageID{byte(i)}, SendCount: count, SendEpoch: 1000}))
+			}
+			got, err := HasEarlySends(store)
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, got)
+		})
+	}
+}

@@ -18,6 +18,7 @@ import (
 	mvdsstate "github.com/status-im/mvds/state"
 
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
+	"github.com/status-im/status-go/internal/panics"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability/datasync"
 	datasyncpeer "github.com/status-im/status-go/pkg/messaging/layers/reliability/datasync/peer"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability/protobuf"
@@ -26,6 +27,11 @@ import (
 // pausedDuration is the tick interval handed to the mvds node while the host is
 // backgrounded and service paused
 const pausedDuration = 5 * time.Minute
+
+// defaultCatchUpWindow is how long the outbound loop runs at the normal
+// interval after reconnecting while paused. It fits the send of a held message
+// and the first retry of one sent just before the drop.
+const defaultCatchUpWindow = 10 * time.Second
 
 var errNotStarted = errors.New("reliability layer not started")
 
@@ -78,6 +84,8 @@ type Reliability struct {
 	paused               bool
 	offline              bool
 	tick                 time.Duration // outbound-loop interval the active node was built with
+	catchUpWindow        time.Duration
+	catchUpTimer         *time.Timer // set while catching up, see startCatchUpLocked
 	syncContext          context.Context
 	syncCancel           context.CancelFunc
 
@@ -210,6 +218,7 @@ func newReliabilityWithSDSFactory(
 		logger:                logger,
 		missingDepsHandler:    missingDepsHandler,
 		sdsManagerFactory:     sdsManagerFactory,
+		catchUpWindow:         defaultCatchUpWindow,
 	}
 
 	if err := r.buildSdsManager(); err != nil {
@@ -379,7 +388,7 @@ func (r *Reliability) desiredTickLocked() time.Duration {
 	switch {
 	case r.offline:
 		return 0
-	case r.paused:
+	case r.paused && r.catchUpTimer == nil:
 		return pausedDuration
 	default:
 		return datasync.DatasyncTicker
@@ -502,12 +511,13 @@ func (r *Reliability) SetPaused(paused bool) error {
 		return nil
 	}
 	r.paused = paused
+	r.stopCatchUpLocked()
 	return r.applyLocked("SetPaused")
 }
 
 // SetOnline reports connectivity. Offline, the data-sync node keeps accepting
 // messages but its outbound loop stands still; online, it runs at the interval
-// SetPaused chose.
+// SetPaused chose, after catching up if it was paused.
 func (r *Reliability) SetOnline(online bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -515,10 +525,59 @@ func (r *Reliability) SetOnline(online bool) error {
 		return nil
 	}
 	r.offline = !online
+	r.stopCatchUpLocked()
 	if online {
+		if r.paused {
+			r.startCatchUpLocked()
+		}
 		r.bringFirstRetriesForwardLocked()
 	}
 	return r.applyLocked("SetOnline")
+}
+
+// startCatchUpLocked lifts the paused interval for catchUpWindow when a message
+// waits for its first send or first retry. At the paused interval a held
+// message would go out only on the second tick, ten minutes later.
+// Caller must hold r.mu.
+func (r *Reliability) startCatchUpLocked() {
+	if !r.started {
+		return
+	}
+	pending, err := datasync.HasEarlySends(r.mvdsPersistence.StateStore())
+	if err != nil {
+		r.logger.Error("failed to look for held messages on reconnect", zap.Error(err))
+		return
+	}
+	if !pending {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(r.catchUpWindow, func() {
+		defer panics.LogOnPanic()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.catchUpTimer != timer {
+			return
+		}
+		r.catchUpTimer = nil
+		// A first retry is ~240 ticks away, which is 20 hours at the paused
+		// interval. The loop is stopped first, so it doesn't race the update.
+		if ds := r.datasync.Load(); ds != nil {
+			ds.SetSendingEnabled(false)
+			ds.Stop()
+		}
+		r.bringFirstRetriesForwardLocked()
+		_ = r.applyLocked("catch-up ended") // logs its failure
+	})
+	r.catchUpTimer = timer
+}
+
+// Caller must hold r.mu.
+func (r *Reliability) stopCatchUpLocked() {
+	if r.catchUpTimer != nil {
+		r.catchUpTimer.Stop()
+		r.catchUpTimer = nil
+	}
 }
 
 // bringFirstRetriesForwardLocked runs while the offline node is idle, so no
@@ -574,6 +633,7 @@ func (r *Reliability) applyLocked(reason string) error {
 
 func (r *Reliability) stopLocked() {
 	r.started = false
+	r.stopCatchUpLocked()
 	old := r.datasync.Swap(nil)
 	r.updateSyncContextLocked()
 	if old != nil {

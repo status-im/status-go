@@ -50,6 +50,21 @@ func BringFirstRetriesForward(store state.SyncState, epoch int64, epochDuration 
 	})
 }
 
+// HasEarlySends reports whether any message waits for its first send or its
+// first retry.
+func HasEarlySends(store state.SyncState) (bool, error) {
+	states, err := store.All(math.MaxInt64)
+	if err != nil {
+		return false, err
+	}
+	for _, s := range states {
+		if s.SendCount <= 1 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (p *peerOnlinePersistence) StateStore() state.SyncState {
 	return &peerOnlineSyncState{SyncState: p.Persistence.StateStore(), epochDuration: p.epochDuration, currentEpoch: p.currentEpoch}
 }
