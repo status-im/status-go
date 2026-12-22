@@ -940,3 +940,40 @@ def add_low_bandwith(node, rate="1mbit", burst="32kbit", limit="12500"):
     finally:
         logging.info("Exiting context manager: add_low_bandwith")
         node.container_exec("tc qdisc del dev eth0 root")
+
+
+# Everything but loopback and the RPC port, which the test itself uses.
+OFFLINE_FIREWALL = """
+for ipt in iptables ip6tables; do
+  $ipt -N OFFLINE
+  $ipt -A OFFLINE -i lo -j RETURN
+  $ipt -A OFFLINE -o lo -j RETURN
+  $ipt -A OFFLINE -p tcp --sport {port} -j RETURN
+  $ipt -A OFFLINE -p tcp --dport {port} -j RETURN
+  $ipt -A OFFLINE -j DROP
+done
+"""
+
+
+@contextmanager
+def node_offline(node):
+    """Airplane mode: the network is cut and status-go is told so. Needs a privileged backend.
+
+    Unlike node_pause, the node keeps running and serving RPC calls.
+    """
+    logging.info("Entering context manager: node_offline")
+    port = node.container.ports.backend.container_port
+    node.container_exec("apt-get update && apt-get install -y iptables")
+    node.container_exec("set -e\n" + OFFLINE_FIREWALL.format(port=port))
+    _toggle_offline_firewall(node, "-I")
+    node.api_request_json("ConnectionChange", {"type": "none", "expensive": False})
+    try:
+        yield
+    finally:
+        logging.info("Exiting context manager: node_offline")
+        _toggle_offline_firewall(node, "-D")
+        node.api_request_json("ConnectionChange", {"type": "wifi", "expensive": False})
+
+
+def _toggle_offline_firewall(node, operation):
+    node.container_exec(f"set -e; for ipt in iptables ip6tables; do $ipt {operation} INPUT -j OFFLINE; $ipt {operation} OUTPUT -j OFFLINE; done")
