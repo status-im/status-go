@@ -112,8 +112,8 @@ func (c *Controller) DropInstallationMessages(installation string) {
 	c.sender.DropInstallationMessages(installation)
 }
 
-func (c *Controller) StopReliability() {
-	c.stack.Reliability.Stop()
+func (c *Controller) SetReliabilityOnline(online bool) error {
+	return c.stack.Reliability.SetOnline(online)
 }
 
 func (c *Controller) SaveHashRatchetMessage(groupID []byte, keyID []byte, m *types.ReceivedMessage) error {

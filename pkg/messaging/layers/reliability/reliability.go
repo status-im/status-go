@@ -75,6 +75,7 @@ type Reliability struct {
 	dispatch             MessageDispatcher
 	installationDispatch InstallationDispatcher
 	paused               bool
+	offline              bool
 	tick                 time.Duration // outbound-loop interval the active node was built with
 	syncContext          context.Context
 	syncCancel           context.CancelFunc
@@ -360,15 +361,29 @@ func (r *Reliability) Start(dispatch MessageDispatcher, installationDispatch ...
 			return err
 		}
 	}
-	duration := datasync.DatasyncTicker
-	if r.paused {
-		duration = pausedDuration
-	}
-	if err := r.buildNode(duration); err != nil {
+	if err := r.buildNode(r.desiredTickLocked()); err != nil {
 		return err
 	}
 	r.updateSyncContextLocked()
 	return nil
+}
+
+// desiredTickLocked is the outbound-loop interval for the current state. Zero
+// means offline: the node exists, so messages are still queued, but its loop
+// does not run, so the MVDS clock stands still and no retry is spent.
+func (r *Reliability) desiredTickLocked() time.Duration {
+	switch {
+	case r.offline:
+		return 0
+	case r.paused:
+		return pausedDuration
+	default:
+		return datasync.DatasyncTicker
+	}
+}
+
+func (r *Reliability) syncEnabledLocked() bool {
+	return !r.paused && !r.offline && r.datasync.Load() != nil
 }
 
 // PeriodicSyncContext is cancelled whenever sending is paused or stopped.
@@ -384,7 +399,7 @@ func (r *Reliability) updateSyncContextLocked() {
 		r.syncCancel = nil
 		r.syncContext = nil
 	}
-	if !r.paused && r.datasync.Load() != nil {
+	if r.syncEnabledLocked() {
 		r.syncContext, r.syncCancel = context.WithCancel(context.Background())
 	}
 }
@@ -401,7 +416,9 @@ func (r *Reliability) buildNode(duration time.Duration) error {
 		return err
 	}
 	ds.Init(r.mvdsDispatch, r.logger)
-	ds.Start(duration)
+	if duration > 0 {
+		ds.Start(duration)
+	}
 	r.tick = duration
 	r.datasync.Store(ds)
 	return nil
@@ -472,7 +489,8 @@ func (r *Reliability) mvdsDispatch(receiver mvdsstate.PeerID, payload *mvdsproto
 // loop by stopping the data-sync node and recreating it with a different tick
 // interval (pausedDuration vs DatasyncTicker). While paused the loop's outbound
 // work runs only every pausedDuration; inbound processing and peer-status
-// handling keep running.
+// handling keep running. Pausing is independent of connectivity: it is kept
+// across SetOnline changes.
 func (r *Reliability) SetPaused(paused bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -480,11 +498,47 @@ func (r *Reliability) SetPaused(paused bool) error {
 		return nil
 	}
 	r.paused = paused
-	if paused {
+	return r.applyLocked("SetPaused")
+}
+
+// SetOnline reports connectivity. Offline, the data-sync node keeps accepting
+// messages but its outbound loop stands still; online, it runs at the interval
+// SetPaused chose.
+func (r *Reliability) SetOnline(online bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.offline == !online {
+		return nil
+	}
+	r.offline = !online
+	if online {
+		r.bringFirstRetriesForwardLocked()
+	}
+	return r.applyLocked("SetOnline")
+}
+
+// bringFirstRetriesForwardLocked runs while the offline node is idle, so no
+// outbound loop races the update. Caller must hold r.mu.
+func (r *Reliability) bringFirstRetriesForwardLocked() {
+	ds := r.datasync.Load()
+	if ds == nil {
+		return
+	}
+	if err := datasync.BringFirstRetriesForward(r.mvdsPersistence.StateStore(), ds.CurrentEpoch(), r.desiredTickLocked()); err != nil {
+		r.logger.Error("failed to bring first retries forward on reconnect", zap.Error(err))
+	}
+}
+
+// applyLocked recreates the data-sync node when the outbound-loop interval for
+// the current state differs from the running one. Caller must hold r.mu.
+func (r *Reliability) applyLocked(reason string) error {
+	if !r.syncEnabledLocked() {
 		r.updateSyncContextLocked()
 	}
 	old := r.datasync.Load()
-	if old == nil {
+	duration := r.desiredTickLocked()
+	if old == nil || duration == r.tick {
+		r.updateSyncContextLocked()
 		return nil // not started yet; Start will pick the right interval
 	}
 	start := time.Now()
@@ -492,31 +546,26 @@ func (r *Reliability) SetPaused(paused bool) error {
 	old.SetSendingEnabled(false)
 	old.Stop()
 	stopDur := time.Since(start)
-	duration := datasync.DatasyncTicker
-	if paused {
-		duration = pausedDuration
-	}
 	buildStart := time.Now()
 	if err := r.buildNode(duration); err != nil {
 		r.datasync.Store(nil)
 		r.updateSyncContextLocked()
-		r.logger.Error("reliability SetPaused: rebuild failed; data-sync node is down until next Start", zap.Error(err))
+		r.logger.Error("reliability "+reason+": rebuild failed; data-sync node is down until next Start", zap.Error(err))
 		return err
 	}
-	if !paused {
-		r.updateSyncContextLocked()
-	}
-	r.logger.Info("reliability SetPaused",
-		zap.Bool("paused", paused),
+	r.updateSyncContextLocked()
+	r.logger.Info("reliability "+reason,
+		zap.Bool("paused", r.paused),
+		zap.Bool("offline", r.offline),
 		zap.Duration("stop", stopDur),
 		zap.Duration("build", time.Since(buildStart)),
 		zap.Duration("total", time.Since(start)))
 	return nil
 }
 
-// Stop idles the data-sync node. The SDS manager deliberately stays alive: its
-// bloom filter and causal history are what let us detect messages missed while
-// offline, so a connectivity drop must not discard them. Use Close for shutdown.
+// Stop drops the data-sync node; until the next Start nothing can be queued.
+// Connectivity changes go through SetOnline instead. The SDS manager stays
+// alive: use Close for shutdown.
 func (r *Reliability) Stop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

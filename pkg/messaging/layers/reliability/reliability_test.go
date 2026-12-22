@@ -17,6 +17,7 @@ import (
 
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/testutils"
+	"github.com/status-im/status-go/pkg/messaging/layers/reliability/datasync"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability/protobuf"
 )
 
@@ -451,4 +452,97 @@ func TestReliabilityCloseWaitsForInFlightSDSOps(t *testing.T) {
 	}
 
 	require.Nil(t, r.sdsManager)
+}
+
+func recordingDispatch(dispatched chan<- [][]byte) MessageDispatcher {
+	return func(_ *ecdsa.PublicKey, _ []byte, messages [][]byte) error {
+		dispatched <- messages
+		return nil
+	}
+}
+
+// A message sent while offline must be queued, not lost, and go out once the
+// connection is back.
+func TestReliabilityOfflineQueuesUntilOnline(t *testing.T) {
+	r := newTestReliability(t)
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+	t.Cleanup(r.Close)
+
+	require.NoError(t, r.SetOnline(false))
+
+	peer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	_, err = r.WrapAndQueueMessageForDispatch(&peer.PublicKey, []byte("hello"))
+	require.NoError(t, err)
+
+	select {
+	case <-dispatched:
+		t.Fatal("dispatched while offline")
+	case <-time.After(5 * datasync.DatasyncTicker):
+	}
+
+	require.NoError(t, r.SetOnline(true))
+
+	select {
+	case messages := <-dispatched:
+		require.Equal(t, [][]byte{[]byte("hello")}, messages)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not dispatched after coming back online")
+	}
+}
+
+// Connectivity and pausing are independent: a reconnect while backgrounded
+// must keep the paused interval, and resuming while offline must not start
+// the outbound loop.
+func TestReliabilityPausedSurvivesReconnect(t *testing.T) {
+	r := newTestReliability(t)
+	require.NoError(t, r.Start(noopDispatch))
+	t.Cleanup(r.Close)
+
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.SetOnline(false))
+	require.NoError(t, r.SetOnline(true))
+	require.Equal(t, pausedDuration, r.currentTick())
+	require.Nil(t, r.PeriodicSyncContext())
+
+	require.NoError(t, r.SetOnline(false))
+	require.NoError(t, r.SetPaused(false))
+	require.Zero(t, r.currentTick(), "resuming while offline must not start the outbound loop")
+	require.Nil(t, r.PeriodicSyncContext())
+
+	require.NoError(t, r.SetOnline(true))
+	require.Equal(t, datasync.DatasyncTicker, r.currentTick())
+	require.NotNil(t, r.PeriodicSyncContext())
+}
+
+// A message whose first send went out just before the connection dropped
+// waits ~72s for its first retry. Coming back online brings that retry
+// forward instead.
+func TestReliabilityReconnectRetriesFirstAttemptPromptly(t *testing.T) {
+	r := newTestReliability(t)
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+	t.Cleanup(r.Close)
+
+	peer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	_, err = r.WrapAndQueueMessageForDispatch(&peer.PublicKey, []byte("hello"))
+	require.NoError(t, err)
+
+	select {
+	case <-dispatched:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first send did not happen")
+	}
+
+	require.NoError(t, r.SetOnline(false))
+	require.NoError(t, r.SetOnline(true))
+
+	select {
+	case messages := <-dispatched:
+		require.Equal(t, [][]byte{[]byte("hello")}, messages)
+	case <-time.After(10 * time.Second):
+		t.Fatal("first retry was not brought forward on reconnect")
+	}
 }

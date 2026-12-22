@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"sync"
+	"time"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/pkg/errors"
@@ -50,6 +51,8 @@ type Core struct {
 	wakumetrics *wakumetrics.Client
 
 	missingDeps *missingDepsFetcher
+
+	deliveryGate *deliveryGate
 }
 
 type sdsEnvelopeHashesTracker interface {
@@ -194,6 +197,12 @@ func newCore(waku wakutypes.Waku, params CoreParams, config *config) (*Core, err
 		cancel:     cancel,
 		quit:       make(chan struct{}),
 	}
+	core.deliveryGate = newDeliveryGate(controller.SetReliabilityOnline, func(delay time.Duration, fire func()) gateTimer {
+		return time.AfterFunc(delay, func() {
+			defer panics.LogOnPanic()
+			fire()
+		})
+	})
 	core.missingDeps = newMissingDepsFetcher(
 		config.logger,
 		stack.Transport,
@@ -381,7 +390,43 @@ func (c *Core) start() error {
 		c.missingDeps.run(c.ctx)
 	}()
 
+	return c.watchNodeConnectivity()
+}
+
+// watchNodeConnectivity feeds the node's own connectivity to the delivery
+// gate, so clients that never report the OS state still hold messages while
+// the node has no peers.
+func (c *Core) watchNodeConnectivity() error {
+	sub, err := c.waku.SubscribeToConnStatusChanges()
+	if err != nil {
+		return err
+	}
+	c.reportNodeOnline(c.waku.ConnectionState().IsOnline())
+	c.wg.Add(1)
+	go func() {
+		defer panics.LogOnPanic()
+		defer c.wg.Done()
+		defer sub.Unsubscribe()
+		defer c.deliveryGate.stop()
+		for {
+			select {
+			case <-c.ctx.Done():
+				return
+			case status, ok := <-sub.C:
+				if !ok {
+					return
+				}
+				c.reportNodeOnline(status.IsOnline)
+			}
+		}
+	}()
 	return nil
+}
+
+func (c *Core) reportNodeOnline(online bool) {
+	if err := c.deliveryGate.setNodeOnline(online); err != nil {
+		c.logger.Error("failed to update datasync connectivity", zap.Error(err))
+	}
 }
 
 func (c *Core) stop() error {
@@ -599,15 +644,8 @@ func (c *Core) decryptMessage(myIdentityKey *ecdsa.PrivateKey, theirPublicKey *e
 func (c *Core) connectionChanged(state connection.State) {
 	c.stack.Transport.ConnectionChanged(state)
 
-	if !c.connectionState.Offline && state.Offline {
-		c.controller.StopReliability()
-	}
-
-	if c.connectionState.Offline && !state.Offline {
-		err := c.controller.StartReliability()
-		if err != nil {
-			c.logger.Error("failed to start datasync", zap.Error(err))
-		}
+	if err := c.deliveryGate.setOSOffline(state.Offline); err != nil {
+		c.logger.Error("failed to update datasync connectivity", zap.Error(err))
 	}
 
 	c.connectionState = state
