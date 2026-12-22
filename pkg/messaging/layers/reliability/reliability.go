@@ -572,15 +572,6 @@ func (r *Reliability) applyLocked(reason string) error {
 	return nil
 }
 
-// Stop drops the data-sync node; until the next Start nothing can be queued.
-// Connectivity changes go through SetOnline instead. The SDS manager stays
-// alive: use Close for shutdown.
-func (r *Reliability) Stop() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.stopLocked()
-}
-
 func (r *Reliability) stopLocked() {
 	r.started = false
 	old := r.datasync.Swap(nil)

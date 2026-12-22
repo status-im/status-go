@@ -37,7 +37,7 @@ func TestPeriodicSyncLifecycle(t *testing.T) {
 	require.NoError(t, r.SetPaused(false))
 	active = r.PeriodicSyncContext()
 	require.NotNil(t, active)
-	r.Stop()
+	r.Close()
 	require.ErrorIs(t, active.Err(), context.Canceled)
 	require.Nil(t, r.PeriodicSyncContext())
 	require.NoError(t, r.Start(noopDispatch))
@@ -221,7 +221,7 @@ func TestReliabilityStartFailsWhenSDSRebuildFails(t *testing.T) {
 func TestReliabilityPauseResume(t *testing.T) {
 	r := newTestReliability(t)
 	require.NoError(t, r.Start(noopDispatch))
-	t.Cleanup(r.Stop)
+	t.Cleanup(r.Close)
 
 	require.True(t, r.Started())
 	require.Less(t, r.currentTick(), time.Second, "running node should tick frequently")
@@ -241,7 +241,7 @@ func TestReliabilityPauseResume(t *testing.T) {
 	require.True(t, r.Started())
 	require.Less(t, r.currentTick(), time.Second)
 
-	r.Stop()
+	r.Close()
 	require.False(t, r.Started())
 }
 
@@ -254,7 +254,7 @@ func TestReliabilitySetPausedBeforeStart(t *testing.T) {
 
 	// Start while paused → the node is built with the paused interval.
 	require.NoError(t, r.Start(noopDispatch))
-	t.Cleanup(r.Stop)
+	t.Cleanup(r.Close)
 	require.True(t, r.Started())
 	require.Equal(t, pausedDuration, r.currentTick())
 
@@ -263,10 +263,10 @@ func TestReliabilitySetPausedBeforeStart(t *testing.T) {
 	require.Less(t, r.currentTick(), time.Second)
 }
 
-// Going offline (Stop) must not discard SDS state: its bloom filter and causal
+// Going offline must not discard SDS state: its bloom filter and causal
 // history are what detect messages missed while offline. Pausing must not
 // either, since the app is merely backgrounded.
-func TestReliabilityStopAndPauseKeepSDS(t *testing.T) {
+func TestReliabilityOfflineAndPauseKeepSDS(t *testing.T) {
 	r := newTestReliability(t)
 	require.NoError(t, r.Start(noopDispatch))
 	t.Cleanup(r.Close)
@@ -281,10 +281,9 @@ func TestReliabilityStopAndPauseKeepSDS(t *testing.T) {
 	require.NoError(t, r.SetPaused(false))
 
 	// Offline → online.
-	r.Stop()
-	require.False(t, r.Started())
+	require.NoError(t, r.SetOnline(false))
 	require.NotNil(t, r.sdsManager, "going offline must keep SDS alive")
-	require.NoError(t, r.Start(noopDispatch))
+	require.NoError(t, r.SetOnline(true))
 
 	unwrapped, err := r.UnwrapPayloadFromSDS(wrapped)
 	require.NoError(t, err)
@@ -375,7 +374,7 @@ func TestReliabilityBuildNodeFailureLeavesNoZombie(t *testing.T) {
 	persistence := &epochFailsOnNthBuild{Persistence: newTestPersistence(t), n: 2}
 	r, err := NewReliability(persistence, key, func(string, []MissingDependency, string) error { return nil }, zap.NewNop())
 	require.NoError(t, err)
-	t.Cleanup(r.Stop)
+	t.Cleanup(r.Close)
 
 	require.NoError(t, r.Start(noopDispatch))
 	require.True(t, r.Started())
@@ -447,7 +446,7 @@ func TestReliabilityStateChangesDoNotStartStoppedNode(t *testing.T) {
 func TestReliabilityConcurrent(t *testing.T) {
 	r := newTestReliability(t)
 	require.NoError(t, r.Start(noopDispatch))
-	t.Cleanup(r.Stop)
+	t.Cleanup(r.Close)
 
 	done := make(chan struct{})
 	go func() {
