@@ -74,6 +74,7 @@ type Reliability struct {
 	datasync             atomic.Pointer[datasync.DataSync]
 	dispatch             MessageDispatcher
 	installationDispatch InstallationDispatcher
+	started              bool // between Start and Stop, even if a rebuild failed
 	paused               bool
 	offline              bool
 	tick                 time.Duration // outbound-loop interval the active node was built with
@@ -364,13 +365,16 @@ func (r *Reliability) Start(dispatch MessageDispatcher, installationDispatch ...
 	if err := r.buildNode(r.desiredTickLocked()); err != nil {
 		return err
 	}
+	r.started = true
 	r.updateSyncContextLocked()
 	return nil
 }
 
 // desiredTickLocked is the outbound-loop interval for the current state. Zero
 // means offline: the node exists, so messages are still queued, but its loop
-// does not run, so the MVDS clock stands still and no retry is spent.
+// does not run, so the MVDS clock stands still and no retry is spent. Inbound
+// payloads still reach the app, but MVDS doesn't process them, so ACKs received
+// or due meanwhile are lost and the messages are sent again later.
 func (r *Reliability) desiredTickLocked() time.Duration {
 	switch {
 	case r.offline:
@@ -530,27 +534,32 @@ func (r *Reliability) bringFirstRetriesForwardLocked() {
 }
 
 // applyLocked recreates the data-sync node when the outbound-loop interval for
-// the current state differs from the running one. Caller must hold r.mu.
+// the current state differs from the running one, or when an earlier rebuild
+// failed. Caller must hold r.mu.
 func (r *Reliability) applyLocked(reason string) error {
+	if !r.started {
+		return nil // Start will pick the right interval
+	}
 	if !r.syncEnabledLocked() {
-		r.updateSyncContextLocked()
+		r.updateSyncContextLocked() // cancel periodic sync before the node stops
 	}
 	old := r.datasync.Load()
 	duration := r.desiredTickLocked()
-	if old == nil || duration == r.tick {
-		r.updateSyncContextLocked()
-		return nil // not started yet; Start will pick the right interval
+	if old != nil && duration == r.tick {
+		return nil
 	}
 	start := time.Now()
-	// Stop accepting inbound packets into the (about-to-be-stopped) node
-	old.SetSendingEnabled(false)
-	old.Stop()
+	if old != nil {
+		// Stop accepting inbound packets into the (about-to-be-stopped) node
+		old.SetSendingEnabled(false)
+		old.Stop()
+	}
 	stopDur := time.Since(start)
 	buildStart := time.Now()
 	if err := r.buildNode(duration); err != nil {
 		r.datasync.Store(nil)
 		r.updateSyncContextLocked()
-		r.logger.Error("reliability "+reason+": rebuild failed; data-sync node is down until next Start", zap.Error(err))
+		r.logger.Error("reliability "+reason+": rebuild failed; data-sync node is down until the next state change", zap.Error(err))
 		return err
 	}
 	r.updateSyncContextLocked()
@@ -573,6 +582,7 @@ func (r *Reliability) Stop() {
 }
 
 func (r *Reliability) stopLocked() {
+	r.started = false
 	old := r.datasync.Swap(nil)
 	r.updateSyncContextLocked()
 	if old != nil {

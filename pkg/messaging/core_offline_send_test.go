@@ -41,7 +41,7 @@ func TestOfflineReliableSendIsQueued(t *testing.T) {
 	ctrl := controller.NewController(identity, stack, nil, nil, pubsub.NewPublisher(), zap.NewNop(), trace.NewNoopTracer())
 	require.NoError(t, ctrl.StartReliability())
 	core := &Core{config: config{logger: zap.NewNop()}, stack: stack, controller: ctrl}
-	core.deliveryGate = newDeliveryGate(ctrl.SetReliabilityOnline, func(time.Duration, func()) gateTimer { return &fakeGateTimer{} })
+	core.deliveryGate = newDeliveryGate(core.setReliabilityOnline, func(time.Duration, func()) gateTimer { return &fakeGateTimer{} }, zap.NewNop())
 
 	core.connectionChanged(connection.State{Offline: true})
 

@@ -197,12 +197,12 @@ func newCore(waku wakutypes.Waku, params CoreParams, config *config) (*Core, err
 		cancel:     cancel,
 		quit:       make(chan struct{}),
 	}
-	core.deliveryGate = newDeliveryGate(controller.SetReliabilityOnline, func(delay time.Duration, fire func()) gateTimer {
+	core.deliveryGate = newDeliveryGate(core.setReliabilityOnline, func(delay time.Duration, fire func()) gateTimer {
 		return time.AfterFunc(delay, func() {
 			defer panics.LogOnPanic()
 			fire()
 		})
-	})
+	}, config.logger)
 	core.missingDeps = newMissingDepsFetcher(
 		config.logger,
 		stack.Transport,
@@ -401,7 +401,7 @@ func (c *Core) watchNodeConnectivity() error {
 	if err != nil {
 		return err
 	}
-	c.reportNodeOnline(c.waku.ConnectionState().IsOnline())
+	c.deliveryGate.setNodeOnline(c.waku.ConnectionState().IsOnline())
 	c.wg.Add(1)
 	go func() {
 		defer panics.LogOnPanic()
@@ -416,15 +416,15 @@ func (c *Core) watchNodeConnectivity() error {
 				if !ok {
 					return
 				}
-				c.reportNodeOnline(status.IsOnline)
+				c.deliveryGate.setNodeOnline(status.IsOnline)
 			}
 		}
 	}()
 	return nil
 }
 
-func (c *Core) reportNodeOnline(online bool) {
-	if err := c.deliveryGate.setNodeOnline(online); err != nil {
+func (c *Core) setReliabilityOnline(online bool) {
+	if err := c.controller.SetReliabilityOnline(online); err != nil {
 		c.logger.Error("failed to update datasync connectivity", zap.Error(err))
 	}
 }
@@ -644,9 +644,7 @@ func (c *Core) decryptMessage(myIdentityKey *ecdsa.PrivateKey, theirPublicKey *e
 func (c *Core) connectionChanged(state connection.State) {
 	c.stack.Transport.ConnectionChanged(state)
 
-	if err := c.deliveryGate.setOSOffline(state.Offline); err != nil {
-		c.logger.Error("failed to update datasync connectivity", zap.Error(err))
-	}
+	c.deliveryGate.setOSOffline(state.Offline)
 
 	c.connectionState = state
 }

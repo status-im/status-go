@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 type fakeGateTimer struct {
@@ -25,23 +26,22 @@ type gateHarness struct {
 
 func newGateHarness() *gateHarness {
 	h := &gateHarness{}
-	h.gate = newDeliveryGate(func(canDeliver bool) error {
+	h.gate = newDeliveryGate(func(canDeliver bool) {
 		h.applied = append(h.applied, canDeliver)
-		return nil
 	}, func(_ time.Duration, fire func()) gateTimer {
 		timer := &fakeGateTimer{fire: fire}
 		h.timers = append(h.timers, timer)
 		return timer
-	})
+	}, zap.NewNop())
 	return h
 }
 
 func TestDeliveryGateFollowsOSConnectivity(t *testing.T) {
 	h := newGateHarness()
 
-	require.NoError(t, h.gate.setOSOffline(true))
-	require.NoError(t, h.gate.setOSOffline(true))
-	require.NoError(t, h.gate.setOSOffline(false))
+	h.gate.setOSOffline(true)
+	h.gate.setOSOffline(true)
+	h.gate.setOSOffline(false)
 
 	require.Equal(t, []bool{false, true}, h.applied)
 }
@@ -51,22 +51,22 @@ func TestDeliveryGateFollowsOSConnectivity(t *testing.T) {
 func TestDeliveryGateHoldsAfterLastingNodeDisconnect(t *testing.T) {
 	h := newGateHarness()
 
-	require.NoError(t, h.gate.setNodeOnline(false))
+	h.gate.setNodeOnline(false)
 	require.Empty(t, h.applied, "a fresh disconnect must not hold messages yet")
 	require.Len(t, h.timers, 1)
 
 	h.timers[0].fire()
 	require.Equal(t, []bool{false}, h.applied)
 
-	require.NoError(t, h.gate.setNodeOnline(true))
+	h.gate.setNodeOnline(true)
 	require.Equal(t, []bool{false, true}, h.applied)
 }
 
 func TestDeliveryGateIgnoresShortNodeDisconnect(t *testing.T) {
 	h := newGateHarness()
 
-	require.NoError(t, h.gate.setNodeOnline(false))
-	require.NoError(t, h.gate.setNodeOnline(true))
+	h.gate.setNodeOnline(false)
+	h.gate.setNodeOnline(true)
 	require.True(t, h.timers[0].stopped)
 
 	h.timers[0].fire() // a timer that fires despite Stop must have no effect
@@ -76,13 +76,13 @@ func TestDeliveryGateIgnoresShortNodeDisconnect(t *testing.T) {
 func TestDeliveryGateNeedsBothSourcesToDeliver(t *testing.T) {
 	h := newGateHarness()
 
-	require.NoError(t, h.gate.setOSOffline(true))
-	require.NoError(t, h.gate.setNodeOnline(false))
+	h.gate.setOSOffline(true)
+	h.gate.setNodeOnline(false)
 	h.timers[0].fire()
-	require.NoError(t, h.gate.setOSOffline(false))
+	h.gate.setOSOffline(false)
 	require.Equal(t, []bool{false}, h.applied, "the node is still disconnected")
 
-	require.NoError(t, h.gate.setNodeOnline(true))
+	h.gate.setNodeOnline(true)
 	require.Equal(t, []bool{false, true}, h.applied)
 }
 
@@ -91,13 +91,13 @@ func TestDeliveryGateNeedsBothSourcesToDeliver(t *testing.T) {
 func TestDeliveryGateWaitsForNodeAfterShortNetworkDrop(t *testing.T) {
 	h := newGateHarness()
 
-	require.NoError(t, h.gate.setOSOffline(true))
-	require.NoError(t, h.gate.setNodeOnline(false))
-	require.NoError(t, h.gate.setOSOffline(false))
+	h.gate.setOSOffline(true)
+	h.gate.setNodeOnline(false)
+	h.gate.setOSOffline(false)
 	require.Equal(t, []bool{false}, h.applied, "the node has not reconnected yet")
 	require.True(t, h.timers[0].stopped)
 
-	require.NoError(t, h.gate.setNodeOnline(true))
+	h.gate.setNodeOnline(true)
 	require.Equal(t, []bool{false, true}, h.applied)
 }
 
@@ -106,8 +106,50 @@ func TestDeliveryGateWaitsForNodeAfterShortNetworkDrop(t *testing.T) {
 func TestDeliveryGateKeepsGraceWhenOnlineIsReportedAgain(t *testing.T) {
 	h := newGateHarness()
 
-	require.NoError(t, h.gate.setNodeOnline(false))
-	require.NoError(t, h.gate.setOSOffline(false))
+	h.gate.setNodeOnline(false)
+	h.gate.setOSOffline(false)
 	require.Empty(t, h.applied)
 	require.False(t, h.timers[0].stopped)
+}
+
+// Some systems report no network while there is one, e.g. NetworkManager when
+// it doesn't manage the active interface. A node that connects after that
+// report proves it wrong.
+func TestDeliveryGateNodeConnectingOverrulesOSOffline(t *testing.T) {
+	h := newGateHarness()
+
+	h.gate.setOSOffline(true)
+	h.gate.setNodeOnline(false)
+	h.gate.setNodeOnline(true)
+	require.Equal(t, []bool{false, true}, h.applied)
+
+	h.gate.setOSOffline(true)
+	require.Equal(t, []bool{false, true}, h.applied, "a repeated report is no new drop")
+
+	h.gate.setNodeOnline(false)
+	require.Equal(t, []bool{false, true, false}, h.applied, "without the node the OS report stands again")
+}
+
+func TestDeliveryGateNewDropEndsOverrule(t *testing.T) {
+	h := newGateHarness()
+
+	h.gate.setOSOffline(true)
+	h.gate.setNodeOnline(true)
+	h.gate.setOSOffline(false)
+	require.Equal(t, []bool{false, true}, h.applied)
+
+	h.gate.setOSOffline(true)
+	require.Equal(t, []bool{false, true, false}, h.applied)
+}
+
+// Right after a real drop the node still lists its peers and may report online
+// again, e.g. going from connected to partially connected.
+func TestDeliveryGateStaleNodeOnlineDoesNotOverruleOSOffline(t *testing.T) {
+	h := newGateHarness()
+
+	h.gate.setNodeOnline(true)
+	h.gate.setOSOffline(true)
+	h.gate.setNodeOnline(true)
+
+	require.Equal(t, []bool{false}, h.applied)
 }

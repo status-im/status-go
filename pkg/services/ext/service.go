@@ -272,6 +272,12 @@ func (s *Service) InitProtocol(params InitProtocolParams) error {
 }
 
 func (s *Service) StartMessenger() (*protocol.MessengerResponse, error) {
+	s.connectionStateMu.Lock()
+	if s.hasLastConnectionState {
+		s.messaging.SetInitialConnectionState(s.lastConnectionState)
+	}
+	s.connectionStateMu.Unlock()
+
 	err := s.messaging.Start()
 	if err != nil {
 		return nil, err

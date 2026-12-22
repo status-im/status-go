@@ -392,6 +392,55 @@ func TestReliabilityBuildNodeFailureLeavesNoZombie(t *testing.T) {
 	require.True(t, r.Started())
 }
 
+// Nothing calls Start again after startup, so the next state change has to
+// bring back a node whose rebuild failed.
+func TestReliabilityFailedRebuildRecoversOnNextChange(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fail, recover func(*Reliability) error
+		tick          time.Duration
+	}{
+		"failed going offline": {
+			fail:    func(r *Reliability) error { return r.SetOnline(false) },
+			recover: func(r *Reliability) error { return r.SetOnline(true) },
+			tick:    datasync.DatasyncTicker,
+		},
+		"failed pausing": {
+			fail:    func(r *Reliability) error { return r.SetPaused(true) },
+			recover: func(r *Reliability) error { return r.SetOnline(false) },
+			tick:    0,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key, err := crypto.GenerateKey()
+			require.NoError(t, err)
+			persistence := &epochFailsOnNthBuild{Persistence: newTestPersistence(t), n: 2}
+			r, err := NewReliability(persistence, key, func(string, []MissingDependency, string) error { return nil }, zap.NewNop())
+			require.NoError(t, err)
+			t.Cleanup(r.Close)
+			require.NoError(t, r.Start(noopDispatch))
+
+			require.Error(t, tc.fail(r))
+			require.False(t, r.Started())
+
+			require.NoError(t, tc.recover(r))
+			require.True(t, r.Started())
+			require.Equal(t, tc.tick, r.currentTick())
+		})
+	}
+}
+
+func TestReliabilityStateChangesDoNotStartStoppedNode(t *testing.T) {
+	r := newTestReliability(t)
+	require.NoError(t, r.SetOnline(false))
+	require.False(t, r.Started(), "not started yet")
+	require.NoError(t, r.Start(noopDispatch))
+
+	r.Close()
+	require.NoError(t, r.SetOnline(true))
+	require.NoError(t, r.SetPaused(true))
+	require.False(t, r.Started(), "closed")
+}
+
 // TestReliabilityConcurrent stresses the lifecycle ops against concurrent
 // readers (Started / currentTick); run the package with -race to exercise the
 // lifecycle locking around concurrent state checks.

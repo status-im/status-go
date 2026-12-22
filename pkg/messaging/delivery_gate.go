@@ -3,6 +3,8 @@ package messaging
 import (
 	"sync"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 // nodeDisconnectGrace is how long the node must stay disconnected before
@@ -18,22 +20,28 @@ type gateAfterFunc func(time.Duration, func()) gateTimer
 // deliveryGate decides whether reliable (MVDS) messages can go out, which is
 // narrower than "online": messages are held while the OS reports no network or
 // the node has had no peers for nodeDisconnectGrace, since every send then
-// fails and would only spend a retry.
+// fails and would only spend a retry. A node that connects after the OS reported
+// no network overrules that report, until the node disconnects or the OS reports
+// a new drop. apply runs under the gate's lock and may wait for a send in
+// progress.
 type deliveryGate struct {
-	mu         sync.Mutex
-	apply      func(canDeliver bool) error
-	afterFunc  gateAfterFunc
-	osOffline  bool
-	nodeDown   bool
-	nodeTimer  gateTimer
-	canDeliver bool
+	logger      *zap.Logger
+	mu          sync.Mutex
+	apply       func(canDeliver bool)
+	afterFunc   gateAfterFunc
+	osOffline   bool
+	osOverruled bool
+	nodeOnline  bool // last report, without the grace period
+	nodeDown    bool
+	nodeTimer   gateTimer
+	canDeliver  bool
 }
 
-func newDeliveryGate(apply func(canDeliver bool) error, afterFunc gateAfterFunc) *deliveryGate {
-	return &deliveryGate{apply: apply, afterFunc: afterFunc, canDeliver: true}
+func newDeliveryGate(apply func(canDeliver bool), afterFunc gateAfterFunc, logger *zap.Logger) *deliveryGate {
+	return &deliveryGate{logger: logger, apply: apply, afterFunc: afterFunc, canDeliver: true}
 }
 
-func (g *deliveryGate) setOSOffline(offline bool) error {
+func (g *deliveryGate) setOSOffline(offline bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.osOffline && !offline && g.nodeTimer != nil {
@@ -41,20 +49,32 @@ func (g *deliveryGate) setOSOffline(offline bool) error {
 		g.cancelNodeTimerLocked()
 		g.nodeDown = true
 	}
+	if offline != g.osOffline {
+		g.osOverruled = false
+	}
 	g.osOffline = offline
-	return g.updateLocked()
+	g.updateLocked()
 }
 
-func (g *deliveryGate) setNodeOnline(online bool) error {
+func (g *deliveryGate) setNodeOnline(online bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	connected := online && !g.nodeOnline
+	g.nodeOnline = online
 	if online {
+		if connected && g.osOffline {
+			g.osOverruled = true
+			g.logger.Warn("the OS reports no network but the node connected, messages are sent")
+		}
 		g.cancelNodeTimerLocked()
 		g.nodeDown = false
-		return g.updateLocked()
+		g.updateLocked()
+		return
 	}
+	g.osOverruled = false
+	g.updateLocked()
 	if g.nodeDown || g.nodeTimer != nil {
-		return nil
+		return
 	}
 	var timer gateTimer
 	timer = g.afterFunc(nodeDisconnectGrace, func() {
@@ -65,10 +85,9 @@ func (g *deliveryGate) setNodeOnline(online bool) error {
 		}
 		g.nodeTimer = nil
 		g.nodeDown = true
-		_ = g.updateLocked()
+		g.updateLocked()
 	})
 	g.nodeTimer = timer
-	return nil
 }
 
 func (g *deliveryGate) stop() {
@@ -84,11 +103,11 @@ func (g *deliveryGate) cancelNodeTimerLocked() {
 	}
 }
 
-func (g *deliveryGate) updateLocked() error {
-	canDeliver := !g.osOffline && !g.nodeDown
+func (g *deliveryGate) updateLocked() {
+	canDeliver := (!g.osOffline || g.osOverruled) && !g.nodeDown
 	if canDeliver == g.canDeliver {
-		return nil
+		return
 	}
 	g.canDeliver = canDeliver
-	return g.apply(canDeliver)
+	g.apply(canDeliver)
 }
