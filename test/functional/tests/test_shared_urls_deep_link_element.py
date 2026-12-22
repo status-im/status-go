@@ -10,6 +10,7 @@ import uuid
 
 import base58
 import pytest
+import requests
 
 from clients.api import ApiResponseError
 from clients.services.linkpreview import URLUnfurlPermission
@@ -196,8 +197,9 @@ class TestDeepLinkElement:
             return
 
         outcome, reason = known_bug
+        parse_kwargs = {"timeout": 10} if outcome == CRASHED else {}
         try:
-            result = parse(link)
+            result = parse(link, **parse_kwargs)
         except ApiResponseError as error:
             code = (error.payload or {}).get("error", {}).get("code")
             if code == RPC_REJECTED:
@@ -208,6 +210,12 @@ class TestDeepLinkElement:
             ), f"{link}: expected the known bug ({reason}), got {error.payload}"
             pytest.xfail(reason)
             # With --runxfail, xfail() returns, and the known bug must still fail.
+            pytest.fail(reason)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as error:
+            # go-waku recovers the parser panic as -32603. logos-delivery dies with SIGSEGV,
+            # so CallRPC never returns: the connection drops, or the dead backend stops answering.
+            assert outcome == CRASHED, f"{link}: expected the known bug ({reason}), got {error!r}"
+            pytest.xfail(reason)
             pytest.fail(reason)
         assert outcome == ACCEPTED, f"{link}: expected the known bug ({reason}), got result {result!r}"
         pytest.xfail(f"{reason}; gave {result!r}")
