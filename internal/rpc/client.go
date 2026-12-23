@@ -83,6 +83,9 @@ type Client struct {
 // Is initialized in a build-tag-dependent module
 var verifProxyInitFn func(c *Client)
 
+// ErrNetworkNotFound is returned for a chain that is not among the stored networks.
+var ErrNetworkNotFound = errors.New("could not find network")
+
 // ClientConfig holds the configuration for initializing a new Client.
 type ClientConfig struct {
 	NetworkManager    networks.ManagerInterface
@@ -206,7 +209,7 @@ func (c *Client) getClientUsingCache(chainID uint64) (chain.ClientInterface, err
 
 	network := c.networkManager.Find(chainID)
 	if network == nil {
-		return nil, fmt.Errorf("could not find network: %d", chainID)
+		return nil, fmt.Errorf("%w: %d", ErrNetworkNotFound, chainID)
 	}
 
 	ethClients := c.getEthClients(network)
