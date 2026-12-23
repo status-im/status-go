@@ -112,6 +112,34 @@ func TestGetContentWithRetry(t *testing.T) {
 	require.Contains(t, lastQuery, "q=cat")
 }
 
+func TestGetContentWithRetryUsesHTTP2(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			w.WriteHeader(http.StatusHTTPVersionNotSupported)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	testTransport := server.Client().Transport.(*http.Transport)
+	testTransport.ForceAttemptHTTP2 = false
+
+	originalBaseURL := baseURL
+	originalAPIKey := klipyAPIKey
+	baseURL = server.URL + "/api/v1/"
+	klipyAPIKey = "test-key"
+	defer func() {
+		baseURL = originalBaseURL
+		klipyAPIKey = originalAPIKey
+	}()
+
+	got, err := (&API{}).getContentWithRetry("trending?", testTransport)
+	require.NoError(t, err)
+	require.Equal(t, `{"ok":true}`, got)
+}
+
 func TestFavoriteGifs(t *testing.T) {
 	appDB, appStop := setupSQLTestDb(t)
 	defer appStop()
