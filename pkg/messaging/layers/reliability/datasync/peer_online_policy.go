@@ -65,21 +65,6 @@ func HasEarlySends(store state.SyncState) (bool, error) {
 	return false, nil
 }
 
-// SendAttempts returns how often the most attempted of the given messages was sent.
-func SendAttempts(store state.SyncState, ids map[state.MessageID]struct{}) (uint64, error) {
-	states, err := store.All(math.MaxInt64)
-	if err != nil {
-		return 0, err
-	}
-	var attempts uint64
-	for _, s := range states {
-		if _, ok := ids[s.MessageID]; ok {
-			attempts = max(attempts, s.SendCount)
-		}
-	}
-	return attempts, nil
-}
-
 // RestartRetries makes the given messages due at epoch, as if they were never
 // sent, and returns the ones that are still queued.
 func RestartRetries(store state.SyncState, ids map[state.MessageID]struct{}, epoch int64) (map[state.MessageID]struct{}, error) {

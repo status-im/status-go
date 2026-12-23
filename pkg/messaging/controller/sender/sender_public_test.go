@@ -349,3 +349,30 @@ func TestWrapPublicParamsForSDS_DerivesCommunityIDFromPublicKey(t *testing.T) {
 	communityID := cryptotypes.EncodeHex(crypto.CompressPubkey(&key.PublicKey))
 	require.Equal(t, reliability.BuildChannelID(communityID), stub.wantChannelID)
 }
+
+// status-im/status-go#8245: a dispatch that fails before the transport has no
+// envelope to expire, so it is reported by an event.
+func TestSendPrivateReliabilityReportsFailure(t *testing.T) {
+	db, err := testutils.SetupTestMemorySQLDB(testutils.NewTestDBInitializer(nil))
+	require.NoError(t, err)
+	require.NoError(t, db.Close()) // makes the encryption fail
+	identity, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	recipient, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	logger := zap.NewNop()
+	sender := NewSender(identity, &common.MessagingStack{
+		Encryption: encryption.New(encryption.NewSQLitePersistence(db), "installation-1", logger, trace.NewNoopTracer()),
+	}, nil, logger, trace.NewNoopTracer())
+	failed, unsubscribe := pubsub.Subscribe[FailedMessage](sender.Publisher(), 1)
+	defer unsubscribe()
+
+	message := []byte("hello")
+	require.Error(t, sender.SendPrivateReliability(&recipient.PublicKey, message, [][]byte{message}))
+	select {
+	case event := <-failed:
+		require.Equal(t, [][]byte{messagingtypes.MessageID(&identity.PublicKey, message)}, event.MessageIDs)
+	default:
+		t.Fatal("the failure must be reported")
+	}
+}

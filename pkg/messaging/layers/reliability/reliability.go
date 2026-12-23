@@ -617,11 +617,6 @@ func (r *Reliability) applyLocked(reason string) error {
 	return r.rebuildLocked(reason, duration)
 }
 
-// SendAttempts returns how often the most attempted of the given queued messages was sent.
-func (r *Reliability) SendAttempts(ids map[mvdsstate.MessageID]struct{}) (uint64, error) {
-	return datasync.SendAttempts(r.mvdsPersistence.StateStore(), ids)
-}
-
 // RetryNow sends the given messages again right away, or on reconnect, and
 // restarts their backoff. It returns the ones that are still queued.
 func (r *Reliability) RetryNow(ids map[mvdsstate.MessageID]struct{}) (map[mvdsstate.MessageID]struct{}, error) {

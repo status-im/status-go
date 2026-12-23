@@ -242,24 +242,23 @@ func (db RawMessagesPersistence) RawMessagesIDsByType(t protobuf.ApplicationMeta
 	return ids, nil
 }
 
-// UnsentRawMessagePayloads returns the payloads of a chat's unsent messages of one type, by message ID.
-func (db RawMessagesPersistence) UnsentRawMessagePayloads(chatID string, t protobuf.ApplicationMetadataMessage_Type) (map[string][]byte, error) {
-	rows, err := db.db.Query(`SELECT id, payload FROM raw_messages WHERE local_chat_id = ? AND message_type = ? AND NOT sent`, chatID, t)
+// RawMessagesByChat returns a chat's raw messages of one type, with only the ID, payload and sent state.
+func (db RawMessagesPersistence) RawMessagesByChat(chatID string, t protobuf.ApplicationMetadataMessage_Type) ([]*RawMessage, error) {
+	rows, err := db.db.Query(`SELECT id, payload, sent FROM raw_messages WHERE local_chat_id = ? AND message_type = ?`, chatID, t)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	payloads := make(map[string][]byte)
+	var messages []*RawMessage
 	for rows.Next() {
-		var id string
-		var payload []byte
-		if err := rows.Scan(&id, &payload); err != nil {
+		message := &RawMessage{}
+		if err := rows.Scan(&message.ID, &message.Payload, &message.Sent); err != nil {
 			return nil, err
 		}
-		payloads[id] = payload
+		messages = append(messages, message)
 	}
-	return payloads, rows.Err()
+	return messages, rows.Err()
 }
 
 func (db RawMessagesPersistence) UpdateRawMessageSent(id string, sent bool) error {

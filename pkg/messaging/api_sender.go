@@ -33,8 +33,9 @@ func (a *API) SendPrivate(ctx context.Context, params types.SendPrivateParams) e
 	return a.core.controller.Sender().SendPrivate(ctx, params)
 }
 
-// SendAttempts returns how often a reliable message was sent.
-func (a *API) SendAttempts(messageID []byte) (uint64, error) {
+// SendAttempts returns how often a reliable message was sent, and whether it is
+// still queued.
+func (a *API) SendAttempts(messageID []byte) (attempts uint64, queued bool, err error) {
 	return a.core.controller.SendAttempts(messageID)
 }
 

@@ -41,25 +41,75 @@ func (m *Messenger) markFailedMessages(ids [][]byte) [][]byte {
 		if raw.Sent {
 			continue
 		}
-		attempts, err := m.messaging.SendAttempts(id)
-		if err != nil {
+		if ok, err := m.sendFailed(messageID); err != nil {
 			logger.Error("failed to count send attempts", zap.Error(err))
 			continue
-		}
-		if attempts < failedAfterAttempts {
+		} else if !ok {
 			continue
 		}
 
 		if edit := editFromRawMessage(raw); edit != nil {
 			messageID = edit.MessageId
+			latest, err := m.latestEdit(raw.LocalChatID, messageID)
+			if err != nil {
+				logger.Error("failed to get the latest edit", zap.Error(err))
+				continue
+			}
+			if latest != nil && latest.id != raw.ID {
+				continue // a newer edit replaces this one
+			}
 		}
-		if err := m.persistence.SetMessageExpired(messageID); err != nil {
+		marked, err := m.persistence.SetMessageExpired(messageID, raw.ID)
+		if err != nil {
 			logger.Error("failed to mark message as failed", zap.Error(err))
-			continue
+		} else if marked {
+			failed = append(failed, cryptotypes.FromHex(messageID))
 		}
-		failed = append(failed, cryptotypes.FromHex(messageID))
 	}
 	return failed
+}
+
+// sendFailed reports whether an unsent reliable message counts as failed: after
+// failedAfterAttempts, or when it isn't queued, so nothing retries it.
+func (m *Messenger) sendFailed(id string) (bool, error) {
+	attempts, queued, err := m.messaging.SendAttempts(cryptotypes.FromHex(id))
+	return err == nil && (!queued || attempts >= failedAfterAttempts), err
+}
+
+// hasFailedEdit reports whether a message shows as failed because of its latest
+// edit. Progress of the message itself must not hide that.
+func (m *Messenger) hasFailedEdit(messageID string) bool {
+	message, err := m.persistence.MessageByID(messageID)
+	if err != nil || message.OutgoingStatus != common.OutgoingStatusExpired {
+		return false
+	}
+	edit, err := m.latestEdit(message.LocalChatID, messageID)
+	if err != nil || edit == nil || edit.sent {
+		return false
+	}
+	failed, err := m.sendFailed(edit.id)
+	return err == nil && failed
+}
+
+// handleEditSent updates the message whose edit was sent or confirmed.
+func (m *Messenger) handleEditSent(editID string) {
+	edited, err := m.clearFailedEdit(editID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			m.logger.Error("failed to clear a failed edit", zap.Error(err))
+		}
+		return
+	}
+	if edited == nil {
+		return
+	}
+	if edited.OutgoingStatus == common.OutgoingStatusDelivered {
+		if handler := m.config.messengerSignalsHandler; handler != nil {
+			handler.MessageDelivered(edited.LocalChatID, edited.ID)
+		}
+	} else if c := m.config.envelopeEventsConfig; c != nil && c.EnvelopeEventsHandler != nil {
+		c.EnvelopeEventsHandler.EnvelopeSent([][]byte{cryptotypes.FromHex(edited.ID)})
+	}
 }
 
 // clearFailedEdit restores the status of the edited message once its latest
@@ -87,11 +137,11 @@ func (m *Messenger) clearFailedEdit(editID string) (*common.Message, error) {
 	if original != nil && !original.Sent {
 		return nil, nil // the message itself still has to be sent
 	}
-	_, pending, err := m.latestUnsentEdit(raw.LocalChatID, edit.MessageId)
+	latest, err := m.latestEdit(raw.LocalChatID, edit.MessageId)
 	if err != nil {
 		return nil, err
 	}
-	if pending != nil && pending.Clock > edit.Clock {
+	if latest != nil && !latest.sent && latest.id != editID {
 		return nil, nil
 	}
 
@@ -125,12 +175,12 @@ func (m *Messenger) ReSendChatMessage(ctx context.Context, messageID string) err
 	if raw != nil && !raw.Sent {
 		ids = append(ids, messageID)
 	}
-	editID, edit, err := m.latestUnsentEdit(message.LocalChatID, messageID)
+	edit, err := m.latestEdit(message.LocalChatID, messageID)
 	if err != nil {
 		return err
 	}
-	if edit != nil {
-		ids = append(ids, editID)
+	if edit != nil && !edit.sent {
+		ids = append(ids, edit.id)
 	}
 	if len(ids) == 0 {
 		return m.reSendRawMessage(ctx, messageID)
@@ -140,6 +190,16 @@ func (m *Messenger) ReSendChatMessage(ctx context.Context, messageID string) err
 	if err := m.UpdateMessageOutgoingStatus(messageID, common.OutgoingStatusSending); err != nil {
 		return err
 	}
+	if err := m.retryNow(ctx, ids); err != nil {
+		if _, statusErr := m.persistence.SetMessageExpired(messageID, ids[len(ids)-1]); statusErr != nil {
+			m.logger.Error("failed to mark message as failed", zap.Error(statusErr))
+		}
+		return err
+	}
+	return nil
+}
+
+func (m *Messenger) retryNow(ctx context.Context, ids []string) error {
 	for _, id := range ids {
 		queued, err := m.messaging.RetryNow(cryptotypes.FromHex(id))
 		if err != nil {
@@ -154,21 +214,29 @@ func (m *Messenger) ReSendChatMessage(ctx context.Context, messageID string) err
 	return nil
 }
 
-func (m *Messenger) latestUnsentEdit(chatID, messageID string) (id string, latest *protobuf.EditMessage, err error) {
-	payloads, err := m.persistence.UnsentRawMessagePayloads(chatID, protobuf.ApplicationMetadataMessage_EDIT_MESSAGE)
+type ownEdit struct {
+	id    string
+	clock uint64
+	sent  bool
+}
+
+// latestEdit returns the user's latest edit of a message, or nil.
+func (m *Messenger) latestEdit(chatID, messageID string) (*ownEdit, error) {
+	raws, err := m.persistence.RawMessagesByChat(chatID, protobuf.ApplicationMetadataMessage_EDIT_MESSAGE)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	for editID, payload := range payloads {
+	var latest *ownEdit
+	for _, raw := range raws {
 		edit := &protobuf.EditMessage{}
-		if proto.Unmarshal(payload, edit) != nil || edit.MessageId != messageID {
+		if proto.Unmarshal(raw.Payload, edit) != nil || edit.MessageId != messageID {
 			continue
 		}
-		if latest == nil || edit.Clock > latest.Clock {
-			id, latest = editID, edit
+		if latest == nil || edit.Clock > latest.clock {
+			latest = &ownEdit{id: raw.ID, clock: edit.Clock, sent: raw.Sent}
 		}
 	}
-	return id, latest, nil
+	return latest, nil
 }
 
 func editFromRawMessage(raw *common.RawMessage) *protobuf.EditMessage {

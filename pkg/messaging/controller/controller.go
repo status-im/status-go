@@ -114,13 +114,9 @@ func (c *Controller) DropInstallationMessages(installation string) {
 }
 
 // SendAttempts returns how often a reliable message was sent to the recipient
-// it was sent to the most.
-func (c *Controller) SendAttempts(messageID []byte) (uint64, error) {
-	ids, err := c.unconfirmedDataSyncIDs(messageID)
-	if err != nil {
-		return 0, err
-	}
-	return c.stack.Reliability.SendAttempts(ids)
+// it was sent to the most, and whether it is still queued.
+func (c *Controller) SendAttempts(messageID []byte) (attempts uint64, queued bool, err error) {
+	return c.messageConfirmationStorage.SendAttempts(messageID)
 }
 
 // RetryNow sends a reliable message again to the recipients that didn't confirm

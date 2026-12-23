@@ -756,9 +756,10 @@ func TestReliabilityRetryNow(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("not dispatched")
 		}
-		attempts, err := r.SendAttempts(ids)
+		states, err := r.mvdsPersistence.StateStore().All(math.MaxInt64)
 		require.NoError(t, err)
-		require.EqualValues(t, 1, attempts)
+		require.Len(t, states, 1)
+		require.EqualValues(t, 1, states[0].SendCount)
 
 		queued, err := r.RetryNow(ids)
 		require.NoError(t, err)

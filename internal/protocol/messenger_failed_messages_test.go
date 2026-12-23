@@ -14,7 +14,10 @@ import (
 	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/internal/protocol/requests"
 	"github.com/status-im/status-go/pkg/messaging"
+	"github.com/status-im/status-go/pkg/messaging/events"
 	messagingtypes "github.com/status-im/status-go/pkg/messaging/types"
+	wakutypes "github.com/status-im/status-go/pkg/messaging/waku/types"
+	"github.com/status-im/status-go/pkg/pubsub"
 )
 
 type recordingEnvelopeHandler struct {
@@ -55,6 +58,11 @@ type failedMessagesEnv struct {
 }
 
 func forEachReliableChat(t *testing.T, run func(e *failedMessagesEnv)) {
+	forEachReliableChatWithNode(t, nil, func(e *failedMessagesEnv, _ *messaging.TestMessagingEnvironment) { run(e) })
+}
+
+// forEachReliableChatWithNode starts the messengers with the given state of their node.
+func forEachReliableChatWithNode(t *testing.T, state *wakutypes.ConnectionState, run func(e *failedMessagesEnv, env *messaging.TestMessagingEnvironment)) {
 	for _, group := range []bool{false, true} {
 		name := "one to one"
 		if group {
@@ -65,6 +73,9 @@ func forEachReliableChat(t *testing.T, run func(e *failedMessagesEnv)) {
 			env, err := messaging.NewTestMessagingEnvironment()
 			require.NoError(t, err)
 			require.NoError(t, env.Setup(t))
+			if state != nil {
+				env.SetConnectionState(*state)
+			}
 			handler := &recordingEnvelopeHandler{sent: map[string]int{}, expired: map[string]int{}}
 			sender, err := newRunningTestMessenger(t, env, testMessengerConfig{extraOptions: []Option{
 				WithEnvelopeEventsConfig(&messagingtypes.EnvelopeEventsConfig{EnvelopeEventsHandler: handler}),
@@ -83,7 +94,7 @@ func forEachReliableChat(t *testing.T, run func(e *failedMessagesEnv)) {
 				require.NoError(t, err)
 				e.chatID = response.Chats()[0].ID
 			}
-			run(e)
+			run(e, env)
 		})
 	}
 }
@@ -119,7 +130,7 @@ func (e *failedMessagesEnv) edit(id, text string) string {
 }
 
 func (e *failedMessagesEnv) attempts(id string) uint64 {
-	attempts, err := e.sender.messaging.SendAttempts(cryptotypes.FromHex(id))
+	attempts, _, err := e.sender.messaging.SendAttempts(cryptotypes.FromHex(id))
 	require.NoError(e.t, err)
 	return attempts
 }
@@ -156,6 +167,41 @@ func (e *failedMessagesEnv) requireReportedAsFailed(id string) {
 	require.Eventually(e.t, func() bool {
 		return e.status(id) == common.OutgoingStatusExpired && e.handler.expiredCount(id) > 0
 	}, 5*time.Second, 20*time.Millisecond)
+}
+
+func (e *failedMessagesEnv) retrieveUntil(done func() bool) {
+	require.Eventually(e.t, func() bool {
+		_, err := e.receiver.RetrieveAll()
+		require.NoError(e.t, err)
+		_, err = e.sender.RetrieveAll()
+		require.NoError(e.t, err)
+		return done()
+	}, 20*time.Second, 100*time.Millisecond)
+}
+
+func (e *failedMessagesEnv) deliver(id string) {
+	e.published(id)
+	e.retrieveUntil(func() bool { return e.status(id) == common.OutgoingStatusDelivered })
+}
+
+func (e *failedMessagesEnv) failEdit(id, text string) string {
+	editID := e.edit(id, text)
+	e.firstAttempt(editID)
+	e.secondAttempt(editID)
+	e.requireReportedAsFailed(id)
+	return editID
+}
+
+// loseQueued drops a message from the retry queue, as when its retries ran out
+// or it could not be queued.
+func (e *failedMessagesEnv) loseQueued(id string) {
+	_, err := e.sender.persistence.db.Exec(`DELETE FROM mvds_states WHERE message_id IN
+		(SELECT datasync_id FROM raw_message_confirmations WHERE message_id = ?)`, cryptotypes.FromHex(id))
+	require.NoError(e.t, err)
+}
+
+func (e *failedMessagesEnv) fail(id string) [][]byte {
+	return e.sender.markFailedMessages([][]byte{cryptotypes.FromHex(id)})
 }
 
 func TestMessageFailsAfterSecondAttempt(t *testing.T) {
@@ -203,14 +249,7 @@ func TestFailedMessageRecoversOnAutomaticRetry(t *testing.T) {
 func TestFailedEditMarksMessageAndIsResent(t *testing.T) {
 	forEachReliableChat(t, func(e *failedMessagesEnv) {
 		id := e.send("hello")
-		e.published(id)
-		require.Eventually(e.t, func() bool {
-			_, err := e.receiver.RetrieveAll()
-			require.NoError(e.t, err)
-			_, err = e.sender.RetrieveAll()
-			require.NoError(e.t, err)
-			return e.status(id) == common.OutgoingStatusDelivered
-		}, 15*time.Second, 100*time.Millisecond)
+		e.deliver(id)
 
 		editID := e.edit(id, "edited")
 		e.firstAttempt(editID)
@@ -227,5 +266,124 @@ func TestFailedEditMarksMessageAndIsResent(t *testing.T) {
 
 		e.published(editID)
 		require.Equal(e.t, common.OutgoingStatusDelivered, e.status(id))
+	})
+}
+
+// A confirmation is enough to clear a failed edit, without a successful publish.
+func TestConfirmedEditIsNotFailed(t *testing.T) {
+	forEachReliableChat(t, func(e *failedMessagesEnv) {
+		id := e.send("hello")
+		e.deliver(id)
+		editID := e.failEdit(id, "edited")
+
+		e.retrieveUntil(func() bool {
+			raw, err := e.sender.RawMessageByID(editID)
+			require.NoError(e.t, err)
+			return raw.Sent
+		})
+		require.Equal(e.t, common.OutgoingStatusDelivered, e.status(id))
+	})
+}
+
+func TestOnlyTheLatestEditCanFailTheMessage(t *testing.T) {
+	forEachReliableChat(t, func(e *failedMessagesEnv) {
+		id := e.send("hello")
+		e.deliver(id)
+		first := e.failEdit(id, "first")
+		second := e.edit(id, "second")
+		e.firstAttempt(second)
+
+		e.published(first)
+		require.Equal(e.t, common.OutgoingStatusExpired, e.status(id), "the latest edit still has to be sent")
+
+		require.NoError(e.t, e.sender.UpdateRawMessageSent(first, false))
+		e.published(second)
+		require.Equal(e.t, common.OutgoingStatusDelivered, e.status(id))
+		require.Empty(e.t, e.fail(first))
+		require.Equal(e.t, common.OutgoingStatusDelivered, e.status(id))
+	})
+}
+
+func TestProgressOfTheMessageKeepsItsFailedEdit(t *testing.T) {
+	forEachReliableChat(t, func(e *failedMessagesEnv) {
+		id := e.send("hello")
+		e.firstAttempt(id)
+		editID := e.failEdit(id, "edited")
+
+		e.published(editID)
+		require.Equal(e.t, common.OutgoingStatusExpired, e.status(id), "the message itself still has to be sent")
+		require.NoError(e.t, e.sender.UpdateRawMessageSent(editID, false))
+
+		e.published(id)
+		require.Equal(e.t, common.OutgoingStatusExpired, e.status(id))
+		require.Zero(e.t, e.handler.sentCount(id))
+		e.sender.markDeliveredMessageIDs([]string{id})
+		require.Equal(e.t, common.OutgoingStatusExpired, e.status(id))
+
+		e.published(editID)
+		require.NotEqual(e.t, common.OutgoingStatusExpired, e.status(id))
+		require.Equal(e.t, 1, e.handler.sentCount(id))
+	})
+}
+
+// Nothing retries a message that isn't queued, so its first failure counts, and
+// a resend queues it again under the same ID.
+func TestUnqueuedMessageFailsAtOnce(t *testing.T) {
+	forEachReliableChat(t, func(e *failedMessagesEnv) {
+		id := e.send("hello")
+		e.firstAttempt(id)
+		e.loseQueued(id)
+		require.Len(e.t, e.fail(id), 1)
+		require.Equal(e.t, common.OutgoingStatusExpired, e.status(id))
+		require.NoError(e.t, e.sender.ReSendChatMessage(context.Background(), id))
+		e.waitForAttempts(id, 1)
+		e.published(id)
+
+		editID := e.edit(id, "edited")
+		e.firstAttempt(editID)
+		e.loseQueued(editID)
+		require.Len(e.t, e.fail(editID), 1)
+		require.NoError(e.t, e.sender.ReSendChatMessage(context.Background(), id))
+		e.waitForAttempts(editID, 1)
+	})
+}
+
+// A send that never reaches the transport is reported by an event.
+func TestFailedMessageEventIsReported(t *testing.T) {
+	forEachReliableChat(t, func(e *failedMessagesEnv) {
+		id := e.send("hello")
+		e.firstAttempt(id)
+		e.loseQueued(id)
+		before := e.handler.expiredCount(id)
+		pubsub.Publish(e.sender.messaging.Publisher(), events.FailedMessage{MessageIDs: [][]byte{cryptotypes.FromHex(id)}})
+		require.Eventually(e.t, func() bool { return e.handler.expiredCount(id) > before }, 5*time.Second, 20*time.Millisecond)
+	})
+}
+
+func TestMessagesAreHeldFromStartupUntilTheNodeHasPeers(t *testing.T) {
+	disconnected := wakutypes.ConnectionStateDisconnected
+	forEachReliableChatWithNode(t, &disconnected, func(e *failedMessagesEnv, env *messaging.TestMessagingEnvironment) {
+		id := e.send("hello")
+		time.Sleep(2500 * time.Millisecond)
+		require.Zero(e.t, e.attempts(id))
+
+		env.ReportConnectionState(wakutypes.ConnectionStateConnected)
+		e.waitForAttempts(id, 1)
+	})
+}
+
+// Messages without automatic retries fail at once, unless they were delivered.
+func TestMessageWithoutRetriesFailsUnlessDelivered(t *testing.T) {
+	forEachReliableChat(t, func(e *failedMessagesEnv) {
+		id := e.send("hello")
+		raw, err := e.sender.RawMessageByID(id)
+		require.NoError(e.t, err)
+		raw.ResendType = common.ResendTypeRawMessage
+		_, err = e.sender.AddRawMessageToWatch(raw)
+		require.NoError(e.t, err)
+		require.Len(e.t, e.fail(id), 1)
+
+		e.sender.markDeliveredMessageIDs([]string{id})
+		require.Empty(e.t, e.fail(id))
 	})
 }

@@ -11,6 +11,9 @@ type MessageConfirmationPersistence interface {
 	MarkAsConfirmedFrom(dataSyncID, recipient []byte) (cryptotypes.HexBytes, error)
 	// UnconfirmedDataSyncIDs returns the datasync IDs of the message's copies no recipient confirmed yet.
 	UnconfirmedDataSyncIDs(messageID []byte) ([][]byte, error)
+	// SendAttempts returns how often the message's most attempted unconfirmed copy
+	// was sent, and whether any copy is queued in MVDS.
+	SendAttempts(messageID []byte) (attempts uint64, queued bool, err error)
 	// IsConfirmed reports whether at least one recipient confirmed the message.
 	IsConfirmed(messageID []byte) (bool, error)
 }

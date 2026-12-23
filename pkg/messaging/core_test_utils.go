@@ -84,6 +84,17 @@ func (f *TestMessagingEnvironment) SetConnectionState(state types.ConnectionStat
 	f.waku.connectionStateOverride = &state
 }
 
+// ReportConnectionState sets the state and notifies the cores, as the node does
+// when it gains or loses its peers.
+func (f *TestMessagingEnvironment) ReportConnectionState(state types.ConnectionState) {
+	f.SetConnectionState(state)
+	f.waku.connectionStateMu.RLock()
+	defer f.waku.connectionStateMu.RUnlock()
+	for _, sub := range f.waku.connStatusSubscriptions {
+		sub.Send(types.ConnStatus{IsOnline: state.IsOnline(), State: state})
+	}
+}
+
 func (f *TestMessagingEnvironment) SimulateOffline() func() {
 	f.waku.SkipPublishToTopic(true)
 	return func() {
@@ -100,6 +111,7 @@ type testWakuWrapper struct {
 	postSubscriptions       []chan *PostMessageSubscription
 	connectionStateMu       sync.RWMutex
 	connectionStateOverride *types.ConnectionState
+	connStatusSubscriptions []*types.ConnStatusSubscription
 
 	// processMailserverBatchHook, when set, intercepts every store (mailserver)
 	// batch request instead of forwarding it to the underlying waku. Used by
@@ -114,6 +126,17 @@ func (tw *testWakuWrapper) ConnectionState() types.ConnectionState {
 		return *tw.connectionStateOverride
 	}
 	return tw.testBackend.ConnectionState()
+}
+
+func (tw *testWakuWrapper) SubscribeToConnStatusChanges() (*types.ConnStatusSubscription, error) {
+	sub, err := tw.testBackend.SubscribeToConnStatusChanges()
+	if err != nil {
+		return nil, err
+	}
+	tw.connectionStateMu.Lock()
+	defer tw.connectionStateMu.Unlock()
+	tw.connStatusSubscriptions = append(tw.connStatusSubscriptions, sub)
+	return sub, nil
 }
 
 // Send overrides the backend's Send to fan out post events to any subscribers

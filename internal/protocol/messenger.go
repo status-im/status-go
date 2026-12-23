@@ -258,26 +258,16 @@ func (interceptor EnvelopeEventsInterceptor) EnvelopeSent(identifiers [][]byte) 
 				interceptor.Messenger.logger.Info("messenger failed to process sent messages", zap.Error(err))
 			}
 
-			edited, err := interceptor.Messenger.clearFailedEdit(messageID)
-			if err != nil {
-				interceptor.Messenger.logger.Error("failed to clear a failed edit", zap.Error(err))
-			} else if edited != nil {
-				if edited.OutgoingStatus == common.OutgoingStatusDelivered {
-					if handler := interceptor.Messenger.config.messengerSignalsHandler; handler != nil {
-						handler.MessageDelivered(edited.LocalChatID, edited.ID)
-					}
-				} else {
-					signalIDs = append(signalIDs, cryptotypes.FromHex(edited.ID))
-				}
-			}
+			interceptor.Messenger.handleEditSent(messageID)
 
 			message, err := interceptor.Messenger.MessageByID(messageID)
 			if err != nil {
 				interceptor.Messenger.logger.Error("failed to query message outgoing status", zap.Error(err))
 				continue
 			}
-			if message.OutgoingStatus == common.OutgoingStatusDelivered {
-				// We don't want to send the signal if the message was already marked as delivered
+			if message.OutgoingStatus == common.OutgoingStatusDelivered || message.OutgoingStatus == common.OutgoingStatusExpired {
+				// We don't want to send the signal if the message was already marked as delivered,
+				// or while its edit is failed
 				continue
 			}
 			signalIDs = append(signalIDs, identifierBytes)
@@ -615,12 +605,10 @@ func (m *Messenger) processSentMessage(id string) error {
 		return errors.Wrapf(err, "Can't save raw message marked as sent")
 	}
 
-	err = m.UpdateMessageOutgoingStatus(id, common.OutgoingStatusSent)
-	if err != nil {
-		return err
+	if m.hasFailedEdit(id) {
+		return nil
 	}
-
-	return nil
+	return m.UpdateMessageOutgoingStatus(id, common.OutgoingStatusSent)
 }
 
 func (m *Messenger) SetPaused(paused bool) {
@@ -3993,14 +3981,20 @@ func (m *Messenger) markDeliveredMessageIDs(messageIDs []string) {
 	for _, messageID := range messageIDs {
 		m.logger.Debug("marking outgoing message delivered", zap.String("messageID", messageID))
 
-		err := m.UpdateMessageOutgoingStatus(messageID, common.OutgoingStatusDelivered)
-		if err != nil {
-			m.logger.Debug("Can't set message status as delivered", zap.Error(err))
-		}
-
-		err = m.UpdateRawMessageSent(messageID, true)
+		// First, so that a failed send can't mark the message as failed anymore.
+		err := m.UpdateRawMessageSent(messageID, true)
 		if err != nil {
 			m.logger.Debug("can't set raw message as sent", zap.Error(err))
+		}
+
+		m.handleEditSent(messageID)
+		if m.hasFailedEdit(messageID) {
+			continue
+		}
+
+		err = m.UpdateMessageOutgoingStatus(messageID, common.OutgoingStatusDelivered)
+		if err != nil {
+			m.logger.Debug("Can't set message status as delivered", zap.Error(err))
 		}
 
 		//send signal to client that message status updated

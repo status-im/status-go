@@ -126,6 +126,15 @@ func (p *SQLiteMessageConfirmationPersistence) UnconfirmedDataSyncIDs(messageID 
 	return ids, rows.Err()
 }
 
+func (p *SQLiteMessageConfirmationPersistence) SendAttempts(messageID []byte) (attempts uint64, queued bool, err error) {
+	var count sql.NullInt64
+	err = p.db.QueryRow(`
+		SELECT MAX(s.send_count) FROM raw_message_confirmations c
+		JOIN mvds_states s ON s.message_id = c.datasync_id
+		WHERE c.message_id = ? AND c.confirmed_at = 0`, messageID).Scan(&count)
+	return uint64(count.Int64), count.Valid, err // #nosec G115 -- never negative
+}
+
 func (p *SQLiteMessageConfirmationPersistence) IsConfirmed(messageID []byte) (confirmed bool, err error) {
 	err = p.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM raw_message_confirmations WHERE message_id = ? AND confirmed_at > 0)`, messageID).Scan(&confirmed)
 	return confirmed, err
