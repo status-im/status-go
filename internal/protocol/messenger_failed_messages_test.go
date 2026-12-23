@@ -24,18 +24,58 @@ type recordingEnvelopeHandler struct {
 	messagingtypes.EnvelopeEventsHandler
 	mu            sync.Mutex
 	sent, expired map[string]int
+	last          map[string]string
+	onExpired     map[string]func() // run once, before that message's failure is recorded
 }
 
-func (h *recordingEnvelopeHandler) record(counts map[string]int, ids [][]byte) {
+func (h *recordingEnvelopeHandler) record(counts map[string]int, status string, ids [][]byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, id := range ids {
 		counts[cryptotypes.EncodeHex(id)]++
+		h.last[cryptotypes.EncodeHex(id)] = status
 	}
 }
 
-func (h *recordingEnvelopeHandler) EnvelopeSent(ids [][]byte)             { h.record(h.sent, ids) }
-func (h *recordingEnvelopeHandler) EnvelopeExpired(ids [][]byte, _ error) { h.record(h.expired, ids) }
+func (h *recordingEnvelopeHandler) EnvelopeSent(ids [][]byte) {
+	h.record(h.sent, common.OutgoingStatusSent, ids)
+}
+
+func (h *recordingEnvelopeHandler) EnvelopeExpired(ids [][]byte, _ error) {
+	for _, id := range ids {
+		h.mu.Lock()
+		hook := h.onExpired[cryptotypes.EncodeHex(id)]
+		delete(h.onExpired, cryptotypes.EncodeHex(id))
+		h.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}
+	h.record(h.expired, common.OutgoingStatusExpired, ids)
+}
+
+func (h *recordingEnvelopeHandler) setOnExpired(id string, hook func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onExpired[id] = hook
+}
+
+func (h *recordingEnvelopeHandler) lastStatus(id string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.last[id]
+}
+
+type recordingSignalsHandler struct {
+	MessengerSignalsHandlerMock
+	envelopes *recordingEnvelopeHandler
+}
+
+func (h *recordingSignalsHandler) MessageDelivered(_, id string) {
+	h.envelopes.mu.Lock()
+	defer h.envelopes.mu.Unlock()
+	h.envelopes.last[id] = common.OutgoingStatusDelivered
+}
 
 func (h *recordingEnvelopeHandler) expiredCount(id string) int {
 	h.mu.Lock()
@@ -77,9 +117,10 @@ func forEachReliableChatWithNode(t *testing.T, state *wakutypes.ConnectionState,
 			if state != nil {
 				env.SetConnectionState(*state)
 			}
-			handler := &recordingEnvelopeHandler{sent: map[string]int{}, expired: map[string]int{}}
+			handler := &recordingEnvelopeHandler{sent: map[string]int{}, expired: map[string]int{}, last: map[string]string{}, onExpired: map[string]func(){}}
 			sender, err := newRunningTestMessenger(t, env, testMessengerConfig{extraOptions: []Option{
 				WithEnvelopeEventsConfig(&messagingtypes.EnvelopeEventsConfig{EnvelopeEventsHandler: handler}),
+				WithSignalsHandler(&recordingSignalsHandler{envelopes: handler}),
 			}})
 			require.NoError(t, err)
 			receiver, err := newRunningTestMessenger(t, env, testMessengerConfig{})
@@ -201,6 +242,8 @@ func (e *failedMessagesEnv) loseQueued(id string) {
 }
 
 func (e *failedMessagesEnv) fail(id string) [][]byte {
+	e.sender.messageStatusMu.Lock()
+	defer e.sender.messageStatusMu.Unlock()
 	return e.sender.markFailedMessages([][]byte{cryptotypes.FromHex(id)})
 }
 
@@ -239,7 +282,7 @@ func TestFailedMessageRecoversOnAutomaticRetry(t *testing.T) {
 		require.Equal(e.t, common.OutgoingStatusSent, e.status(id))
 		require.Equal(e.t, 1, e.handler.sentCount(id))
 
-		require.Empty(e.t, e.sender.markFailedMessages([][]byte{cryptotypes.FromHex(id)}))
+		require.Empty(e.t, e.fail(id))
 		require.Equal(e.t, common.OutgoingStatusSent, e.status(id))
 	})
 }
@@ -398,7 +441,7 @@ func TestFailedEditIsKeptWhenTheMessageProgressesAtTheSameTime(t *testing.T) {
 
 		for name, progress := range map[string]func(){
 			"delivered": func() { e.sender.markDeliveredMessageIDs([]string{id}) },
-			"sent":      func() { _ = e.sender.processSentMessage(id) },
+			"sent":      func() { e.published(id) },
 		} {
 			for range 300 {
 				_, err := e.sender.persistence.db.Exec(`UPDATE user_messages SET outgoing_status = ? WHERE id = ?`, common.OutgoingStatusSent, id)
@@ -413,5 +456,49 @@ func TestFailedEditIsKeptWhenTheMessageProgressesAtTheSameTime(t *testing.T) {
 				require.Equal(e.t, common.OutgoingStatusExpired, e.status(id), name)
 			}
 		}
+	})
+}
+
+// A retry can succeed right after the failure is stored. The failure must not be
+// reported after that success: the client would show the message as failed.
+func TestFailureIsReportedBeforeTheRecovery(t *testing.T) {
+	forEachReliableChat(t, func(e *failedMessagesEnv) {
+		recoverDuringReport := func(id string, fail, recover func()) {
+			done := make(chan struct{})
+			e.handler.setOnExpired(id, func() {
+				go func() {
+					defer close(done)
+					recover()
+				}()
+				select {
+				case <-done:
+				case <-time.After(500 * time.Millisecond):
+				}
+			})
+			fail()
+			select {
+			case <-done:
+			case <-time.After(20 * time.Second):
+				require.Fail(e.t, "the message did not recover")
+			}
+		}
+		requireLast := func(id, status string) {
+			require.Equal(e.t, status, e.status(id))
+			require.Eventually(e.t, func() bool { return e.handler.expiredCount(id) > 0 }, 5*time.Second, 20*time.Millisecond)
+			require.Equal(e.t, status, e.handler.lastStatus(id))
+		}
+
+		sent := e.send("fails in the transport")
+		e.firstAttempt(sent)
+		recoverDuringReport(sent, func() { e.secondAttempt(sent) }, func() { e.published(sent) })
+		requireLast(sent, common.OutgoingStatusSent)
+
+		confirmed := e.send("fails before the transport")
+		e.firstAttempt(confirmed)
+		e.loseQueued(confirmed)
+		recoverDuringReport(confirmed, func() {
+			pubsub.Publish(e.sender.messaging.Publisher(), events.FailedMessage{MessageIDs: [][]byte{cryptotypes.FromHex(confirmed)}})
+		}, func() { e.sender.markDeliveredMessageIDs([]string{confirmed}) })
+		requireLast(confirmed, common.OutgoingStatusDelivered)
 	})
 }

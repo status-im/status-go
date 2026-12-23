@@ -6,6 +6,7 @@ import (
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/panics"
 	"github.com/status-im/status-go/pkg/messaging/events"
+	messagingtypes "github.com/status-im/status-go/pkg/messaging/types"
 	"github.com/status-im/status-go/pkg/pubsub"
 )
 
@@ -33,10 +34,11 @@ func (m *Messenger) watchReliabilityDeliveryEvents() {
 				if !ok {
 					return
 				}
-				ids := m.markFailedMessages(failed.MessageIDs)
-				if c := m.config.envelopeEventsConfig; len(ids) > 0 && c != nil && c.EnvelopeEventsHandler != nil {
-					c.EnvelopeEventsHandler.EnvelopeExpired(ids, errSendFailed)
+				var handler messagingtypes.EnvelopeEventsHandler
+				if c := m.config.envelopeEventsConfig; c != nil {
+					handler = c.EnvelopeEventsHandler
 				}
+				m.reportFailedMessages(failed.MessageIDs, errSendFailed, handler)
 			case delivered, ok := <-deliveredSub:
 				if !ok {
 					return

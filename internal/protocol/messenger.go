@@ -126,8 +126,8 @@ type Messenger struct {
 	csvFile   *os.File
 
 	threadMuteMutex sync.Mutex
-	// messageStatusMu serializes changes to the outgoing status of messages that
-	// depend on the state of the message and its edits.
+	// messageStatusMu serializes changes to the outgoing status of messages. It is
+	// held until the change is signaled, so signals keep the order of the changes.
 	messageStatusMu            sync.Mutex
 	featureFlags               common.FeatureFlags
 	shutdownTasks              []func() error
@@ -253,6 +253,9 @@ func (m *Messenger) ResolvePrimaryName(mentionID string) (string, error) {
 // EnvelopeSent triggered when envelope delivered at least to 1 peer.
 func (interceptor EnvelopeEventsInterceptor) EnvelopeSent(identifiers [][]byte) {
 	if interceptor.Messenger != nil {
+		interceptor.Messenger.messageStatusMu.Lock()
+		defer interceptor.Messenger.messageStatusMu.Unlock()
+
 		signalIDs := make([][]byte, 0, len(identifiers))
 		for _, identifierBytes := range identifiers {
 			messageID := cryptotypes.EncodeHex(identifierBytes)
@@ -288,10 +291,8 @@ func (interceptor EnvelopeEventsInterceptor) EnvelopeSent(identifiers [][]byte) 
 // EnvelopeExpired triggered when envelope is expired but wasn't delivered to any peer.
 func (interceptor EnvelopeEventsInterceptor) EnvelopeExpired(identifiers [][]byte, err error) {
 	if interceptor.Messenger != nil {
-		identifiers = interceptor.Messenger.markFailedMessages(identifiers)
-		if len(identifiers) == 0 {
-			return
-		}
+		interceptor.Messenger.reportFailedMessages(identifiers, err, interceptor.EnvelopeEventsHandler)
+		return
 	}
 	interceptor.EnvelopeEventsHandler.EnvelopeExpired(identifiers, err)
 }
@@ -588,10 +589,8 @@ func (m *Messenger) SetupArchiveManager(amc *archivetypes.ArchiveManagerConfig) 
 	m.archiveManager = archive.NewArchiveManager(amc)
 }
 
+// Caller must hold m.messageStatusMu.
 func (m *Messenger) processSentMessage(id string) error {
-	m.messageStatusMu.Lock()
-	defer m.messageStatusMu.Unlock()
-
 	rawMessage, err := m.persistence.RawMessageByID(id)
 	// If we have no raw message, we create a temporary one, so that
 	// the sent status is preserved
@@ -3986,31 +3985,40 @@ func (m *Messenger) markDeliveredMessages(acks []cryptotypes.HexBytes) {
 
 func (m *Messenger) markDeliveredMessageIDs(messageIDs []string) {
 	for _, messageID := range messageIDs {
-		m.logger.Debug("marking outgoing message delivered", zap.String("messageID", messageID))
+		m.markDeliveredMessage(messageID)
+	}
+}
 
-		// First, so that a failed send can't mark the message as failed anymore.
-		err := m.UpdateRawMessageSent(messageID, true)
+func (m *Messenger) markDeliveredMessage(messageID string) {
+	m.messageStatusMu.Lock()
+	defer m.messageStatusMu.Unlock()
+
+	m.logger.Debug("marking outgoing message delivered", zap.String("messageID", messageID))
+
+	// First, so that a failed send can't mark the message as failed anymore.
+	err := m.UpdateRawMessageSent(messageID, true)
+	if err != nil {
+		m.logger.Debug("can't set raw message as sent", zap.Error(err))
+	}
+
+	m.handleEditSent(messageID)
+	if m.hasFailedEdit(messageID) {
+		return
+	}
+
+	err = m.UpdateMessageOutgoingStatus(messageID, common.OutgoingStatusDelivered)
+	if err != nil {
+		m.logger.Debug("Can't set message status as delivered", zap.Error(err))
+	}
+
+	//send signal to client that message status updated
+	if m.config.messengerSignalsHandler != nil {
+		message, err := m.persistence.MessageByID(messageID)
 		if err != nil {
-			m.logger.Debug("can't set raw message as sent", zap.Error(err))
+			m.logger.Debug("Can't get message from database", zap.Error(err))
+			return
 		}
-
-		m.handleEditSent(messageID)
-		if !m.setDeliveredUnlessEditFailed(messageID) {
-			continue
-		}
-
-		//send signal to client that message status updated
-		if m.config.messengerSignalsHandler != nil {
-			message, err := m.persistence.MessageByID(messageID)
-			if err != nil {
-				m.logger.Debug("Can't get message from database", zap.Error(err))
-				continue
-			}
-			if message.OutgoingStatus == common.OutgoingStatusExpired {
-				continue // its edit failed in the meantime
-			}
-			m.config.messengerSignalsHandler.MessageDelivered(message.LocalChatID, messageID)
-		}
+		m.config.messengerSignalsHandler.MessageDelivered(message.LocalChatID, messageID)
 	}
 }
 
