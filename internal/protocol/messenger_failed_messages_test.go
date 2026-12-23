@@ -387,3 +387,31 @@ func TestMessageWithoutRetriesFailsUnlessDelivered(t *testing.T) {
 		require.Empty(e.t, e.fail(id))
 	})
 }
+
+// The message can be sent or confirmed at the moment its edit fails.
+func TestFailedEditIsKeptWhenTheMessageProgressesAtTheSameTime(t *testing.T) {
+	forEachReliableChat(t, func(e *failedMessagesEnv) {
+		id := e.send("hello")
+		e.firstAttempt(id)
+		e.published(id)
+		editID := e.failEdit(id, "edited")
+
+		for name, progress := range map[string]func(){
+			"delivered": func() { e.sender.markDeliveredMessageIDs([]string{id}) },
+			"sent":      func() { _ = e.sender.processSentMessage(id) },
+		} {
+			for range 300 {
+				_, err := e.sender.persistence.db.Exec(`UPDATE user_messages SET outgoing_status = ? WHERE id = ?`, common.OutgoingStatusSent, id)
+				require.NoError(e.t, err)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					progress()
+				}()
+				e.fail(editID)
+				<-done
+				require.Equal(e.t, common.OutgoingStatusExpired, e.status(id), name)
+			}
+		}
+	})
+}

@@ -125,7 +125,10 @@ type Messenger struct {
 	outputCSV bool
 	csvFile   *os.File
 
-	threadMuteMutex            sync.Mutex
+	threadMuteMutex sync.Mutex
+	// messageStatusMu serializes changes to the outgoing status of messages that
+	// depend on the state of the message and its edits.
+	messageStatusMu            sync.Mutex
 	featureFlags               common.FeatureFlags
 	shutdownTasks              []func() error
 	shouldPublishContactCode   bool
@@ -586,6 +589,9 @@ func (m *Messenger) SetupArchiveManager(amc *archivetypes.ArchiveManagerConfig) 
 }
 
 func (m *Messenger) processSentMessage(id string) error {
+	m.messageStatusMu.Lock()
+	defer m.messageStatusMu.Unlock()
+
 	rawMessage, err := m.persistence.RawMessageByID(id)
 	// If we have no raw message, we create a temporary one, so that
 	// the sent status is preserved
@@ -3989,13 +3995,8 @@ func (m *Messenger) markDeliveredMessageIDs(messageIDs []string) {
 		}
 
 		m.handleEditSent(messageID)
-		if m.hasFailedEdit(messageID) {
+		if !m.setDeliveredUnlessEditFailed(messageID) {
 			continue
-		}
-
-		err = m.UpdateMessageOutgoingStatus(messageID, common.OutgoingStatusDelivered)
-		if err != nil {
-			m.logger.Debug("Can't set message status as delivered", zap.Error(err))
 		}
 
 		//send signal to client that message status updated
@@ -4004,6 +4005,9 @@ func (m *Messenger) markDeliveredMessageIDs(messageIDs []string) {
 			if err != nil {
 				m.logger.Debug("Can't get message from database", zap.Error(err))
 				continue
+			}
+			if message.OutgoingStatus == common.OutgoingStatusExpired {
+				continue // its edit failed in the meantime
 			}
 			m.config.messengerSignalsHandler.MessageDelivered(message.LocalChatID, messageID)
 		}

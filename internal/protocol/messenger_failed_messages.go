@@ -21,6 +21,9 @@ const failedAfterAttempts = 2
 // after failedAfterAttempts if it never left the device; its retries go on. A
 // failed edit marks the message it edits. It returns the IDs to report as failed.
 func (m *Messenger) markFailedMessages(ids [][]byte) [][]byte {
+	m.messageStatusMu.Lock()
+	defer m.messageStatusMu.Unlock()
+
 	failed := make([][]byte, 0, len(ids))
 	for _, id := range ids {
 		messageID := cryptotypes.EncodeHex(id)
@@ -91,6 +94,21 @@ func (m *Messenger) hasFailedEdit(messageID string) bool {
 	return err == nil && failed
 }
 
+// setDeliveredUnlessEditFailed returns false if the message shows as failed
+// because of its edit.
+func (m *Messenger) setDeliveredUnlessEditFailed(messageID string) bool {
+	m.messageStatusMu.Lock()
+	defer m.messageStatusMu.Unlock()
+
+	if m.hasFailedEdit(messageID) {
+		return false
+	}
+	if err := m.UpdateMessageOutgoingStatus(messageID, common.OutgoingStatusDelivered); err != nil {
+		m.logger.Debug("Can't set message status as delivered", zap.Error(err))
+	}
+	return true
+}
+
 // handleEditSent updates the message whose edit was sent or confirmed.
 func (m *Messenger) handleEditSent(editID string) {
 	edited, err := m.clearFailedEdit(editID)
@@ -115,6 +133,9 @@ func (m *Messenger) handleEditSent(editID string) {
 // clearFailedEdit restores the status of the edited message once its latest
 // edit is sent. It returns that message and its status, or nil if nothing changed.
 func (m *Messenger) clearFailedEdit(editID string) (*common.Message, error) {
+	m.messageStatusMu.Lock()
+	defer m.messageStatusMu.Unlock()
+
 	raw, err := m.persistence.RawMessageByID(editID)
 	if err != nil {
 		return nil, err
