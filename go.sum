@@ -1635,8 +1635,8 @@ github.com/lightstep/lightstep-tracer-go v0.18.1/go.mod h1:jlF1pusYV4pidLvZ+XD0U
 github.com/linuxkit/virtsock v0.0.0-20201010232012-f8cee7dfc7a3/go.mod h1:3r6x7q95whyfWQpmGZTu3gk3v2YkMi05HEzl7Tf7YEo=
 github.com/logos-messaging/logos-delivery-go-bindings v0.0.0-20261127011120-eed5f6bb00d6 h1:HloDOZ87BWnHGvx16DrCMtfOU+qZLFCbjXHUOPdqfks=
 github.com/logos-messaging/logos-delivery-go-bindings v0.0.0-20261127011120-eed5f6bb00d6/go.mod h1:H87if0huRu+qrzYUUIS1N2jEox/zRN1VBizc5K/mywk=
-github.com/logos-storage/logos-storage-go-bindings v0.0.30 h1:9shX7u87WjsZKwUVzWxafpNSd/X5ii33WvYLjo5vTBs=
-github.com/logos-storage/logos-storage-go-bindings v0.0.30/go.mod h1:5NzkHakOYX0iwgJk9X6NKN3AoDIvr8JTwpnl5SWdPVg=
+github.com/logos-storage/logos-storage-go-bindings v0.0.32 h1:vFk85NOgkoHUWgPvUtX0u13vSEUYrxYlSYnx7ll/Lfo=
+github.com/logos-storage/logos-storage-go-bindings v0.0.32/go.mod h1:5NzkHakOYX0iwgJk9X6NKN3AoDIvr8JTwpnl5SWdPVg=
 github.com/lucas-clemente/quic-go v0.7.1-0.20190401152353-907071221cf9/go.mod h1:PpMmPfPKO9nKJ/psF49ESTAGQSdfXxlg1otPbEB2nOw=
 github.com/lucas-clemente/quic-go v0.18.0/go.mod h1:yXttHsSNxQi8AWijC/vLP+OJczXqzHSOcJrM5ITUlCg=
 github.com/lucas-clemente/quic-go v0.19.3/go.mod h1:ADXpNbTQjq1hIzCpB+y/k5iz4n4z4IwqoLb94Kh5Hu8=
