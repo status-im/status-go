@@ -343,6 +343,15 @@ func (b *StatusBackend) CloseAccounts() error {
 	b.multiaccountsDB = nil
 	if b.statusNode != nil {
 		b.statusNode.SetMultiaccountsDB(nil)
+		// Logout leaves a pre-login media server running, and it keeps its own
+		// reference to the database (startMediaServer hands it to media.NewServer).
+		// It is recreated by OpenAccounts with the next directory, but until then it
+		// would query a closed handle and answer account-image requests with nothing.
+		// The node is not running here, so stopping the server is safe.
+		if err := b.statusNode.StopMediaServer(); err != nil {
+			b.logger.Warn("failed to stop the media server before closing accounts",
+				zap.Error(err))
+		}
 	}
 	return db.Close()
 }
