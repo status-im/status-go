@@ -60,13 +60,22 @@ func (api *API) SetKlipyAPIKey(key string) (err error) {
 }
 
 func (api *API) GetContentWithRetry(path string) (value string, err error) {
+	return api.getContentWithRetry(path, nil)
+}
+
+func (api *API) getContentWithRetry(path string, transport *http.Transport) (value string, err error) {
 	var currentRetry = 0
 	var response *http.Response
 	for currentRetry < maxRetry {
-		transport := &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
-			ResponseHeaderTimeout: time.Second * 1,
+		if transport == nil {
+			transport = &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				ResponseHeaderTimeout: time.Second * 1,
+			}
+		} else {
+			transport = transport.Clone()
 		}
+		transport.ForceAttemptHTTP2 = true
 
 		client := http.Client{
 			Timeout:   5 * time.Second,
