@@ -1947,7 +1947,8 @@ func (m *Messenger) dispatchMessage(ctx context.Context, rawMessage common.RawMe
 		}
 
 		if crypto.IsPubKeyEqual(publicKey, &m.identity.PublicKey) && !rawMessage.SkipEncryptionLayer {
-			rawMessage.TrackSelfDelivery = rawMessage.MessageType == protobuf.ApplicationMetadataMessage_CHAT_MESSAGE
+			rawMessage.TrackSelfDelivery = rawMessage.MessageType == protobuf.ApplicationMetadataMessage_CHAT_MESSAGE ||
+				rawMessage.MessageType == protobuf.ApplicationMetadataMessage_EDIT_MESSAGE
 			rawMessage.SendPushNotification = false
 			if m.hasPairedDevices() {
 				id, err = m.sender.SendPrivate(ctx, publicKey, &rawMessage)
