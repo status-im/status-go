@@ -65,6 +65,36 @@ func HasEarlySends(store state.SyncState) (bool, error) {
 	return false, nil
 }
 
+// SendAttempts returns how often the most attempted of the given messages was sent.
+func SendAttempts(store state.SyncState, ids map[state.MessageID]struct{}) (uint64, error) {
+	states, err := store.All(math.MaxInt64)
+	if err != nil {
+		return 0, err
+	}
+	var attempts uint64
+	for _, s := range states {
+		if _, ok := ids[s.MessageID]; ok {
+			attempts = max(attempts, s.SendCount)
+		}
+	}
+	return attempts, nil
+}
+
+// RestartRetries makes the given messages due at epoch, as if they were never
+// sent, and returns the ones that are still queued.
+func RestartRetries(store state.SyncState, ids map[state.MessageID]struct{}, epoch int64) (map[state.MessageID]struct{}, error) {
+	queued := make(map[state.MessageID]struct{})
+	err := store.Map(math.MaxInt64, func(s state.State) state.State {
+		if _, ok := ids[s.MessageID]; ok {
+			queued[s.MessageID] = struct{}{}
+			s.SendCount = 0
+			s.SendEpoch = min(s.SendEpoch, epoch)
+		}
+		return s
+	})
+	return queued, err
+}
+
 func (p *peerOnlinePersistence) StateStore() state.SyncState {
 	return &peerOnlineSyncState{SyncState: p.Persistence.StateStore(), epochDuration: p.epochDuration, currentEpoch: p.currentEpoch}
 }

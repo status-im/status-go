@@ -614,6 +614,36 @@ func (r *Reliability) applyLocked(reason string) error {
 		}
 		return nil
 	}
+	return r.rebuildLocked(reason, duration)
+}
+
+// SendAttempts returns how often the most attempted of the given queued messages was sent.
+func (r *Reliability) SendAttempts(ids map[mvdsstate.MessageID]struct{}) (uint64, error) {
+	return datasync.SendAttempts(r.mvdsPersistence.StateStore(), ids)
+}
+
+// RetryNow sends the given messages again right away, or on reconnect, and
+// restarts their backoff. It returns the ones that are still queued.
+func (r *Reliability) RetryNow(ids map[mvdsstate.MessageID]struct{}) (map[mvdsstate.MessageID]struct{}, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ds := r.datasync.Load()
+	if ds == nil {
+		return nil, errNotStarted
+	}
+	// The loop is stopped first, so it doesn't race the update.
+	ds.SetSendingEnabled(false)
+	ds.Stop()
+	queued, err := datasync.RestartRetries(r.mvdsPersistence.StateStore(), ids, ds.CurrentEpoch())
+	if rebuildErr := r.rebuildLocked("RetryNow", r.desiredTickLocked()); err == nil {
+		err = rebuildErr
+	}
+	return queued, err
+}
+
+// Caller must hold r.mu.
+func (r *Reliability) rebuildLocked(reason string, duration time.Duration) error {
+	old := r.datasync.Load()
 	start := time.Now()
 	if old != nil {
 		// Stop accepting inbound packets into the (about-to-be-stopped) node

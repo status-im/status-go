@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"github.com/status-im/mvds/state"
 	"go.uber.org/zap"
 
 	"github.com/status-im/status-go/internal/crypto"
@@ -112,6 +113,43 @@ func (c *Controller) DropInstallationMessages(installation string) {
 	c.sender.DropInstallationMessages(installation)
 }
 
+// SendAttempts returns how often a reliable message was sent to the recipient
+// it was sent to the most.
+func (c *Controller) SendAttempts(messageID []byte) (uint64, error) {
+	ids, err := c.unconfirmedDataSyncIDs(messageID)
+	if err != nil {
+		return 0, err
+	}
+	return c.stack.Reliability.SendAttempts(ids)
+}
+
+// RetryNow sends a reliable message again to the recipients that didn't confirm
+// it, and restarts its backoff. It returns false if the message is no longer queued.
+func (c *Controller) RetryNow(messageID []byte) (bool, error) {
+	ids, err := c.unconfirmedDataSyncIDs(messageID)
+	if err != nil || len(ids) == 0 {
+		return false, err
+	}
+	queued, err := c.stack.Reliability.RetryNow(ids)
+	return len(queued) > 0, err
+}
+
+func (c *Controller) IsMessageConfirmed(messageID []byte) (bool, error) {
+	return c.messageConfirmationStorage.IsConfirmed(messageID)
+}
+
+func (c *Controller) unconfirmedDataSyncIDs(messageID []byte) (map[state.MessageID]struct{}, error) {
+	stored, err := c.messageConfirmationStorage.UnconfirmedDataSyncIDs(messageID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[state.MessageID]struct{}, len(stored))
+	for _, id := range stored {
+		ids[state.MessageID(id)] = struct{}{}
+	}
+	return ids, nil
+}
+
 func (c *Controller) SetReliabilityOnline(online bool) error {
 	return c.stack.Reliability.SetOnline(online)
 }
@@ -144,6 +182,9 @@ func (c *Controller) runSubscriptionsLoop() {
 
 		sentSub, sentUnsub := pubsub.Subscribe[sender.SentMessage](c.sender.Publisher(), 100)
 		defer sentUnsub()
+
+		failedSub, failedUnsub := pubsub.Subscribe[sender.FailedMessage](c.sender.Publisher(), 100)
+		defer failedUnsub()
 
 		unawareOfInstallationSub, unawareOfInstallationUnsub := pubsub.Subscribe[processor.SenderUnawareOfInstallation](c.processor.Publisher(), 100)
 		defer unawareOfInstallationUnsub()
@@ -183,6 +224,12 @@ func (c *Controller) runSubscriptionsLoop() {
 					Installations: adapters.FromEncryptionInstallations(messageSent.RecipientInstallations),
 					MessageIDs:    messageSent.MessageIDs,
 				})
+
+			case failed, ok := <-failedSub:
+				if !ok {
+					return
+				}
+				pubsub.Publish(c.publisher, events.FailedMessage{MessageIDs: failed.MessageIDs})
 
 			case unawareOfInstallation, ok := <-unawareOfInstallationSub:
 				if !ok {

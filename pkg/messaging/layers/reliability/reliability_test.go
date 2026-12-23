@@ -737,6 +737,40 @@ func TestReliabilityPausedStartRetriesFirstAttempt(t *testing.T) {
 	}
 }
 
+// RetryNow sends the queued copy again and restarts its backoff.
+func TestReliabilityRetryNow(t *testing.T) {
+	r := newTestReliability(t)
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+	t.Cleanup(r.Close)
+
+	peer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	id, err := r.WrapAndQueueMessageForDispatch(&peer.PublicKey, []byte("hello"))
+	require.NoError(t, err)
+	ids := map[mvdsstate.MessageID]struct{}{id: {}}
+
+	for range 2 {
+		select {
+		case <-dispatched:
+		case <-time.After(3 * time.Second):
+			t.Fatal("not dispatched")
+		}
+		attempts, err := r.SendAttempts(ids)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, attempts)
+
+		queued, err := r.RetryNow(ids)
+		require.NoError(t, err)
+		require.Equal(t, ids, queued)
+	}
+	require.NotNil(t, r.PeriodicSyncContext())
+
+	queued, err := r.RetryNow(map[mvdsstate.MessageID]struct{}{{1}: {}})
+	require.NoError(t, err)
+	require.Empty(t, queued)
+}
+
 func queueTestMessage(t *testing.T, r *Reliability) {
 	t.Helper()
 	peer, err := crypto.GenerateKey()

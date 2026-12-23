@@ -33,6 +33,22 @@ func (a *API) SendPrivate(ctx context.Context, params types.SendPrivateParams) e
 	return a.core.controller.Sender().SendPrivate(ctx, params)
 }
 
+// SendAttempts returns how often a reliable message was sent.
+func (a *API) SendAttempts(messageID []byte) (uint64, error) {
+	return a.core.controller.SendAttempts(messageID)
+}
+
+// RetryNow sends a queued reliable message again and restarts its backoff. It
+// returns false if the message is no longer queued.
+func (a *API) RetryNow(messageID []byte) (bool, error) {
+	return a.core.controller.RetryNow(messageID)
+}
+
+// IsMessageConfirmed reports whether a recipient confirmed a reliable message.
+func (a *API) IsMessageConfirmed(messageID []byte) (bool, error) {
+	return a.core.controller.IsMessageConfirmed(messageID)
+}
+
 func (a *API) SendPrivateHashRatchetKeys(ctx context.Context, recipients []*ecdsa.PublicKey, groupID []byte) error {
 	return a.core.controller.Sender().SendPrivateHashRatchetKeys(ctx, recipients, groupID)
 }

@@ -242,6 +242,26 @@ func (db RawMessagesPersistence) RawMessagesIDsByType(t protobuf.ApplicationMeta
 	return ids, nil
 }
 
+// UnsentRawMessagePayloads returns the payloads of a chat's unsent messages of one type, by message ID.
+func (db RawMessagesPersistence) UnsentRawMessagePayloads(chatID string, t protobuf.ApplicationMetadataMessage_Type) (map[string][]byte, error) {
+	rows, err := db.db.Query(`SELECT id, payload FROM raw_messages WHERE local_chat_id = ? AND message_type = ? AND NOT sent`, chatID, t)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	payloads := make(map[string][]byte)
+	for rows.Next() {
+		var id string
+		var payload []byte
+		if err := rows.Scan(&id, &payload); err != nil {
+			return nil, err
+		}
+		payloads[id] = payload
+	}
+	return payloads, rows.Err()
+}
+
 func (db RawMessagesPersistence) UpdateRawMessageSent(id string, sent bool) error {
 	_, err := db.db.Exec("UPDATE raw_messages SET sent = ? WHERE id = ?", sent, id)
 	return err

@@ -12,6 +12,11 @@ type ScheduledReliableSend struct {
 	ReliabilityMessageID []byte
 }
 
+// FailedMessage reports reliable messages that could not be passed to the transport.
+type FailedMessage struct {
+	MessageIDs [][]byte
+}
+
 type SentMessage struct {
 	Private                bool
 	Recipient              *ecdsa.PublicKey

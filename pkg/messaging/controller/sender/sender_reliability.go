@@ -30,6 +30,18 @@ func (s *Sender) scheduleReliableSend(recipient *ecdsa.PublicKey, message []byte
 }
 
 func (s *Sender) SendPrivateReliability(recipient *ecdsa.PublicKey, wrappedPayload []byte, messages [][]byte) error {
+	err := s.sendPrivateReliability(recipient, wrappedPayload, messages)
+	if err != nil && len(messages) != 0 {
+		ids := make([][]byte, len(messages))
+		for i, message := range messages {
+			ids[i] = messagingtypes.MessageID(&s.identity.PublicKey, message)
+		}
+		pubsub.Publish(s.publisher, FailedMessage{MessageIDs: ids})
+	}
+	return err
+}
+
+func (s *Sender) sendPrivateReliability(recipient *ecdsa.PublicKey, wrappedPayload []byte, messages [][]byte) error {
 	if crypto.IsPubKeyEqual(recipient, &s.identity.PublicKey) {
 		// Serialize this with scheduling the legacy route and its confirmation.
 		s.installationSendMu.Lock()

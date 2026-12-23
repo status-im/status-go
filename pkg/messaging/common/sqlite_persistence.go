@@ -108,6 +108,29 @@ func (p *SQLiteMessageConfirmationPersistence) MarkAsConfirmedFrom(dataSyncID, r
 	return messageID, err
 }
 
+func (p *SQLiteMessageConfirmationPersistence) UnconfirmedDataSyncIDs(messageID []byte) ([][]byte, error) {
+	rows, err := p.db.Query(`SELECT datasync_id FROM raw_message_confirmations WHERE message_id = ? AND confirmed_at = 0`, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids [][]byte
+	for rows.Next() {
+		var id []byte
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (p *SQLiteMessageConfirmationPersistence) IsConfirmed(messageID []byte) (confirmed bool, err error) {
+	err = p.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM raw_message_confirmations WHERE message_id = ? AND confirmed_at > 0)`, messageID).Scan(&confirmed)
+	return confirmed, err
+}
+
 type SQLiteHashRatchetPersistence struct {
 	db *sql.DB
 }

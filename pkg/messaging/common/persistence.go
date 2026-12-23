@@ -9,6 +9,10 @@ type MessageConfirmationPersistence interface {
 	InsertPendingConfirmation(confirmation *MessageConfirmation) error
 	MarkAsConfirmed(dataSyncID []byte, atLeastOne bool) (messageID cryptotypes.HexBytes, err error)
 	MarkAsConfirmedFrom(dataSyncID, recipient []byte) (cryptotypes.HexBytes, error)
+	// UnconfirmedDataSyncIDs returns the datasync IDs of the message's copies no recipient confirmed yet.
+	UnconfirmedDataSyncIDs(messageID []byte) ([][]byte, error)
+	// IsConfirmed reports whether at least one recipient confirmed the message.
+	IsConfirmed(messageID []byte) (bool, error)
 }
 
 type HashRatchetPersistence interface {

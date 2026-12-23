@@ -258,6 +258,19 @@ func (interceptor EnvelopeEventsInterceptor) EnvelopeSent(identifiers [][]byte) 
 				interceptor.Messenger.logger.Info("messenger failed to process sent messages", zap.Error(err))
 			}
 
+			edited, err := interceptor.Messenger.clearFailedEdit(messageID)
+			if err != nil {
+				interceptor.Messenger.logger.Error("failed to clear a failed edit", zap.Error(err))
+			} else if edited != nil {
+				if edited.OutgoingStatus == common.OutgoingStatusDelivered {
+					if handler := interceptor.Messenger.config.messengerSignalsHandler; handler != nil {
+						handler.MessageDelivered(edited.LocalChatID, edited.ID)
+					}
+				} else {
+					signalIDs = append(signalIDs, cryptotypes.FromHex(edited.ID))
+				}
+			}
+
 			message, err := interceptor.Messenger.MessageByID(messageID)
 			if err != nil {
 				interceptor.Messenger.logger.Error("failed to query message outgoing status", zap.Error(err))
@@ -281,7 +294,12 @@ func (interceptor EnvelopeEventsInterceptor) EnvelopeSent(identifiers [][]byte) 
 
 // EnvelopeExpired triggered when envelope is expired but wasn't delivered to any peer.
 func (interceptor EnvelopeEventsInterceptor) EnvelopeExpired(identifiers [][]byte, err error) {
-	//we don't track expired events in Messenger, so just redirect to handler
+	if interceptor.Messenger != nil {
+		identifiers = interceptor.Messenger.markFailedMessages(identifiers)
+		if len(identifiers) == 0 {
+			return
+		}
+	}
 	interceptor.EnvelopeEventsHandler.EnvelopeExpired(identifiers, err)
 }
 
@@ -1854,11 +1872,6 @@ func (m *Messenger) reregisterForPushNotifications() error {
 	}
 
 	return m.pushNotificationClient.Reregister(m.pushNotificationOptions())
-}
-
-// ReSendChatMessage pulls a message from the database and sends it again
-func (m *Messenger) ReSendChatMessage(ctx context.Context, messageID string) error {
-	return m.reSendRawMessage(ctx, messageID)
 }
 
 func (m *Messenger) SetLocalPairing(localPairing bool) {
