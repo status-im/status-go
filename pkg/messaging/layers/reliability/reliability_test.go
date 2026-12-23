@@ -628,30 +628,60 @@ func TestReliabilityPausedReconnectSendsHeldMessages(t *testing.T) {
 	require.Equal(t, r.datasync.Load().CurrentEpoch()+1, states[0].SendEpoch)
 }
 
-func TestReliabilityCatchUpEndsWithStateChange(t *testing.T) {
-	for name, tc := range map[string]struct {
-		change func(r *Reliability) error
-		tick   time.Duration
-	}{
-		"resumed":       {change: func(r *Reliability) error { return r.SetPaused(false) }, tick: datasync.DatasyncTicker},
-		"offline again": {change: func(r *Reliability) error { return r.SetOnline(false) }, tick: 0},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newTestReliability(t)
-			r.catchUpWindow = 500 * time.Millisecond
-			require.NoError(t, r.Start(noopDispatch))
-			t.Cleanup(r.Close)
+// Resuming ends the catch-up without rebuilding the node, which already runs at
+// the normal interval. The ended window must not stop the loop later, and
+// periodic sync must be back.
+func TestReliabilityResumeDuringCatchUp(t *testing.T) {
+	r := newTestReliability(t)
+	r.catchUpWindow = 500 * time.Millisecond
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+	t.Cleanup(r.Close)
 
-			require.NoError(t, r.SetPaused(true))
-			require.NoError(t, r.SetOnline(false))
-			queueTestMessage(t, r)
-			require.NoError(t, r.SetOnline(true))
-			require.Equal(t, datasync.DatasyncTicker, r.currentTick())
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.SetOnline(false))
+	queueTestMessage(t, r)
+	require.NoError(t, r.SetOnline(true))
+	require.Equal(t, datasync.DatasyncTicker, r.currentTick())
+	require.Nil(t, r.PeriodicSyncContext())
 
-			require.NoError(t, tc.change(r))
-			require.Never(t, func() bool { return r.currentTick() != tc.tick }, 2*r.catchUpWindow, 20*time.Millisecond)
-		})
+	require.NoError(t, r.SetPaused(false))
+	require.NotNil(t, r.PeriodicSyncContext(), "resuming must restore periodic sync")
+	select {
+	case <-dispatched:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held message was not dispatched")
 	}
+
+	time.Sleep(2 * r.catchUpWindow)
+	peer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	_, err = r.WrapAndQueueMessageForDispatch(&peer.PublicKey, []byte("after the window"))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		select {
+		case messages := <-dispatched:
+			return string(messages[0]) == "after the window"
+		default:
+			return false
+		}
+	}, 5*time.Second, 20*time.Millisecond, "the outbound loop stopped after resuming")
+}
+
+func TestReliabilityOfflineDuringCatchUp(t *testing.T) {
+	r := newTestReliability(t)
+	r.catchUpWindow = 500 * time.Millisecond
+	require.NoError(t, r.Start(noopDispatch))
+	t.Cleanup(r.Close)
+
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.SetOnline(false))
+	queueTestMessage(t, r)
+	require.NoError(t, r.SetOnline(true))
+	require.Equal(t, datasync.DatasyncTicker, r.currentTick())
+
+	require.NoError(t, r.SetOnline(false))
+	require.Never(t, func() bool { return r.currentTick() != 0 }, 2*r.catchUpWindow, 20*time.Millisecond)
 }
 
 // A message held when the previous process ended must not wait for the paused
@@ -675,6 +705,35 @@ func TestReliabilityPausedStartSendsHeldMessages(t *testing.T) {
 		require.Equal(t, [][]byte{[]byte("hello")}, messages)
 	case <-time.After(5 * time.Second):
 		t.Fatal("not dispatched after starting in the background")
+	}
+}
+
+// The same for a message already sent once: its first retry is due only ~72s
+// after that send, which is past the catch-up window.
+func TestReliabilityPausedStartRetriesFirstAttempt(t *testing.T) {
+	previous := newTestReliability(t)
+	sent := make(chan [][]byte, 8)
+	require.NoError(t, previous.Start(recordingDispatch(sent)))
+	queueTestMessage(t, previous)
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first send did not happen")
+	}
+	previous.Close()
+
+	r, err := NewReliability(previous.mvdsPersistence, previous.identity, func(string, []MissingDependency, string) error { return nil }, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(r.Close)
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+
+	select {
+	case messages := <-dispatched:
+		require.Equal(t, [][]byte{[]byte("hello")}, messages)
+	case <-time.After(defaultCatchUpWindow):
+		t.Fatal("first retry was not brought forward when starting in the background")
 	}
 }
 

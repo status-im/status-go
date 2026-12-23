@@ -433,6 +433,9 @@ func (r *Reliability) buildNode(duration time.Duration) error {
 		return err
 	}
 	ds.Init(r.mvdsDispatch, r.logger)
+	if r.catchUpTimer != nil {
+		r.bringFirstRetriesForwardLocked(ds)
+	}
 	if duration > 0 {
 		ds.Start(duration)
 	}
@@ -534,7 +537,7 @@ func (r *Reliability) SetOnline(online bool) error {
 		if r.started && r.paused {
 			r.startCatchUpLocked()
 		}
-		r.bringFirstRetriesForwardLocked()
+		r.bringFirstRetriesForwardLocked(r.datasync.Load())
 	}
 	return r.applyLocked("SetOnline")
 }
@@ -566,8 +569,8 @@ func (r *Reliability) startCatchUpLocked() {
 		if ds := r.datasync.Load(); ds != nil {
 			ds.SetSendingEnabled(false)
 			ds.Stop()
+			r.bringFirstRetriesForwardLocked(ds)
 		}
-		r.bringFirstRetriesForwardLocked()
 		_ = r.applyLocked("catch-up ended") // logs its failure
 	})
 	r.catchUpTimer = timer
@@ -582,10 +585,9 @@ func (r *Reliability) stopCatchUpLocked() {
 	}
 }
 
-// bringFirstRetriesForwardLocked runs while the offline node is idle, so no
-// outbound loop races the update. Caller must hold r.mu.
-func (r *Reliability) bringFirstRetriesForwardLocked() {
-	ds := r.datasync.Load()
+// bringFirstRetriesForwardLocked must run while ds is idle, so no outbound loop
+// races the update. Caller must hold r.mu.
+func (r *Reliability) bringFirstRetriesForwardLocked(ds *datasync.DataSync) {
 	if ds == nil {
 		return
 	}
@@ -607,6 +609,9 @@ func (r *Reliability) applyLocked(reason string) error {
 	old := r.datasync.Load()
 	duration := r.desiredTickLocked()
 	if old != nil && duration == r.tick {
+		if r.syncCancel == nil {
+			r.updateSyncContextLocked() // resumed while catching up: same interval
+		}
 		return nil
 	}
 	start := time.Now()
