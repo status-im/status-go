@@ -73,6 +73,7 @@ func forEachReliableChatWithNode(t *testing.T, state *wakutypes.ConnectionState,
 			env, err := messaging.NewTestMessagingEnvironment()
 			require.NoError(t, err)
 			require.NoError(t, env.Setup(t))
+			env.ReportSendsAsFailed()
 			if state != nil {
 				env.SetConnectionState(*state)
 			}
@@ -152,8 +153,7 @@ func (e *failedMessagesEnv) status(id string) string {
 	return message.OutgoingStatus
 }
 
-// published reports a successful publish. The test node has no peers, so its own
-// attempts always fail.
+// published reports a successful publish. The node's own reports are all failures.
 func (e *failedMessagesEnv) published(id string) {
 	EnvelopeEventsInterceptor{EnvelopeEventsHandler: e.handler, Messenger: e.sender}.EnvelopeSent([][]byte{cryptotypes.FromHex(id)})
 }

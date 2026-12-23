@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/event"
+
 	"github.com/status-im/status-go/pkg/messaging/layers/transport"
 	"github.com/status-im/status-go/pkg/messaging/waku/types"
 )
@@ -102,6 +104,12 @@ func (f *TestMessagingEnvironment) SimulateOffline() func() {
 	}
 }
 
+// ReportSendsAsFailed reports every send as failed, though recipients still get
+// it. It applies to the cores created afterwards.
+func (f *TestMessagingEnvironment) ReportSendsAsFailed() {
+	f.waku.reportSendsAsFailed = true
+}
+
 // Wraps the backend to provide ability to subscribe to post events. It embeds
 // testBackend (not just types.Waku) so that the messaging API methods that live
 // on the backend — Send / Subscribe / Unsubscribe / envelope events, i.e.
@@ -112,6 +120,7 @@ type testWakuWrapper struct {
 	connectionStateMu       sync.RWMutex
 	connectionStateOverride *types.ConnectionState
 	connStatusSubscriptions []*types.ConnStatusSubscription
+	reportSendsAsFailed     bool
 
 	// processMailserverBatchHook, when set, intercepts every store (mailserver)
 	// batch request instead of forwarding it to the underlying waku. Used by
@@ -155,6 +164,34 @@ func (tw *testWakuWrapper) Send(ctx context.Context, pubsubTopic, contentTopic s
 		}
 	}
 	return id, nil
+}
+
+func (tw *testWakuWrapper) SubscribeEnvelopeEvents(events chan<- types.EnvelopeEvent) types.Subscription {
+	if !tw.reportSendsAsFailed {
+		return tw.testBackend.SubscribeEnvelopeEvents(events)
+	}
+	source := make(chan types.EnvelopeEvent, 100)
+	sub := tw.testBackend.SubscribeEnvelopeEvents(source)
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case ev := <-source:
+				if ev.Event == types.EventEnvelopeSent {
+					ev.Event = types.EventEnvelopeExpired
+				}
+				select {
+				case events <- ev:
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	})
 }
 
 func (tw *testWakuWrapper) StoreQuery(
