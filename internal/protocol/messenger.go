@@ -867,10 +867,10 @@ func (m *Messenger) cleanTopics() error {
 func (m *Messenger) handleConnectionChange(online bool) {
 	// Update pushNotificationClient
 	if m.pushNotificationClient != nil {
-		if online {
-			m.pushNotificationClient.Online()
-		} else {
+		if !online {
 			m.pushNotificationClient.Offline()
+		} else if !m.isPaused() { // SetPaused(false) starts its loops
+			m.pushNotificationClient.Online()
 		}
 	}
 
