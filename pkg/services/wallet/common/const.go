@@ -82,6 +82,7 @@ const (
 	AbstractMainnet  uint64 = 2741
 	AbstractTestnet  uint64 = 11124
 	ZkSyncMainnet    uint64 = 324
+	ZkSyncTestnet    uint64 = 312
 	SoneiumMainnet   uint64 = 1868
 	SoneiumMinato    uint64 = 1946
 	ScrollMainnet    uint64 = 534352
@@ -120,6 +121,7 @@ var (
 		KatanaBokuto:     true,
 		InkSepolia:       true,
 		AbstractTestnet:  true,
+		ZkSyncTestnet:    true,
 		SoneiumMinato:    true,
 		RobinhoodTestnet: true,
 		BSCTestnet:       true,
@@ -146,6 +148,7 @@ func ZkSyncETHTokenAddress() common.Address {
 func AdditionalNativeTokenAddresses() map[uint64][]common.Address {
 	return map[uint64][]common.Address{
 		ZkSyncMainnet: {ZkSyncETHTokenAddress()},
+		ZkSyncTestnet: {ZkSyncETHTokenAddress()},
 	}
 }
 
@@ -194,7 +197,7 @@ func (c ChainID) IsMainnet() bool {
 		SoneiumMainnet, ScrollMainnet, RobinhoodMainnet:
 		return true
 	case EthereumHoodi, EthereumSepolia, OptimismSepolia, ArbitrumSepolia, BaseSepolia, LineaSepolia,
-		UnichainSepolia, KatanaBokuto, InkSepolia, AbstractTestnet,
+		UnichainSepolia, KatanaBokuto, InkSepolia, AbstractTestnet, ZkSyncTestnet,
 		SoneiumMinato, RobinhoodTestnet,
 		BSCTestnet:
 		return false
@@ -226,6 +229,7 @@ func AllChainIDs() []ChainID {
 		ChainID(AbstractMainnet),
 		ChainID(AbstractTestnet),
 		ChainID(ZkSyncMainnet),
+		ChainID(ZkSyncTestnet),
 		ChainID(SoneiumMainnet),
 		ChainID(SoneiumMinato),
 		ChainID(ScrollMainnet),
@@ -272,6 +276,7 @@ var AverageBlockDurationForChain = map[ChainID]time.Duration{
 	ChainID(AbstractMainnet):  time.Duration(2000) * time.Millisecond,
 	ChainID(AbstractTestnet):  time.Duration(2000) * time.Millisecond,
 	ChainID(ZkSyncMainnet):    time.Duration(2000) * time.Millisecond,
+	ChainID(ZkSyncTestnet):    time.Duration(94000) * time.Millisecond, // produced only with activity, measured in December 2026
 	ChainID(SoneiumMainnet):   time.Duration(2000) * time.Millisecond,
 	ChainID(SoneiumMinato):    time.Duration(2000) * time.Millisecond,
 	ChainID(ScrollMainnet):    time.Duration(2000) * time.Millisecond,
@@ -319,6 +324,7 @@ var ethAddressesByChainID = map[uint64]common.Address{
 	KatanaBokuto:     common.HexToAddress("0x0000000000000000000000000000000000000000"),
 	InkSepolia:       common.HexToAddress("0x0000000000000000000000000000000000000000"),
 	AbstractTestnet:  common.HexToAddress("0x0000000000000000000000000000000000000000"),
+	ZkSyncTestnet:    common.HexToAddress("0x0000000000000000000000000000000000000000"),
 	SoneiumMinato:    common.HexToAddress("0x0000000000000000000000000000000000000000"),
 	RobinhoodTestnet: common.HexToAddress("0x0000000000000000000000000000000000000000"),
 }
