@@ -9,6 +9,7 @@ import (
 )
 
 type fakeGateTimer struct {
+	delay   time.Duration
 	fire    func()
 	stopped bool
 }
@@ -28,8 +29,8 @@ func newGateHarness() *gateHarness {
 	h := &gateHarness{}
 	h.gate = newDeliveryGate(func(canDeliver bool) {
 		h.applied = append(h.applied, canDeliver)
-	}, func(_ time.Duration, fire func()) gateTimer {
-		timer := &fakeGateTimer{fire: fire}
+	}, func(delay time.Duration, fire func()) gateTimer {
+		timer := &fakeGateTimer{delay: delay, fire: fire}
 		h.timers = append(h.timers, timer)
 		return timer
 	}, zap.NewNop())
@@ -174,4 +175,50 @@ func TestDeliveryGateStaleNodeOnlineDoesNotOverruleOSOffline(t *testing.T) {
 	h.gate.setNodeOnline(true)
 
 	require.Equal(t, []bool{false}, h.applied)
+}
+
+// The OS can wrongly report no network while the node keeps its peers. A node
+// that is still connected after osOfflineGrace proves it wrong.
+func TestDeliveryGateNodeStayingConnectedOverrulesOSOffline(t *testing.T) {
+	for name, report := range map[string]func(g *deliveryGate){
+		"while running": func(g *deliveryGate) { g.setNodeOnline(true); g.setOSOffline(true) },
+		"at startup":    func(g *deliveryGate) { g.setOSOffline(true); g.start(true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newGateHarness()
+
+			report(h.gate)
+			require.Equal(t, []bool{false}, h.applied, "after a real drop the node still lists dead peers")
+			require.Len(t, h.timers, 1)
+			require.Equal(t, osOfflineGrace, h.timers[0].delay)
+
+			h.gate.setOSOffline(true)
+			h.gate.setNodeOnline(true)
+			require.Len(t, h.timers, 1, "a repeated report doesn't restart the wait")
+
+			h.timers[0].fire()
+			require.Equal(t, []bool{false, true}, h.applied)
+		})
+	}
+}
+
+func TestDeliveryGateRealDropIsNotOverruled(t *testing.T) {
+	for name, end := range map[string]func(g *deliveryGate){
+		"the node loses its peers": func(g *deliveryGate) { g.setNodeOnline(false) },
+		"the network returns":      func(g *deliveryGate) { g.setOSOffline(false); g.setOSOffline(true) },
+		"the gate stops":           func(g *deliveryGate) { g.stop() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newGateHarness()
+
+			h.gate.setNodeOnline(true)
+			h.gate.setOSOffline(true)
+			end(h.gate)
+			require.True(t, h.timers[0].stopped)
+
+			applied := len(h.applied)
+			h.timers[0].fire() // a timer that fires despite Stop must have no effect
+			require.Len(t, h.applied, applied)
+		})
+	}
 }
