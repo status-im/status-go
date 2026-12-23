@@ -378,6 +378,8 @@ func (c *Core) start() error {
 		}
 	}
 
+	c.deliveryGate.start(c.waku.ConnectionState().IsOnline())
+
 	err = c.controller.Start()
 	if err != nil {
 		return err

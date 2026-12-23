@@ -62,6 +62,28 @@ func TestDeliveryGateHoldsAfterLastingNodeDisconnect(t *testing.T) {
 	require.Equal(t, []bool{false, true}, h.applied)
 }
 
+// At startup the node has no peers yet, which is no churn to wait out: a
+// message kept from the previous session would spend its first send on nobody.
+func TestDeliveryGateHoldsFromStartUntilNodeConnects(t *testing.T) {
+	h := newGateHarness()
+
+	h.gate.start(false)
+	require.Equal(t, []bool{false}, h.applied)
+
+	h.gate.setNodeOnline(false)
+	require.Empty(t, h.timers, "already held, no grace period to wait for")
+
+	h.gate.setNodeOnline(true)
+	require.Equal(t, []bool{false, true}, h.applied)
+}
+
+func TestDeliveryGateStartsOpenWhenNodeIsConnected(t *testing.T) {
+	h := newGateHarness()
+
+	h.gate.start(true)
+	require.Empty(t, h.applied)
+}
+
 func TestDeliveryGateIgnoresShortNodeDisconnect(t *testing.T) {
 	h := newGateHarness()
 

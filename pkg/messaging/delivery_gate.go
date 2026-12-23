@@ -41,6 +41,17 @@ func newDeliveryGate(apply func(canDeliver bool), afterFunc gateAfterFunc, logge
 	return &deliveryGate{logger: logger, apply: apply, afterFunc: afterFunc, canDeliver: true}
 }
 
+// start holds messages from the beginning when the node has no peers yet, without
+// the grace period: messages kept from the previous session would otherwise
+// spend a send on nobody. Call it before the outbound loop starts.
+func (g *deliveryGate) start(nodeOnline bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.nodeOnline = nodeOnline
+	g.nodeDown = !nodeOnline
+	g.updateLocked()
+}
+
 func (g *deliveryGate) setOSOffline(offline bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
