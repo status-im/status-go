@@ -31,14 +31,21 @@ func (s *Sender) scheduleReliableSend(recipient *ecdsa.PublicKey, message []byte
 
 func (s *Sender) SendPrivateReliability(recipient *ecdsa.PublicKey, wrappedPayload []byte, messages [][]byte) error {
 	err := s.sendPrivateReliability(recipient, wrappedPayload, messages)
-	if err != nil && len(messages) != 0 {
-		ids := make([][]byte, len(messages))
-		for i, message := range messages {
-			ids[i] = messagingtypes.MessageID(&s.identity.PublicKey, message)
-		}
-		pubsub.Publish(s.publisher, FailedMessage{MessageIDs: ids})
+	if err != nil {
+		s.publishFailedMessages(messages)
 	}
 	return err
+}
+
+func (s *Sender) publishFailedMessages(messages [][]byte) {
+	if len(messages) == 0 {
+		return
+	}
+	ids := make([][]byte, len(messages))
+	for i, message := range messages {
+		ids[i] = messagingtypes.MessageID(&s.identity.PublicKey, message)
+	}
+	pubsub.Publish(s.publisher, FailedMessage{MessageIDs: ids})
 }
 
 func (s *Sender) sendPrivateReliability(recipient *ecdsa.PublicKey, wrappedPayload []byte, messages [][]byte) error {
