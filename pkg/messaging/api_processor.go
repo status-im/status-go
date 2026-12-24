@@ -71,6 +71,13 @@ func (a *API) EncryptionSubscriptions() *types.EncryptionSubscriptions {
 	return adapters.FromEncryptionSubscriptions(a.core.stack.Encryption.Subscriptions())
 }
 
+// SetInitialConnectionState gives the OS network state known before Start, so
+// that a node connecting afterwards can prove a report of no network wrong.
+// ConnectionChanged must still be called once started.
+func (a *API) SetInitialConnectionState(state connection.State) {
+	a.core.deliveryGate.setOSOffline(state.Offline)
+}
+
 func (a *API) ConnectionChanged(state connection.State) {
 	a.core.connectionChanged(state)
 }

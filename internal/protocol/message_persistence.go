@@ -4352,6 +4352,21 @@ func (db sqlitePersistence) UpdateMessageOutgoingStatus(id string, newOutgoingSt
 	return err
 }
 
+// SetMessageExpired marks a message as failed, even a delivered one: its edit can
+// fail. rawID is the raw message that failed, the message itself or its edit. It
+// returns false if that one was sent in the meantime.
+func (db sqlitePersistence) SetMessageExpired(id, rawID string) (bool, error) {
+	result, err := db.db.Exec(`
+		UPDATE user_messages SET outgoing_status = ?
+		WHERE id = ? AND NOT EXISTS (SELECT 1 FROM raw_messages WHERE id = ? AND sent)`,
+		common.OutgoingStatusExpired, id, rawID)
+	if err != nil {
+		return false, err
+	}
+	updated, err := result.RowsAffected()
+	return updated > 0, err
+}
+
 // BlockContact updates a contact, deletes all the messages and 1-to-1 chat, updates the unread messages count and returns a map with the new count
 func (db sqlitePersistence) BlockContact(contact *contacts.Contact, isDesktopFunc bool) ([]*Chat, error) {
 	var chats []*Chat

@@ -125,7 +125,10 @@ type Messenger struct {
 	outputCSV bool
 	csvFile   *os.File
 
-	threadMuteMutex            sync.Mutex
+	threadMuteMutex sync.Mutex
+	// messageStatusMu serializes changes to the outgoing status of messages. It is
+	// held until the change is signaled, so signals keep the order of the changes.
+	messageStatusMu            sync.Mutex
 	featureFlags               common.FeatureFlags
 	shutdownTasks              []func() error
 	shouldPublishContactCode   bool
@@ -250,6 +253,9 @@ func (m *Messenger) ResolvePrimaryName(mentionID string) (string, error) {
 // EnvelopeSent triggered when envelope delivered at least to 1 peer.
 func (interceptor EnvelopeEventsInterceptor) EnvelopeSent(identifiers [][]byte) {
 	if interceptor.Messenger != nil {
+		interceptor.Messenger.messageStatusMu.Lock()
+		defer interceptor.Messenger.messageStatusMu.Unlock()
+
 		signalIDs := make([][]byte, 0, len(identifiers))
 		for _, identifierBytes := range identifiers {
 			messageID := cryptotypes.EncodeHex(identifierBytes)
@@ -258,13 +264,16 @@ func (interceptor EnvelopeEventsInterceptor) EnvelopeSent(identifiers [][]byte) 
 				interceptor.Messenger.logger.Info("messenger failed to process sent messages", zap.Error(err))
 			}
 
+			interceptor.Messenger.handleEditSent(messageID)
+
 			message, err := interceptor.Messenger.MessageByID(messageID)
 			if err != nil {
 				interceptor.Messenger.logger.Error("failed to query message outgoing status", zap.Error(err))
 				continue
 			}
-			if message.OutgoingStatus == common.OutgoingStatusDelivered {
-				// We don't want to send the signal if the message was already marked as delivered
+			if message.OutgoingStatus == common.OutgoingStatusDelivered || message.OutgoingStatus == common.OutgoingStatusExpired {
+				// We don't want to send the signal if the message was already marked as delivered,
+				// or while its edit is failed
 				continue
 			}
 			signalIDs = append(signalIDs, identifierBytes)
@@ -281,7 +290,10 @@ func (interceptor EnvelopeEventsInterceptor) EnvelopeSent(identifiers [][]byte) 
 
 // EnvelopeExpired triggered when envelope is expired but wasn't delivered to any peer.
 func (interceptor EnvelopeEventsInterceptor) EnvelopeExpired(identifiers [][]byte, err error) {
-	//we don't track expired events in Messenger, so just redirect to handler
+	if interceptor.Messenger != nil {
+		interceptor.Messenger.reportFailedMessages(identifiers, err, interceptor.EnvelopeEventsHandler)
+		return
+	}
 	interceptor.EnvelopeEventsHandler.EnvelopeExpired(identifiers, err)
 }
 
@@ -577,6 +589,7 @@ func (m *Messenger) SetupArchiveManager(amc *archivetypes.ArchiveManagerConfig) 
 	m.archiveManager = archive.NewArchiveManager(amc)
 }
 
+// Caller must hold m.messageStatusMu.
 func (m *Messenger) processSentMessage(id string) error {
 	rawMessage, err := m.persistence.RawMessageByID(id)
 	// If we have no raw message, we create a temporary one, so that
@@ -597,12 +610,10 @@ func (m *Messenger) processSentMessage(id string) error {
 		return errors.Wrapf(err, "Can't save raw message marked as sent")
 	}
 
-	err = m.UpdateMessageOutgoingStatus(id, common.OutgoingStatusSent)
-	if err != nil {
-		return err
+	if m.hasFailedEdit(id) {
+		return nil
 	}
-
-	return nil
+	return m.UpdateMessageOutgoingStatus(id, common.OutgoingStatusSent)
 }
 
 func (m *Messenger) SetPaused(paused bool) {
@@ -867,10 +878,10 @@ func (m *Messenger) cleanTopics() error {
 func (m *Messenger) handleConnectionChange(online bool) {
 	// Update pushNotificationClient
 	if m.pushNotificationClient != nil {
-		if online {
-			m.pushNotificationClient.Online()
-		} else {
+		if !online {
 			m.pushNotificationClient.Offline()
+		} else if !m.isPaused() { // SetPaused(false) starts its loops
+			m.pushNotificationClient.Online()
 		}
 	}
 
@@ -1856,11 +1867,6 @@ func (m *Messenger) reregisterForPushNotifications() error {
 	return m.pushNotificationClient.Reregister(m.pushNotificationOptions())
 }
 
-// ReSendChatMessage pulls a message from the database and sends it again
-func (m *Messenger) ReSendChatMessage(ctx context.Context, messageID string) error {
-	return m.reSendRawMessage(ctx, messageID)
-}
-
 func (m *Messenger) SetLocalPairing(localPairing bool) {
 	m.localPairing = localPairing
 }
@@ -1946,7 +1952,8 @@ func (m *Messenger) dispatchMessage(ctx context.Context, rawMessage common.RawMe
 		}
 
 		if crypto.IsPubKeyEqual(publicKey, &m.identity.PublicKey) && !rawMessage.SkipEncryptionLayer {
-			rawMessage.TrackSelfDelivery = rawMessage.MessageType == protobuf.ApplicationMetadataMessage_CHAT_MESSAGE
+			rawMessage.TrackSelfDelivery = rawMessage.MessageType == protobuf.ApplicationMetadataMessage_CHAT_MESSAGE ||
+				rawMessage.MessageType == protobuf.ApplicationMetadataMessage_EDIT_MESSAGE
 			rawMessage.SendPushNotification = false
 			if m.hasPairedDevices() {
 				id, err = m.sender.SendPrivate(ctx, publicKey, &rawMessage)
@@ -3978,27 +3985,40 @@ func (m *Messenger) markDeliveredMessages(acks []cryptotypes.HexBytes) {
 
 func (m *Messenger) markDeliveredMessageIDs(messageIDs []string) {
 	for _, messageID := range messageIDs {
-		m.logger.Debug("marking outgoing message delivered", zap.String("messageID", messageID))
+		m.markDeliveredMessage(messageID)
+	}
+}
 
-		err := m.UpdateMessageOutgoingStatus(messageID, common.OutgoingStatusDelivered)
+func (m *Messenger) markDeliveredMessage(messageID string) {
+	m.messageStatusMu.Lock()
+	defer m.messageStatusMu.Unlock()
+
+	m.logger.Debug("marking outgoing message delivered", zap.String("messageID", messageID))
+
+	// First, so that a failed send can't mark the message as failed anymore.
+	err := m.UpdateRawMessageSent(messageID, true)
+	if err != nil {
+		m.logger.Debug("can't set raw message as sent", zap.Error(err))
+	}
+
+	m.handleEditSent(messageID)
+	if m.hasFailedEdit(messageID) {
+		return
+	}
+
+	err = m.UpdateMessageOutgoingStatus(messageID, common.OutgoingStatusDelivered)
+	if err != nil {
+		m.logger.Debug("Can't set message status as delivered", zap.Error(err))
+	}
+
+	//send signal to client that message status updated
+	if m.config.messengerSignalsHandler != nil {
+		message, err := m.persistence.MessageByID(messageID)
 		if err != nil {
-			m.logger.Debug("Can't set message status as delivered", zap.Error(err))
+			m.logger.Debug("Can't get message from database", zap.Error(err))
+			return
 		}
-
-		err = m.UpdateRawMessageSent(messageID, true)
-		if err != nil {
-			m.logger.Debug("can't set raw message as sent", zap.Error(err))
-		}
-
-		//send signal to client that message status updated
-		if m.config.messengerSignalsHandler != nil {
-			message, err := m.persistence.MessageByID(messageID)
-			if err != nil {
-				m.logger.Debug("Can't get message from database", zap.Error(err))
-				continue
-			}
-			m.config.messengerSignalsHandler.MessageDelivered(message.LocalChatID, messageID)
-		}
+		m.config.messengerSignalsHandler.MessageDelivered(message.LocalChatID, messageID)
 	}
 }
 

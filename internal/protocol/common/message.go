@@ -90,6 +90,7 @@ const (
 	OutgoingStatusSending   = "sending"
 	OutgoingStatusSent      = "sent"
 	OutgoingStatusDelivered = "delivered"
+	OutgoingStatusExpired   = "expired" // shown as failed
 )
 
 type Messages []*Message

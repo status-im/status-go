@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/status-im/status-go/internal/pausable"
+	"github.com/status-im/status-go/pkg/messaging/waku/types"
 )
 
 func TestBootstrapRecoveryBackoff(t *testing.T) {
@@ -129,6 +130,48 @@ func TestLightClientRecoversWithoutNetworkChange(t *testing.T) {
 			concurrentDiscoveries.Wait()
 		})
 	}
+}
+
+// A peer that connects while the app is in the background must be reported:
+// messages held while offline wait for it.
+func TestConnectionStateFollowsPeersWhilePaused(t *testing.T) {
+	remote, err := node.New(
+		node.WithHostAddress(&net.TCPAddr{IP: net.ParseIP("127.0.0.1")}),
+		node.WithClusterID(16),
+		node.WithShards([]uint16{32}),
+	)
+	require.NoError(t, err)
+	require.NoError(t, remote.Start(context.Background()))
+	t.Cleanup(remote.Stop)
+
+	w, err := New(nil, &Config{Host: "127.0.0.1", ClusterID: 16, Mode: ModeEdge}, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, w.Start())
+	t.Cleanup(func() { require.NoError(t, w.Stop()) })
+	require.Equal(t, types.ConnectionStateDisconnected, w.ConnectionState())
+
+	sub, err := w.SubscribeToConnStatusChanges()
+	require.NoError(t, err)
+	t.Cleanup(sub.Unsubscribe)
+	waitForStatus := func(online bool) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			select {
+			case status := <-sub.C:
+				return status.IsOnline == online
+			default:
+				return false
+			}
+		}, 5*time.Second, 10*time.Millisecond)
+		require.Equal(t, online, w.ConnectionState().IsOnline())
+	}
+
+	require.NoError(t, w.Pause())
+	require.NoError(t, w.node.DialPeerWithMultiAddress(context.Background(), remote.ListenAddresses()[0]))
+	waitForStatus(true)
+
+	w.node.DisconnectAllPeers()
+	waitForStatus(false)
 }
 
 type failingDNSResolver struct {

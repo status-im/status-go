@@ -61,7 +61,12 @@ func (s *Sender) scheduleInstallationSend(params types.SendPrivateParams, messag
 	return nil
 }
 
-func (s *Sender) SendInstallationReliability(peer state.PeerID, payload []byte, messages [][]byte) error {
+func (s *Sender) SendInstallationReliability(peer state.PeerID, payload []byte, messages [][]byte) (err error) {
+	defer func() {
+		if err != nil {
+			s.publishFailedMessages(messages)
+		}
+	}()
 	s.installationSendMu.Lock()
 	defer s.installationSendMu.Unlock()
 

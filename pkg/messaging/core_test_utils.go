@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/event"
+
 	"github.com/status-im/status-go/pkg/messaging/layers/transport"
 	"github.com/status-im/status-go/pkg/messaging/waku/types"
 )
@@ -84,11 +86,28 @@ func (f *TestMessagingEnvironment) SetConnectionState(state types.ConnectionStat
 	f.waku.connectionStateOverride = &state
 }
 
+// ReportConnectionState sets the state and notifies the cores, as the node does
+// when it gains or loses its peers.
+func (f *TestMessagingEnvironment) ReportConnectionState(state types.ConnectionState) {
+	f.SetConnectionState(state)
+	f.waku.connectionStateMu.RLock()
+	defer f.waku.connectionStateMu.RUnlock()
+	for _, sub := range f.waku.connStatusSubscriptions {
+		sub.Send(types.ConnStatus{IsOnline: state.IsOnline(), State: state})
+	}
+}
+
 func (f *TestMessagingEnvironment) SimulateOffline() func() {
 	f.waku.SkipPublishToTopic(true)
 	return func() {
 		f.waku.SkipPublishToTopic(false)
 	}
+}
+
+// ReportSendsAsFailed reports every send as failed, though recipients still get
+// it. It applies to the cores created afterwards.
+func (f *TestMessagingEnvironment) ReportSendsAsFailed() {
+	f.waku.reportSendsAsFailed = true
 }
 
 // Wraps the backend to provide ability to subscribe to post events. It embeds
@@ -100,6 +119,8 @@ type testWakuWrapper struct {
 	postSubscriptions       []chan *PostMessageSubscription
 	connectionStateMu       sync.RWMutex
 	connectionStateOverride *types.ConnectionState
+	connStatusSubscriptions []*types.ConnStatusSubscription
+	reportSendsAsFailed     bool
 
 	// processMailserverBatchHook, when set, intercepts every store (mailserver)
 	// batch request instead of forwarding it to the underlying waku. Used by
@@ -114,6 +135,17 @@ func (tw *testWakuWrapper) ConnectionState() types.ConnectionState {
 		return *tw.connectionStateOverride
 	}
 	return tw.testBackend.ConnectionState()
+}
+
+func (tw *testWakuWrapper) SubscribeToConnStatusChanges() (*types.ConnStatusSubscription, error) {
+	sub, err := tw.testBackend.SubscribeToConnStatusChanges()
+	if err != nil {
+		return nil, err
+	}
+	tw.connectionStateMu.Lock()
+	defer tw.connectionStateMu.Unlock()
+	tw.connStatusSubscriptions = append(tw.connStatusSubscriptions, sub)
+	return sub, nil
 }
 
 // Send overrides the backend's Send to fan out post events to any subscribers
@@ -132,6 +164,34 @@ func (tw *testWakuWrapper) Send(ctx context.Context, pubsubTopic, contentTopic s
 		}
 	}
 	return id, nil
+}
+
+func (tw *testWakuWrapper) SubscribeEnvelopeEvents(events chan<- types.EnvelopeEvent) types.Subscription {
+	if !tw.reportSendsAsFailed {
+		return tw.testBackend.SubscribeEnvelopeEvents(events)
+	}
+	source := make(chan types.EnvelopeEvent, 100)
+	sub := tw.testBackend.SubscribeEnvelopeEvents(source)
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case ev := <-source:
+				if ev.Event == types.EventEnvelopeSent {
+					ev.Event = types.EventEnvelopeExpired
+				}
+				select {
+				case events <- ev:
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	})
 }
 
 func (tw *testWakuWrapper) StoreQuery(

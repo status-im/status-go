@@ -177,6 +177,8 @@ func (m *Messenger) reSendRawMessage(ctx context.Context, messageID string) erro
 		Recipients:  message.Recipients,
 		ResendType:  message.ResendType,
 		SendCount:   message.SendCount,
+
+		SkipGroupMessageWrap: message.SkipGroupMessageWrap,
 	})
 	return err
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/status-im/status-go/internal/crypto"
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/protocol/common"
+	"github.com/status-im/status-go/internal/protocol/protobuf"
 	"github.com/status-im/status-go/internal/protocol/requests"
 	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability"
@@ -229,6 +230,15 @@ func (s *MessengerSyncBookmarkSuite) TestPairedInstallationsRetryIndependently()
 		return false
 	}, "online installation did not receive self-chat edit")
 	s.Require().NoError(err)
+	// Its confirmation is tracked too, or a failed edit would never recover.
+	edits, err := origin.RawMessagesIDsByType(protobuf.ApplicationMetadataMessage_EDIT_MESSAGE)
+	s.Require().NoError(err)
+	s.Require().Len(edits, 1)
+	s.Require().Eventually(func() bool {
+		_, _ = origin.RetrieveAll()
+		confirmed, err := origin.messaging.IsMessageConfirmed(cryptotypes.FromHex(edits[0]))
+		return err == nil && confirmed
+	}, 10*time.Second, 100*time.Millisecond)
 
 	_, err = origin.DeleteMessageAndSend(ctx, id)
 	s.Require().NoError(err)

@@ -242,6 +242,25 @@ func (db RawMessagesPersistence) RawMessagesIDsByType(t protobuf.ApplicationMeta
 	return ids, nil
 }
 
+// RawMessagesByChat returns a chat's raw messages of one type, with only the ID, payload and sent state.
+func (db RawMessagesPersistence) RawMessagesByChat(chatID string, t protobuf.ApplicationMetadataMessage_Type) ([]*RawMessage, error) {
+	rows, err := db.db.Query(`SELECT id, payload, sent FROM raw_messages WHERE local_chat_id = ? AND message_type = ?`, chatID, t)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var messages []*RawMessage
+	for rows.Next() {
+		message := &RawMessage{}
+		if err := rows.Scan(&message.ID, &message.Payload, &message.Sent); err != nil {
+			return nil, err
+		}
+		messages = append(messages, message)
+	}
+	return messages, rows.Err()
+}
+
 func (db RawMessagesPersistence) UpdateRawMessageSent(id string, sent bool) error {
 	_, err := db.db.Exec("UPDATE raw_messages SET sent = ? WHERE id = ?", sent, id)
 	return err

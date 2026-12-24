@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/internal/testutils"
+	"github.com/status-im/status-go/pkg/messaging/layers/reliability/datasync"
 	"github.com/status-im/status-go/pkg/messaging/layers/reliability/protobuf"
 )
 
@@ -36,7 +38,7 @@ func TestPeriodicSyncLifecycle(t *testing.T) {
 	require.NoError(t, r.SetPaused(false))
 	active = r.PeriodicSyncContext()
 	require.NotNil(t, active)
-	r.Stop()
+	r.Close()
 	require.ErrorIs(t, active.Err(), context.Canceled)
 	require.Nil(t, r.PeriodicSyncContext())
 	require.NoError(t, r.Start(noopDispatch))
@@ -220,7 +222,7 @@ func TestReliabilityStartFailsWhenSDSRebuildFails(t *testing.T) {
 func TestReliabilityPauseResume(t *testing.T) {
 	r := newTestReliability(t)
 	require.NoError(t, r.Start(noopDispatch))
-	t.Cleanup(r.Stop)
+	t.Cleanup(r.Close)
 
 	require.True(t, r.Started())
 	require.Less(t, r.currentTick(), time.Second, "running node should tick frequently")
@@ -240,7 +242,7 @@ func TestReliabilityPauseResume(t *testing.T) {
 	require.True(t, r.Started())
 	require.Less(t, r.currentTick(), time.Second)
 
-	r.Stop()
+	r.Close()
 	require.False(t, r.Started())
 }
 
@@ -253,7 +255,7 @@ func TestReliabilitySetPausedBeforeStart(t *testing.T) {
 
 	// Start while paused → the node is built with the paused interval.
 	require.NoError(t, r.Start(noopDispatch))
-	t.Cleanup(r.Stop)
+	t.Cleanup(r.Close)
 	require.True(t, r.Started())
 	require.Equal(t, pausedDuration, r.currentTick())
 
@@ -262,10 +264,10 @@ func TestReliabilitySetPausedBeforeStart(t *testing.T) {
 	require.Less(t, r.currentTick(), time.Second)
 }
 
-// Going offline (Stop) must not discard SDS state: its bloom filter and causal
+// Going offline must not discard SDS state: its bloom filter and causal
 // history are what detect messages missed while offline. Pausing must not
 // either, since the app is merely backgrounded.
-func TestReliabilityStopAndPauseKeepSDS(t *testing.T) {
+func TestReliabilityOfflineAndPauseKeepSDS(t *testing.T) {
 	r := newTestReliability(t)
 	require.NoError(t, r.Start(noopDispatch))
 	t.Cleanup(r.Close)
@@ -280,10 +282,9 @@ func TestReliabilityStopAndPauseKeepSDS(t *testing.T) {
 	require.NoError(t, r.SetPaused(false))
 
 	// Offline → online.
-	r.Stop()
-	require.False(t, r.Started())
+	require.NoError(t, r.SetOnline(false))
 	require.NotNil(t, r.sdsManager, "going offline must keep SDS alive")
-	require.NoError(t, r.Start(noopDispatch))
+	require.NoError(t, r.SetOnline(true))
 
 	unwrapped, err := r.UnwrapPayloadFromSDS(wrapped)
 	require.NoError(t, err)
@@ -374,7 +375,7 @@ func TestReliabilityBuildNodeFailureLeavesNoZombie(t *testing.T) {
 	persistence := &epochFailsOnNthBuild{Persistence: newTestPersistence(t), n: 2}
 	r, err := NewReliability(persistence, key, func(string, []MissingDependency, string) error { return nil }, zap.NewNop())
 	require.NoError(t, err)
-	t.Cleanup(r.Stop)
+	t.Cleanup(r.Close)
 
 	require.NoError(t, r.Start(noopDispatch))
 	require.True(t, r.Started())
@@ -391,13 +392,62 @@ func TestReliabilityBuildNodeFailureLeavesNoZombie(t *testing.T) {
 	require.True(t, r.Started())
 }
 
+// Nothing calls Start again after startup, so the next state change has to
+// bring back a node whose rebuild failed.
+func TestReliabilityFailedRebuildRecoversOnNextChange(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fail, recover func(*Reliability) error
+		tick          time.Duration
+	}{
+		"failed going offline": {
+			fail:    func(r *Reliability) error { return r.SetOnline(false) },
+			recover: func(r *Reliability) error { return r.SetOnline(true) },
+			tick:    datasync.DatasyncTicker,
+		},
+		"failed pausing": {
+			fail:    func(r *Reliability) error { return r.SetPaused(true) },
+			recover: func(r *Reliability) error { return r.SetOnline(false) },
+			tick:    0,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key, err := crypto.GenerateKey()
+			require.NoError(t, err)
+			persistence := &epochFailsOnNthBuild{Persistence: newTestPersistence(t), n: 2}
+			r, err := NewReliability(persistence, key, func(string, []MissingDependency, string) error { return nil }, zap.NewNop())
+			require.NoError(t, err)
+			t.Cleanup(r.Close)
+			require.NoError(t, r.Start(noopDispatch))
+
+			require.Error(t, tc.fail(r))
+			require.False(t, r.Started())
+
+			require.NoError(t, tc.recover(r))
+			require.True(t, r.Started())
+			require.Equal(t, tc.tick, r.currentTick())
+		})
+	}
+}
+
+func TestReliabilityStateChangesDoNotStartStoppedNode(t *testing.T) {
+	r := newTestReliability(t)
+	require.NoError(t, r.SetOnline(false))
+	require.False(t, r.Started(), "not started yet")
+	require.NoError(t, r.Start(noopDispatch))
+
+	r.Close()
+	require.NoError(t, r.SetOnline(true))
+	require.NoError(t, r.SetPaused(true))
+	require.False(t, r.Started(), "closed")
+}
+
 // TestReliabilityConcurrent stresses the lifecycle ops against concurrent
 // readers (Started / currentTick); run the package with -race to exercise the
 // lifecycle locking around concurrent state checks.
 func TestReliabilityConcurrent(t *testing.T) {
 	r := newTestReliability(t)
 	require.NoError(t, r.Start(noopDispatch))
-	t.Cleanup(r.Stop)
+	t.Cleanup(r.Close)
 
 	done := make(chan struct{})
 	go func() {
@@ -451,4 +501,281 @@ func TestReliabilityCloseWaitsForInFlightSDSOps(t *testing.T) {
 	}
 
 	require.Nil(t, r.sdsManager)
+}
+
+func recordingDispatch(dispatched chan<- [][]byte) MessageDispatcher {
+	return func(_ *ecdsa.PublicKey, _ []byte, messages [][]byte) error {
+		dispatched <- messages
+		return nil
+	}
+}
+
+// A message sent while offline must be queued, not lost, and go out once the
+// connection is back.
+func TestReliabilityOfflineQueuesUntilOnline(t *testing.T) {
+	r := newTestReliability(t)
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+	t.Cleanup(r.Close)
+
+	require.NoError(t, r.SetOnline(false))
+
+	peer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	_, err = r.WrapAndQueueMessageForDispatch(&peer.PublicKey, []byte("hello"))
+	require.NoError(t, err)
+
+	select {
+	case <-dispatched:
+		t.Fatal("dispatched while offline")
+	case <-time.After(5 * datasync.DatasyncTicker):
+	}
+
+	require.NoError(t, r.SetOnline(true))
+
+	select {
+	case messages := <-dispatched:
+		require.Equal(t, [][]byte{[]byte("hello")}, messages)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not dispatched after coming back online")
+	}
+}
+
+// Connectivity and pausing are independent: a reconnect while backgrounded
+// must keep the paused interval, and resuming while offline must not start
+// the outbound loop.
+func TestReliabilityPausedSurvivesReconnect(t *testing.T) {
+	r := newTestReliability(t)
+	require.NoError(t, r.Start(noopDispatch))
+	t.Cleanup(r.Close)
+
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.SetOnline(false))
+	require.NoError(t, r.SetOnline(true))
+	require.Equal(t, pausedDuration, r.currentTick())
+	require.Nil(t, r.PeriodicSyncContext())
+
+	require.NoError(t, r.SetOnline(false))
+	require.NoError(t, r.SetPaused(false))
+	require.Zero(t, r.currentTick(), "resuming while offline must not start the outbound loop")
+	require.Nil(t, r.PeriodicSyncContext())
+
+	require.NoError(t, r.SetOnline(true))
+	require.Equal(t, datasync.DatasyncTicker, r.currentTick())
+	require.NotNil(t, r.PeriodicSyncContext())
+}
+
+// A message whose first send went out just before the connection dropped
+// waits ~72s for its first retry. Coming back online brings that retry
+// forward instead.
+func TestReliabilityReconnectRetriesFirstAttemptPromptly(t *testing.T) {
+	r := newTestReliability(t)
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+	t.Cleanup(r.Close)
+
+	peer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	_, err = r.WrapAndQueueMessageForDispatch(&peer.PublicKey, []byte("hello"))
+	require.NoError(t, err)
+
+	select {
+	case <-dispatched:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first send did not happen")
+	}
+
+	require.NoError(t, r.SetOnline(false))
+	require.NoError(t, r.SetOnline(true))
+
+	select {
+	case messages := <-dispatched:
+		require.Equal(t, [][]byte{[]byte("hello")}, messages)
+	case <-time.After(10 * time.Second):
+		t.Fatal("first retry was not brought forward on reconnect")
+	}
+}
+
+// A message sent offline must not wait for the paused interval when the
+// connection comes back in the background. The interval is only lifted for the
+// catch-up window, and an unacknowledged message then gets an early retry
+// instead of one ~240 paused intervals away.
+func TestReliabilityPausedReconnectSendsHeldMessages(t *testing.T) {
+	r := newTestReliability(t)
+	r.catchUpWindow = 2 * time.Second
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+	t.Cleanup(r.Close)
+
+	require.NoError(t, r.SetOnline(false))
+	queueTestMessage(t, r)
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.SetOnline(true))
+	require.Nil(t, r.PeriodicSyncContext(), "catching up must not resume periodic sync")
+
+	select {
+	case messages := <-dispatched:
+		require.Equal(t, [][]byte{[]byte("hello")}, messages)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not dispatched after reconnecting in the background")
+	}
+
+	require.Eventually(t, func() bool { return r.currentTick() == pausedDuration }, 5*time.Second, 20*time.Millisecond)
+	states, err := r.mvdsPersistence.StateStore().All(math.MaxInt64)
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	require.EqualValues(t, 1, states[0].SendCount)
+	require.Equal(t, r.datasync.Load().CurrentEpoch()+1, states[0].SendEpoch)
+}
+
+// Resuming ends the catch-up without rebuilding the node, which already runs at
+// the normal interval. The ended window must not stop the loop later, and
+// periodic sync must be back.
+func TestReliabilityResumeDuringCatchUp(t *testing.T) {
+	r := newTestReliability(t)
+	r.catchUpWindow = 500 * time.Millisecond
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+	t.Cleanup(r.Close)
+
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.SetOnline(false))
+	queueTestMessage(t, r)
+	require.NoError(t, r.SetOnline(true))
+	require.Equal(t, datasync.DatasyncTicker, r.currentTick())
+	require.Nil(t, r.PeriodicSyncContext())
+
+	require.NoError(t, r.SetPaused(false))
+	require.NotNil(t, r.PeriodicSyncContext(), "resuming must restore periodic sync")
+	select {
+	case <-dispatched:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held message was not dispatched")
+	}
+
+	time.Sleep(2 * r.catchUpWindow)
+	peer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	_, err = r.WrapAndQueueMessageForDispatch(&peer.PublicKey, []byte("after the window"))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		select {
+		case messages := <-dispatched:
+			return string(messages[0]) == "after the window"
+		default:
+			return false
+		}
+	}, 5*time.Second, 20*time.Millisecond, "the outbound loop stopped after resuming")
+}
+
+func TestReliabilityOfflineDuringCatchUp(t *testing.T) {
+	r := newTestReliability(t)
+	r.catchUpWindow = 500 * time.Millisecond
+	require.NoError(t, r.Start(noopDispatch))
+	t.Cleanup(r.Close)
+
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.SetOnline(false))
+	queueTestMessage(t, r)
+	require.NoError(t, r.SetOnline(true))
+	require.Equal(t, datasync.DatasyncTicker, r.currentTick())
+
+	require.NoError(t, r.SetOnline(false))
+	require.Never(t, func() bool { return r.currentTick() != 0 }, 2*r.catchUpWindow, 20*time.Millisecond)
+}
+
+// A message held when the previous process ended must not wait for the paused
+// interval either when messaging starts in the background.
+func TestReliabilityPausedStartSendsHeldMessages(t *testing.T) {
+	previous := newTestReliability(t)
+	require.NoError(t, previous.Start(noopDispatch))
+	require.NoError(t, previous.SetOnline(false))
+	queueTestMessage(t, previous)
+	previous.Close()
+
+	r, err := NewReliability(previous.mvdsPersistence, previous.identity, func(string, []MissingDependency, string) error { return nil }, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(r.Close)
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+
+	select {
+	case messages := <-dispatched:
+		require.Equal(t, [][]byte{[]byte("hello")}, messages)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not dispatched after starting in the background")
+	}
+}
+
+// The same for a message already sent once: its first retry is due only ~72s
+// after that send, which is past the catch-up window.
+func TestReliabilityPausedStartRetriesFirstAttempt(t *testing.T) {
+	previous := newTestReliability(t)
+	sent := make(chan [][]byte, 8)
+	require.NoError(t, previous.Start(recordingDispatch(sent)))
+	queueTestMessage(t, previous)
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first send did not happen")
+	}
+	previous.Close()
+
+	r, err := NewReliability(previous.mvdsPersistence, previous.identity, func(string, []MissingDependency, string) error { return nil }, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(r.Close)
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.SetPaused(true))
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+
+	select {
+	case messages := <-dispatched:
+		require.Equal(t, [][]byte{[]byte("hello")}, messages)
+	case <-time.After(defaultCatchUpWindow):
+		t.Fatal("first retry was not brought forward when starting in the background")
+	}
+}
+
+// RetryNow sends the queued copy again and restarts its backoff.
+func TestReliabilityRetryNow(t *testing.T) {
+	r := newTestReliability(t)
+	dispatched := make(chan [][]byte, 8)
+	require.NoError(t, r.Start(recordingDispatch(dispatched)))
+	t.Cleanup(r.Close)
+
+	peer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	id, err := r.WrapAndQueueMessageForDispatch(&peer.PublicKey, []byte("hello"))
+	require.NoError(t, err)
+	ids := map[mvdsstate.MessageID]struct{}{id: {}}
+
+	for range 2 {
+		select {
+		case <-dispatched:
+		case <-time.After(3 * time.Second):
+			t.Fatal("not dispatched")
+		}
+		states, err := r.mvdsPersistence.StateStore().All(math.MaxInt64)
+		require.NoError(t, err)
+		require.Len(t, states, 1)
+		require.EqualValues(t, 1, states[0].SendCount)
+
+		queued, err := r.RetryNow(ids)
+		require.NoError(t, err)
+		require.Equal(t, ids, queued)
+	}
+	require.NotNil(t, r.PeriodicSyncContext())
+
+	queued, err := r.RetryNow(map[mvdsstate.MessageID]struct{}{{1}: {}})
+	require.NoError(t, err)
+	require.Empty(t, queued)
+}
+
+func queueTestMessage(t *testing.T, r *Reliability) {
+	t.Helper()
+	peer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	_, err = r.WrapAndQueueMessageForDispatch(&peer.PublicKey, []byte("hello"))
+	require.NoError(t, err)
 }
