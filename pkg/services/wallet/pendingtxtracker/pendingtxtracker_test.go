@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/ethereum/go-ethereum/event"
 
 	"github.com/status-im/status-go/internal/db/walletdb"
+	"github.com/status-im/status-go/internal/rpc"
 	"github.com/status-im/status-go/internal/testutils"
 	"github.com/status-im/status-go/pkg/services/wallet/pendingtxtracker"
 	mock_pendingtxtracker "github.com/status-im/status-go/pkg/services/wallet/pendingtxtracker/mock"
@@ -182,6 +185,39 @@ func TestPendingTxTracker_ValidateConfirmedWithFailedStatus(t *testing.T) {
 	require.Equal(t, 0, len(res))
 
 	sub.Unsubscribe()
+}
+
+// A transaction on a network that was removed can't be checked anymore: it must
+// not keep the tracker running, nor stop the checks of the other networks.
+func TestPendingTxTracker_SkipsRemovedNetwork(t *testing.T) {
+	checkInterval := 10 * time.Millisecond
+	state := setupTestTransactionDB(t, &checkInterval)
+	defer state.close()
+
+	removedChainID, chainID := common.ChainID(300), common.ChainID(777)
+	removed := pendingtxtracker.GenerateTestPendingTransactions(0, 1, uint64(removedChainID))[0]
+	tx := pendingtxtracker.GenerateTestPendingTransactions(1, 1, uint64(chainID))[0]
+
+	state.txStatusFetcher.EXPECT().FetchTxStatus(gomock.Any(), removedChainID, gomock.Any()).
+		Return(nil, fmt.Errorf("%w: %d", rpc.ErrNetworkNotFound, removedChainID)).AnyTimes()
+	// The other network's transaction is confirmed at the third check only
+	stillPending := state.txStatusFetcher.EXPECT().FetchTxStatus(gomock.Any(), chainID, gomock.Any()).
+		Return(nil, nil).Times(2)
+	state.txStatusFetcher.EXPECT().FetchTxStatus(gomock.Any(), chainID, gomock.Any()).
+		Return([]pendingtxtracker.TxStatusRes{{Status: ac.Success, Hash: tx.Hash}}, nil).After(stillPending)
+
+	require.NoError(t, state.pendingTxTracker.StoreAndTrackPendingTxs([]*pendingtxtracker.PendingTransaction{removed, tx}))
+
+	stopped := func() bool { return !state.pendingTxTracker.IsRunning() }
+	if !assert.Eventually(t, stopped, 2*time.Second, checkInterval) {
+		require.NoError(t, state.pendingTxTracker.Stop())
+		waitForTaskToStop(state.pendingTxTracker)
+	}
+
+	pending, err := state.pendingTxTracker.GetAllPending()
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, removed.Hash, pending[0].Hash)
 }
 
 func TestPendingTxTracker_InterruptWatching(t *testing.T) {

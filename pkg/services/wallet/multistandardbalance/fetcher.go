@@ -10,10 +10,10 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/status-im/go-wallet-sdk/pkg/balance/multistandardfetcher"
-	"github.com/status-im/go-wallet-sdk/pkg/contracts/multicall3"
 	"github.com/status-im/go-wallet-sdk/pkg/multicall"
 
 	"github.com/status-im/status-go/internal/rpc/chain/ethclient"
+	walletcommon "github.com/status-im/status-go/pkg/services/wallet/common"
 )
 
 // DefaultBatchSize is the maximum number of Multicall3 calls per RPC request.
@@ -43,7 +43,7 @@ func (f *Fetcher) getMulticall3Address(chainID uint64) (common.Address, bool) {
 	if exists {
 		return multicallAddr, true
 	}
-	return multicall3.GetMulticall3Address(int64(chainID))
+	return walletcommon.Multicall3Address(chainID)
 }
 
 func (f *Fetcher) FetchBalances(ctx context.Context, chainID uint64, config multistandardfetcher.FetchConfig) (<-chan multistandardfetcher.FetchResult, error) {

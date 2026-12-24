@@ -142,7 +142,7 @@ func (s *BlockChainState) getLatestBlockNumber(ctx context.Context, chainID uint
 	}
 
 	// Get multicall3 contract address
-	multicallAddr, exists := multicall3.GetMulticall3Address(int64(chainID))
+	multicallAddr, exists := common.Multicall3Address(chainID)
 	if !exists {
 		return 0, errors.New("Multicall3 not supported on chain ID " + strconv.Itoa(int(chainID)))
 	}

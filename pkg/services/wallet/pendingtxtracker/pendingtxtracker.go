@@ -17,6 +17,7 @@ import (
 
 	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 	"github.com/status-im/status-go/internal/logutils"
+	"github.com/status-im/status-go/internal/rpc"
 
 	ac "github.com/status-im/status-go/pkg/services/wallet/activity/common"
 	"github.com/status-im/status-go/pkg/services/wallet/bigint"
@@ -115,10 +116,17 @@ func (tm *PendingTxTracker) fetchAndUpdateDB(ctx context.Context) bool {
 	}
 
 	doneCount := 0
+	skippedCount := 0
 	// Batch request for each chain
 	for chainID, txs := range txsMap {
 		tm.logger.Debug("Processing PTs", zap.Stringer("chainID", chainID), zap.Int("count", len(txs)))
 		batchRes, err := tm.txStatusFetcher.FetchTxStatus(ctx, chainID, txs)
+		if errors.Is(err, rpc.ErrNetworkNotFound) {
+			// The network was removed, no further check can finish these transactions
+			tm.logger.Warn("Skipping PTs of an unknown network", zap.Stringer("chainID", chainID), zap.Int("count", len(txs)))
+			skippedCount += len(txs)
+			continue
+		}
 		if err != nil {
 			tm.logger.Error("Failed to batch fetch pending transactions status for", zap.Stringer("chainID", chainID), zap.Error(err))
 			continue
@@ -140,7 +148,7 @@ func (tm *PendingTxTracker) fetchAndUpdateDB(ctx context.Context) bool {
 		tm.emitNotifications(chainID, updateRes)
 	}
 
-	if len(txs) == doneCount {
+	if len(txs) == doneCount+skippedCount {
 		res = WorkDone
 	}
 

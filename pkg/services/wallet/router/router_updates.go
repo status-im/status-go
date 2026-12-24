@@ -102,7 +102,7 @@ func (r *Router) subscribeForUdates(chainID uint64, address common.Address) erro
 		walletCommon.AbstractTestnet:
 		ticker = time.NewTicker(newBlockCheckIntervalAbstract)
 	case walletCommon.ZkSyncMainnet,
-		walletCommon.ZkSyncSepolia:
+		walletCommon.ZkSyncTestnet:
 		ticker = time.NewTicker(newBlockCheckIntervalZkSync)
 	case walletCommon.SoneiumMainnet,
 		walletCommon.SoneiumMinato:

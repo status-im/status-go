@@ -48,7 +48,7 @@ func TestBuildDefaultNetworks(t *testing.T) {
 		case common.AbstractMainnet:
 		case common.AbstractTestnet:
 		case common.ZkSyncMainnet:
-		case common.ZkSyncSepolia:
+		case common.ZkSyncTestnet:
 		case common.SoneiumMainnet:
 		case common.SoneiumMinato:
 		case common.ScrollMainnet:

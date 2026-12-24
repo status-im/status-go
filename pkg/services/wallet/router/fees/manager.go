@@ -135,7 +135,7 @@ func chainIDToClass(chainID uint64) (gas.ChainClass, error) {
 	case common.OptimismMainnet, common.OptimismSepolia, common.BaseMainnet, common.BaseSepolia, common.UnichainMainnet,
 		common.UnichainSepolia, common.InkMainnet, common.InkSepolia, common.AbstractMainnet, common.AbstractTestnet,
 		common.SoneiumMainnet, common.SoneiumMinato,
-		common.KatanaMainnet, common.KatanaBokuto, common.ZkSyncMainnet, common.ZkSyncSepolia,
+		common.KatanaMainnet, common.KatanaBokuto, common.ZkSyncMainnet, common.ZkSyncTestnet,
 		common.ScrollMainnet:
 		return gas.ChainClassOPStack, nil
 	case common.LineaMainnet, common.LineaSepolia:
