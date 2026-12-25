@@ -1,5 +1,5 @@
 name: Nim
-description: Puts a prebuilt Nim compiler and nimble on PATH of an Apple Silicon runner. Every download is checked against a pinned checksum.
+description: Puts a prebuilt Nim compiler and nimble from GitHub releases on PATH of a Linux, macOS or Windows runner. Every download is checked against a pinned checksum.
 inputs:
   nim-version:
     description: Nim on PATH, the one status_go.nimble pins.
@@ -10,7 +10,7 @@ inputs:
 runs:
   using: composite
   steps:
-    # setup-nim-action and nimble build Nim from source on macOS, about five minutes.
+    # setup-nim-action needs nim-lang.org, and builds Nim from source on macOS and Linux arm64.
     - name: Nim and nimble
       shell: bash
       env:

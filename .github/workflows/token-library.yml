@@ -45,12 +45,7 @@ jobs:
       # Its pattern takes the generator's progress lines for compile errors.
       - name: Remove the Go problem matcher
         run: echo "::remove-matcher owner=go::"
-      - uses: jiro4989/setup-nim-action@189b145833368cc92f1e7b3e166a25a3e057a693
-        if: runner.os != 'macOS'
-        with:
-          nim-version: ${{ env.NIM_LIBS_VERSION }}
       - uses: ./.github/actions/nim
-        if: runner.os == 'macOS'
         with:
           nim-version: ${{ env.NIM_LIBS_VERSION }}
           nimble-version: ${{ env.NIMBLE_VERSION }}
@@ -82,6 +77,13 @@ jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 20
+    env:
+      # Nim dependency trees nest past MAX_PATH and Bash needs LF endings, in nimble's clones too.
+      GIT_CONFIG_COUNT: 2
+      GIT_CONFIG_KEY_0: core.longpaths
+      GIT_CONFIG_VALUE_0: 'true'
+      GIT_CONFIG_KEY_1: core.autocrlf
+      GIT_CONFIG_VALUE_1: 'false'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: ./.github/actions/versions
@@ -90,27 +92,14 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
-        id: msys2
         with:
           msystem: MINGW64
           path-type: inherit
-          install: mingw-w64-x86_64-gcc make unzip
-      - name: Expose unzip to Nim setup
-        id: nim-path
-        shell: pwsh
-        env:
-          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
-        run: |
-          $msysBin = Join-Path $env:MSYS2_LOCATION 'usr\bin'
-          if (-not (Test-Path (Join-Path $msysBin 'unzip.exe'))) {
-            throw 'MSYS2 unzip is not installed'
-          }
-          "path=$env:PATH;$msysBin" >> $env:GITHUB_OUTPUT
-      - uses: jiro4989/setup-nim-action@189b145833368cc92f1e7b3e166a25a3e057a693
-        env:
-          PATH: ${{ steps.nim-path.outputs.path }}
+          install: mingw-w64-x86_64-gcc make
+      - uses: ./.github/actions/nim
         with:
           nim-version: ${{ env.NIM_LIBS_VERSION }}
+          nimble-version: ${{ env.NIMBLE_VERSION }}
       - name: Public ABI and private DLL symbols
         shell: msys2 {0}
         run: |
@@ -129,9 +118,10 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - uses: jiro4989/setup-nim-action@189b145833368cc92f1e7b3e166a25a3e057a693
+      - uses: ./.github/actions/nim
         with:
           nim-version: ${{ env.NIM_LIBS_VERSION }}
+          nimble-version: ${{ env.NIMBLE_VERSION }}
       - name: Install NDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.2.12479018' < <(yes)
