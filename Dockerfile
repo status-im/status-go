@@ -6,7 +6,7 @@ ENV CC=clang
 ENV CXX=clang++
 
 RUN apt-get update \
-    && apt-get install -y git bash make cmake llvm clang build-essential pkg-config curl xz-utils jq unzip \
+    && apt-get install -y git bash make cmake llvm clang build-essential pkg-config curl xz-utils unzip \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -24,23 +24,21 @@ RUN set -eu && \
     rm /tmp/protoc.zip && \
     protoc --version
 
-# Install Nim from pre-built binaries
+# Install Nim from pre-built binaries, taken from a release of github.com/nim-lang/nightlies
 ARG NIM_VERSION=2.2.4
+ARG NIM_RELEASE=2025-04-22-version-2-2-f7145dd26efeeeb6eeae6fff649db244d81b212d
+ARG NIM_X64_SHA256=791802138aaf19c8579232c50b4998ce2ae2928b791127ce5b4ef3c7af53fb46
+ARG NIM_ARM64_SHA256=62b9cc99c8e3e5fe6c7b0f6657cb7a656822066a527344aab6c1c1dbc61cc0fe
 RUN set -eu && \
     DPKG_ARCH="$(dpkg --print-architecture)" && \
     case "$DPKG_ARCH" in \
-    amd64) NIM_ARCH="x64" ;; \
-    arm64) NIM_ARCH="arm64" ;; \
+    amd64) NIM_ARCH="x64"; NIM_SHA256="$NIM_X64_SHA256" ;; \
+    arm64) NIM_ARCH="arm64"; NIM_SHA256="$NIM_ARM64_SHA256" ;; \
     *) echo "Unsupported architecture: $DPKG_ARCH" >&2; exit 1 ;; \
     esac && \
-    NIM_URL=$(curl -sSf https://nim-lang.org/releases.json \
-    | jq -r --arg ver "$NIM_VERSION" --arg arch "$NIM_ARCH" \
-    '.[$ver]["linux_" + $arch].github_url // empty') && \
-    if [ -z "$NIM_URL" ]; then \
-    echo "ERROR: No download URL found for Nim $NIM_VERSION linux_$NIM_ARCH" >&2; \
-    exit 1; \
-    fi && \
-    curl -sSfL "$NIM_URL" -o /tmp/nim.tar.xz && \
+    curl -sSfL -o /tmp/nim.tar.xz \
+    "https://github.com/nim-lang/nightlies/releases/download/${NIM_RELEASE}/nim-${NIM_VERSION}-linux_${NIM_ARCH}.tar.xz" && \
+    echo "${NIM_SHA256}  /tmp/nim.tar.xz" | sha256sum -c - && \
     mkdir -p /opt/nim && \
     tar -xJf /tmp/nim.tar.xz -C /opt/nim --strip-components=1 && \
     rm /tmp/nim.tar.xz && \
@@ -66,8 +64,9 @@ RUN set -eu && \
 
 ENV PATH="/opt/nimble/bin:${PATH}"
 
-# The Nim status_go.nimble requires for libsds and libtkl, left where nimble looks first.
+# The Nim status_go.nimble requires for libsds and libtkl.
 ARG NIM_LIBS_VERSION=2.2.12
+ARG NIM_LIBS_RELEASE=2026-09-08-version-2-2-8e8fbf60693418dc95bb0d762fd660231d08a583
 ARG NIM_LIBS_X64_SHA256=7df1611449a6842af69322aa2c1206942982650a5f6bc0d37bc8ec109932f638
 ARG NIM_LIBS_ARM64_SHA256=3dc04191af72a8310cf1c8ffb6f772cc3716fc5f264bc7c453ab4aecb4085221
 RUN set -eu && \
@@ -76,18 +75,16 @@ RUN set -eu && \
     arm64) NIM_LIBS_ARCH=arm64; NIM_LIBS_SHA256="$NIM_LIBS_ARM64_SHA256" ;; \
     *) echo "ERROR: unsupported architecture" >&2; exit 1 ;; \
     esac && \
-    NIM_LIBS_URL=$(curl -sSf https://nim-lang.org/releases.json \
-    | jq -er --arg ver "$NIM_LIBS_VERSION" --arg arch "$NIM_LIBS_ARCH" \
-    '.[$ver]["linux_" + $arch].github_url') && \
-    curl -sSfL "$NIM_LIBS_URL" -o /tmp/nim.tar.xz && \
+    curl -sSfL -o /tmp/nim.tar.xz \
+    "https://github.com/nim-lang/nightlies/releases/download/${NIM_LIBS_RELEASE}/nim-${NIM_LIBS_VERSION}-linux_${NIM_LIBS_ARCH}.tar.xz" && \
     echo "${NIM_LIBS_SHA256}  /tmp/nim.tar.xz" | sha256sum -c - && \
-    mkdir -p /opt/nim-libs /root/.nimble/nimbinaries && \
+    mkdir -p /opt/nim-libs && \
     tar -xJf /tmp/nim.tar.xz -C /opt/nim-libs --strip-components=1 && \
     rm /tmp/nim.tar.xz && \
-    /opt/nim-libs/bin/nim --version && \
-    ln -s /opt/nim-libs "/root/.nimble/nimbinaries/nim-${NIM_LIBS_VERSION}"
-# nimble writes its metadata next to the compiler, as the calling user.
-RUN chmod a+w /opt/nim-libs
+    /opt/nim-libs/bin/nim --version
+# nim.mk reads both. With --nim, nimble does not need the list of Nim versions from nim-lang.org.
+ENV NIM=/opt/nim-libs/bin/nim
+ENV NIMBLE="nimble --nim:/opt/nim-libs/bin/nim"
 
 # Build status-go in the toolchain container
 FROM toolchain AS builder
