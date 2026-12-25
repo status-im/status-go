@@ -17,8 +17,6 @@ jobs:
     timeout-minutes: 60
     env:
       NDK_VERSION: '27.2.12479018'
-      # nimble 0.26.1, linux_x64; update together with NIMBLE_VERSION in the Dockerfile.
-      NIMBLE_SHA256: 8610ad1758ffe46e4420a725142d4327d4a392a757c53aef14d764e8657f98d6
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -35,18 +33,10 @@ jobs:
       - name: Remove the Go problem matcher
         run: echo "::remove-matcher owner=go::"
       # The Nim status_go.nimble pins, which builds libsds and the token library.
-      - uses: jiro4989/setup-nim-action@189b145833368cc92f1e7b3e166a25a3e057a693 # v2.3.1
+      - uses: ./.github/actions/nim
         with:
           nim-version: ${{ env.NIM_LIBS_VERSION }}
-      # The nimble bundled with Nim cannot resolve nim-sds through the bindings.
-      - name: Install nimble
-        run: |
-          mkdir -p "$RUNNER_TEMP/nimble"
-          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/nimble.tar.gz" \
-            "https://github.com/nim-lang/nimble/releases/download/v$NIMBLE_VERSION/nimble-linux_x64.tar.gz"
-          echo "$NIMBLE_SHA256  $RUNNER_TEMP/nimble.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/nimble.tar.gz" -C "$RUNNER_TEMP/nimble"
-          echo "$RUNNER_TEMP/nimble" >> "$GITHUB_PATH"
+          nimble-version: ${{ env.NIMBLE_VERSION }}
       - uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
         with:
           version: ${{ env.PROTOC_VERSION }}
