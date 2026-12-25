@@ -41,9 +41,9 @@ class SharedURLsService(Service):
         response = self.rpc_request("shareUserURLWithData", params)
         return response
 
-    def parse_shared_url(self, url: str):
+    def parse_shared_url(self, url: str, **kwargs):
         params = [url]
-        response = self.rpc_request("parseSharedURL", params)
+        response = self.rpc_request("parseSharedURL", params, **kwargs)
         return response
 
     def share_thread_url(self, chat_id: str, thread_id: str):
@@ -51,3 +51,9 @@ class SharedURLsService(Service):
 
     def parse_thread_url(self, url: str):
         return self.rpc_request("parseThreadURL", [url])
+
+    def share_message_url(self, chat_id: str, message_id: str):
+        return self.rpc_request("shareMessageURL", [chat_id, message_id])
+
+    def parse_message_url(self, url: str, **kwargs):
+        return self.rpc_request("parseMessageURL", [url], **kwargs)

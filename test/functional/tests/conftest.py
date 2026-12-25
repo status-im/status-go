@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from requests import ReadTimeout
+from requests import ConnectionError, ReadTimeout
 from tenacity import retry, stop_after_attempt, wait_fixed
 from web3 import Web3
 
@@ -178,7 +178,7 @@ def backend_new_profile(request, backend_factory):
     def _logout(b):
         try:
             b.logout(timeout=10)
-        except ReadTimeout as e:
+        except (ReadTimeout, ConnectionError) as e:
             logging.warning(f"Failed to logout during shutdown: {e}")
 
     tasks = [(f"logout-{i}", lambda b=backend: _logout(b)) for i, backend in enumerate(backends)]
