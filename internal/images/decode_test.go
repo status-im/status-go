@@ -174,6 +174,12 @@ func TestGetType(t *testing.T) {
 		{testGifBytes, GIF},
 		{testWebpBytes, WEBP},
 		{testAacBytes, UNKNOWN},
+		{[]byte{0, 0, 1, 0, 1}, ICO},
+		{[]byte{0, 0, 2, 0, 1}, ICO},
+		{[]byte{1, 0, 2, 0, 1}, UNKNOWN},
+		{[]byte{}, UNKNOWN},
+		{[]byte{0}, UNKNOWN},
+		{[]byte{0, 0}, UNKNOWN},
 	}
 
 	for _, c := range cs {
@@ -191,6 +197,7 @@ func TestGetMimeType(t *testing.T) {
 		{testPngBytes, "png", nil},
 		{testGifBytes, "gif", nil},
 		{testWebpBytes, "webp", nil},
+		{[]byte("<svg>123</svg>"), "svg", nil},
 		{testAacBytes, "", errors.New("image format not supported")},
 	}
 
@@ -203,5 +210,17 @@ func TestGetMimeType(t *testing.T) {
 		}
 
 		require.Exactly(t, c.Value, mt)
+	}
+}
+
+func TestGetMimeTypeShortUnsupportedPayloads(t *testing.T) {
+	for _, payload := range [][]byte{
+		make([]byte, 24),
+		[]byte("<svg><title>image</title></svg>"),
+	} {
+		for size := 0; size <= 24; size++ {
+			_, err := GetMimeType(payload[:size])
+			require.Error(t, err, "payload of length %d", size)
+		}
 	}
 }
