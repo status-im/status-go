@@ -378,6 +378,10 @@ func parseCommunityChannelURLWithData(data string, chatKey string) (*URLDataResp
 		return nil, err
 	}
 
+	if channelProto.Community == nil {
+		return nil, fmt.Errorf("invalid community channel data")
+	}
+
 	var tagIndices []uint32
 	if channelProto.Community.TagIndices != nil {
 		tagIndices = channelProto.Community.TagIndices
