@@ -32,7 +32,8 @@ var (
 
 type callerOnWait struct {
 	requests int
-	granted  chan struct{}
+	// granted receives the id of the window that charged the permit.
+	granted chan uint64
 }
 
 type LimitsStorage interface {
@@ -193,6 +194,7 @@ type RPCRpsLimiter struct {
 	mu                       sync.Mutex
 	maxRequestsPerSecond     int
 	requestsMadeWithinSecond int
+	window                   uint64
 	callersOnWaitForRequests []callerOnWait
 	quit                     chan struct{}
 
@@ -259,7 +261,7 @@ func (rl *RPCRpsLimiter) releaseAllWaiters() {
 	defer rl.mu.Unlock()
 	for _, waiter := range rl.callersOnWaitForRequests {
 		rl.requestsMadeWithinSecond += waiter.requests
-		waiter.granted <- struct{}{}
+		waiter.granted <- rl.window
 	}
 	rl.callersOnWaitForRequests = nil
 }
@@ -268,6 +270,7 @@ func (rl *RPCRpsLimiter) onTick() {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	rl.requestsMadeWithinSecond = 0
+	rl.window++
 	remaining := rl.callersOnWaitForRequests[:0]
 	for _, waiter := range rl.callersOnWaitForRequests {
 		if rl.requestsMadeWithinSecond+waiter.requests > rl.maxRequestsPerSecond {
@@ -275,7 +278,7 @@ func (rl *RPCRpsLimiter) onTick() {
 			continue
 		}
 		rl.requestsMadeWithinSecond += waiter.requests
-		waiter.granted <- struct{}{}
+		waiter.granted <- rl.window
 	}
 	clear(rl.callersOnWaitForRequests[len(remaining):])
 	rl.callersOnWaitForRequests = remaining
@@ -286,6 +289,16 @@ func (rl *RPCRpsLimiter) Stop() {
 	defer rl.mu.Unlock()
 	close(rl.quit)
 	rl.callersOnWaitForRequests = nil
+}
+
+// refund returns an unused permit, only if the window that charged it is still current.
+func (rl *RPCRpsLimiter) refund(window uint64, requests int) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if window != rl.window {
+		return
+	}
+	rl.requestsMadeWithinSecond = max(0, rl.requestsMadeWithinSecond-requests)
 }
 
 func (rl *RPCRpsLimiter) WaitForRequestsAvailability(ctx context.Context, requests int) error {
@@ -306,25 +319,45 @@ func (rl *RPCRpsLimiter) WaitForRequestsAvailability(ctx context.Context, reques
 	}
 	if rl.requestsMadeWithinSecond+requests <= rl.maxRequestsPerSecond {
 		rl.requestsMadeWithinSecond += requests
+		window := rl.window
 		rl.mu.Unlock()
-		return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			rl.refund(window, requests)
+			return err
+		}
+		return nil
 	}
 	waiter := callerOnWait{
 		requests: requests,
-		granted:  make(chan struct{}, 1),
+		granted:  make(chan uint64, 1),
 	}
 	rl.callersOnWaitForRequests = append(rl.callersOnWaitForRequests, waiter)
 	rl.mu.Unlock()
 
 	select {
-	case <-waiter.granted:
-		return ctx.Err()
+	case window := <-waiter.granted:
+		if err := ctx.Err(); err != nil {
+			rl.refund(window, requests)
+			return err
+		}
+		return nil
 	case <-ctx.Done():
 		rl.mu.Lock()
+		queued := len(rl.callersOnWaitForRequests)
 		rl.callersOnWaitForRequests = slices.DeleteFunc(rl.callersOnWaitForRequests, func(queued callerOnWait) bool {
 			return queued.granted == waiter.granted
 		})
+		stillQueued := len(rl.callersOnWaitForRequests) < queued
 		rl.mu.Unlock()
+		if !stillQueued {
+			// Not queued anymore: either a permit was granted while we were cancelled
+			// (the channel holds it), or the limiter stopped.
+			select {
+			case window := <-waiter.granted:
+				rl.refund(window, requests)
+			default:
+			}
+		}
 		return ctx.Err()
 	case <-rl.quit:
 		return errLimiterStopped

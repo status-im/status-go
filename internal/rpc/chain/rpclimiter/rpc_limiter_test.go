@@ -197,7 +197,7 @@ func TestAllowWhenLimitNotReachedForInfinitePeriod(t *testing.T) {
 }
 
 func TestRPCRpsLimiterStartReleasesWaitingCallersOnTick(t *testing.T) {
-	waitCh := make(chan struct{}, 1)
+	waitCh := make(chan uint64, 1)
 	rl := &RPCRpsLimiter{
 		uuid:                     uuid.New(),
 		maxRequestsPerSecond:     1,
@@ -274,4 +274,62 @@ func TestRPCRpsLimiterCancelsQueuedRequest(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("rate limiter blocked while granting a cancelled request")
 	}
+}
+
+func TestRPCRpsLimiterRefundsPermitWhenCancelRacesGrant(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		limiter := &RPCRpsLimiter{maxRequestsPerSecond: 1, requestsMadeWithinSecond: 1, quit: make(chan struct{})}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		result := make(chan error, 1)
+		go func() { result <- limiter.WaitForRequestsAvailability(ctx, 1) }()
+		require.Eventually(t, func() bool {
+			limiter.mu.Lock()
+			defer limiter.mu.Unlock()
+			return len(limiter.callersOnWaitForRequests) == 1
+		}, 2*time.Second, time.Millisecond)
+
+		// The grant and the cancellation land together.
+		limiter.onTick()
+		cancel()
+		err := <-result
+
+		limiter.mu.Lock()
+		made := limiter.requestsMadeWithinSecond
+		limiter.mu.Unlock()
+		if err != nil {
+			require.ErrorIs(t, err, context.Canceled)
+			require.Zero(t, made, "unused permit must be refunded")
+		} else {
+			require.Equal(t, 1, made)
+		}
+		close(limiter.quit)
+	}
+}
+
+func TestRPCRpsLimiterDoesNotRefundIntoLaterWindow(t *testing.T) {
+	limiter := &RPCRpsLimiter{maxRequestsPerSecond: 2, quit: make(chan struct{})}
+	defer limiter.Stop()
+
+	limiter.mu.Lock()
+	limiter.requestsMadeWithinSecond = 1
+	window := limiter.window
+	limiter.mu.Unlock()
+
+	limiter.onTick() // new window
+	limiter.mu.Lock()
+	limiter.requestsMadeWithinSecond = 1 // another caller's permit
+	limiter.mu.Unlock()
+
+	limiter.refund(window, 1)
+	limiter.mu.Lock()
+	defer limiter.mu.Unlock()
+	require.Equal(t, 1, limiter.requestsMadeWithinSecond)
+}
+
+func TestRPCRpsLimiterRefundNeverGoesBelowZero(t *testing.T) {
+	limiter := &RPCRpsLimiter{maxRequestsPerSecond: 1, quit: make(chan struct{})}
+	defer limiter.Stop()
+	limiter.refund(limiter.window, 1) // refund below zero is clamped
+	require.Zero(t, limiter.requestsMadeWithinSecond)
 }
