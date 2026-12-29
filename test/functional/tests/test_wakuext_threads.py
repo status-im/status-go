@@ -68,6 +68,29 @@ def _assert_thread_page_has_root_album(page: dict, root_id: str, album_id: str, 
     assert {message.get("albumId") for message in roots} == {album_id}
 
 
+async def _wait_for_thread_album_on_receiver(
+    receiver,
+    receiver_chat_id: str,
+    root_id: str,
+    thread_name: str,
+    messages: list,
+    album_id: str,
+    image_count: int,
+):
+    for message in messages:
+        await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=message["id"], timeout=120, check_buffer=True)
+    await _wait_for_thread(receiver, root_id)
+    assert _thread(receiver.wakuext_service.chat_threads(receiver_chat_id), root_id)["name"] == thread_name
+    receiver_messages = receiver.wakuext_service.chat_messages(receiver_chat_id, limit=20).get("messages") or []
+    assert len([message for message in receiver_messages if message.get("albumId") == album_id]) == image_count
+    _assert_thread_page_has_root_album(
+        receiver.wakuext_service.chat_messages_in_thread(receiver_chat_id, root_id, limit=20),
+        root_id,
+        album_id,
+        image_count,
+    )
+
+
 def _thread(response: dict, thread_id: str) -> dict:
     threads = (response or {}).get("threads") or []
     for thread in threads:
@@ -380,15 +403,49 @@ class TestWakuextThreadExtras:
             len(image_paths),
         )
 
-        for message in messages:
-            await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=message["id"], timeout=120, check_buffer=True)
-        await _wait_for_thread(receiver, root_id)
-        assert _thread(receiver.wakuext_service.chat_threads(receiver_chat_id), root_id)["name"] == thread_name
-        receiver_messages = receiver.wakuext_service.chat_messages(receiver_chat_id, limit=20).get("messages") or []
-        assert len([message for message in receiver_messages if message.get("albumId") == album_id]) == len(image_paths)
-        _assert_thread_page_has_root_album(
-            receiver.wakuext_service.chat_messages_in_thread(receiver_chat_id, root_id, limit=20),
+        await _wait_for_thread_album_on_receiver(
+            receiver,
+            receiver_chat_id,
             root_id,
+            thread_name,
+            messages,
+            album_id,
+            len(image_paths),
+        )
+
+    @pytest.mark.parametrize("chat_kind", [ChatKind.PRIVATE_GROUP, ChatKind.COMMUNITY], ids=["group", "community"])
+    async def test_start_thread_from_new_message_with_image_album_in_shared_chat(self, sender, receiver, chat_kind):
+        sender_chat_id, receiver_chat_id, _ = await _open_shared_chat(sender, receiver, chat_kind)
+        caption = f"album-{uuid4()}"
+        thread_name = f"Album-{uuid4()}"
+        image_paths = [messenger.import_test_image(sender.backend, container_dir=f"/tmp/thread-album-{chat_kind}-{suffix}/") for suffix in ("a", "b")]
+        started = sender.wakuext_service.start_thread_from_new_message(sender_chat_id, caption, thread_name, image_paths=image_paths)
+
+        messages = started.get("messages") or []
+        assert len(messages) == len(image_paths)
+        threads = started.get("threads") or []
+        assert len(threads) == 1
+        thread = threads[0]
+        root_id = thread["threadId"]
+        assert thread["name"] == thread_name
+        assert thread["parentMessageId"] == root_id
+
+        root = next(message for message in messages if message.get("id") == root_id)
+        album_id = root.get("albumId")
+        assert album_id
+        assert root["text"] == caption
+        assert root.get("startsThread") is True
+        for message in messages:
+            assert message.get("contentType") == MessageContentType.IMAGE.value
+            assert message.get("albumId") == album_id
+            assert message.get("albumImagesCount") == len(image_paths)
+
+        await _wait_for_thread_album_on_receiver(
+            receiver,
+            receiver_chat_id,
+            root_id,
+            thread_name,
+            messages,
             album_id,
             len(image_paths),
         )

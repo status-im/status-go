@@ -80,13 +80,6 @@ class SendPinMessagePayload(TypedDict):
     pinned: bool
 
 
-class SendChatMessagePayload(TypedDict):
-    chat_id: str
-    text: str
-    content_type: int
-    image_path: NotRequired[str]
-
-
 class PaymentRequestPayload(TypedDict):
     receiver: str
     symbol: str
@@ -94,6 +87,14 @@ class PaymentRequestPayload(TypedDict):
     chain_id: int
     token_key: str
     logo_uri: NotRequired[str]
+
+
+class SendChatMessagePayload(TypedDict):
+    chat_id: str
+    text: str
+    content_type: int
+    image_path: NotRequired[str]
+    payment_requests: NotRequired[list[PaymentRequestPayload]]
 
 
 class CommunityPermissionsAccess(Enum):
@@ -506,6 +507,9 @@ class WakuextService(Service):
             image_path = m.get("image_path")
             if image_path:
                 entry["imagePath"] = image_path
+            payment_requests = m.get("payment_requests")
+            if payment_requests:
+                entry["paymentRequests"] = [_payment_request_payload(request) for request in payment_requests]
             rpc_messages.append(entry)
         params = [rpc_messages]
         response = self.rpc_request("sendChatMessages", params)
