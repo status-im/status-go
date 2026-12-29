@@ -6,8 +6,26 @@ import pytest
 from clients.services.wakuext import PaymentRequestPayload, SendChatMessagePayload
 from clients.signals import SignalType
 from resources.enums import MessageContentType
-from steps import async_messenger
+from steps import async_messenger, messenger
 from waku_params import parametrize_waku_light_client
+
+
+def _eth_payment_request_pair() -> tuple[PaymentRequestPayload, dict]:
+    payment_request: PaymentRequestPayload = {
+        "receiver": "0x123",
+        "symbol": "ETH",
+        "amount": "1.123",
+        "chain_id": 1,
+        "token_key": "1-0x0000000000000000000000000000000000000000",
+    }
+    expected = {
+        "receiver": payment_request["receiver"],
+        "symbol": payment_request["symbol"],
+        "amount": payment_request["amount"],
+        "chainId": payment_request["chain_id"],
+        "tokenKey": payment_request["token_key"],
+    }
+    return payment_request, expected
 
 
 @pytest.mark.rpc
@@ -59,20 +77,7 @@ class TestSendingChatMessages:
         if receiver.waku_light_client:
             await asyncio.sleep(10)
 
-        payment_request: PaymentRequestPayload = {
-            "receiver": "0x123",
-            "symbol": "ETH",
-            "amount": "1.123",
-            "chain_id": 1,
-            "token_key": "1-0x0000000000000000000000000000000000000000",
-        }
-        expected_payment_request = {
-            "receiver": payment_request["receiver"],
-            "symbol": payment_request["symbol"],
-            "amount": payment_request["amount"],
-            "chainId": payment_request["chain_id"],
-            "tokenKey": payment_request["token_key"],
-        }
+        payment_request, expected_payment_request = _eth_payment_request_pair()
 
         async with receiver.expect_signal(
             SignalType.MESSAGES_NEW,
@@ -108,6 +113,43 @@ class TestSendingChatMessages:
 
     async def test_receive_payment_request_with_text(self, sender, receiver):
         await self._assert_payment_request_received(sender, receiver, f"payment_request_{uuid4()}")
+
+    async def test_receive_payment_request_with_images(self, sender, receiver):
+        await async_messenger.make_contacts(sender, receiver)
+        if receiver.waku_light_client:
+            await asyncio.sleep(10)
+
+        caption = f"payment_album_{uuid4()}"
+        payment_request, expected_payment_request = _eth_payment_request_pair()
+        image_paths = [messenger.import_test_image(sender.backend, container_dir=f"/tmp/payment-album-{suffix}/") for suffix in ("a", "b")]
+        payload = [
+            {
+                "chat_id": receiver.public_key,
+                "text": caption,
+                "content_type": MessageContentType.IMAGE.value,
+                "image_path": image_path,
+                "payment_requests": [payment_request],
+            }
+            for image_path in image_paths
+        ]
+
+        response = sender.wakuext_service.send_chat_messages(payload)
+        sent_messages = response.get("messages") or []
+        assert len(sent_messages) == len(image_paths)
+        album_id = sent_messages[0].get("albumId")
+        assert album_id
+        for message in sent_messages:
+            assert message.get("albumId") == album_id
+            assert message.get("text") == caption
+            assert message.get("paymentRequests") == [expected_payment_request]
+            await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=message["id"], timeout=120, check_buffer=True)
+
+        saved = receiver.wakuext_service.chat_messages(sender.public_key, limit=20).get("messages") or []
+        received = [message for message in saved if message.get("albumId") == album_id]
+        assert len(received) == len(image_paths)
+        for message in received:
+            assert message.get("text") == caption
+            assert message.get("paymentRequests") == [expected_payment_request]
 
     @pytest.mark.light_client_7393
     async def test_send_chat_message_community(self, sender, receiver):

@@ -76,6 +76,7 @@ class TestStoreHistorySync:
             recovered = self._wait_for_message_ids(receiver, group_chat_id, sent_ids, timeout=180)
             missing = [mid for mid in sent_ids if mid not in recovered]
             assert not missing, f"Messages not backfilled from the store on login: {missing}"
+            self._assert_history_order_and_no_gap(receiver, group_chat_id, sent_ids)
         finally:
             try:
                 sender.login(sender_key_uid, sender_password)
@@ -115,6 +116,7 @@ class TestStoreHistorySync:
             missing_recent = [message_id for message_id in recent_ids if message_id not in recovered]
             assert not missing_old, f"Community messages older than {HISTORY_WINDOW_TOLERANCE_S}s were not backfilled: {missing_old}"
             assert not missing_recent, f"Recent community messages were not backfilled: {missing_recent}"
+            self._assert_history_order_and_no_gap(member, chat_id, expected_ids)
         finally:
             try:
                 admin.login(admin_key_uid, admin_password)
@@ -130,6 +132,15 @@ class TestStoreHistorySync:
             sent_ids.append(message["id"])
             time.sleep(1)
         return sent_ids
+
+    def _assert_history_order_and_no_gap(self, node, chat_id, expected_ids):
+        messages = node.wakuext_service.chat_messages(chat_id, limit=50).get("messages") or []
+        recovered_ids = [message.get("id") for message in messages if message.get("id") in expected_ids]
+        assert recovered_ids == list(
+            reversed(expected_ids)
+        ), f"Backfilled messages are out of order: {recovered_ids} vs {list(reversed(expected_ids))}"
+        gaps = [message for message in messages if message.get("contentType") == MessageContentType.SYSTEM_MESSAGE_GAP.value]
+        assert not gaps, f"History still has a lasting gap after login: {gaps}"
 
     def _wait_for_message_ids(self, node, chat_id, expected_ids, timeout=180):
         deadline = time.time() + timeout
