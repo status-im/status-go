@@ -72,3 +72,25 @@ func initializeApplicationWithMediaServerPortHelper(t *testing.T, b *StatusBacke
 	b.StatusNode().SetMediaServerOptions(&addr, &enableTLS, "localhost", port)
 	require.NoError(t, b.OpenAccounts())
 }
+
+// TestCloseAccountsStopsMediaServer checks the database lifetime rather than the
+// port: OpenAccounts starts a pre-login media server that keeps its own reference
+// to the multiaccounts database, so CloseAccounts must stop it instead of leaving
+// it serving from a closed handle.
+func TestCloseAccountsStopsMediaServer(t *testing.T) {
+	tmpdir := t.TempDir()
+	b := NewStatusBackend(testutils.MustCreateTestLogger())
+	b.UpdateRootDataDir(tmpdir)
+
+	require.NoError(t, b.OpenAccounts())
+	require.NotNil(t, b.StatusNode().MediaServer())
+
+	require.NoError(t, b.CloseAccounts())
+	require.Nil(t, b.StatusNode().MediaServer(),
+		"the pre-login media server would keep querying the closed database")
+
+	// The next directory opens cleanly and gets a server of its own.
+	require.NoError(t, b.OpenAccounts())
+	require.NotNil(t, b.StatusNode().MediaServer())
+	require.NoError(t, b.CloseAccounts())
+}
