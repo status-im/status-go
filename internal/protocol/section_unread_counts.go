@@ -78,7 +78,7 @@ func (db sqlitePersistence) sectionUnreadCountsQuery(includeThreads bool) (strin
 			SELECT section_id,
 				CASE WHEN muted AND mentions = 0 THEN 0 ELSE unread END, mentions
 			FROM (
-				SELECT c.section_id, c.muted, t.thread_id,
+				SELECT c.section_id, (c.muted OR COALESCE(t.muted, 0)) AS muted, t.thread_id,
 					COUNT(1) AS unread,
 					SUM(CASE WHEN um.mentioned OR um.replied OR c.type = ? THEN 1 ELSE 0 END) AS mentions
 				FROM threads t

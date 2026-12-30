@@ -160,6 +160,88 @@ func TestSectionUnreadCountsPersonalMuteRules(t *testing.T) {
 	require.Equal(t, []SectionUnreadCount{{PersonalSectionID, 10, 6}}, counts)
 }
 
+func TestSectionUnreadCountsMutedCommunityThread(t *testing.T) {
+	const chatID, communityID, threadID = "channel", "0x01", "muted-thread"
+	tests := []struct {
+		name         string
+		mentions     int
+		replied      bool
+		sibling      bool
+		wantUnread   uint64
+		wantMentions uint64
+	}{
+		{name: "ordinary messages"},
+		{name: "mention", mentions: 1, wantUnread: 2, wantMentions: 1},
+		{name: "direct reply", replied: true, wantUnread: 2, wantMentions: 1},
+		{name: "unmuted sibling", sibling: true, wantUnread: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := sectionCountsTestDB(t)
+			_, err := p.db.Exec(`INSERT INTO communities_communities(id, description, joined) VALUES (X'01', X'', 1)`)
+			require.NoError(t, err)
+			insertSectionCountChat(t, p, chatID, communityID, ChatTypeCommunityChat, 0, 0)
+			insertSectionCountThread(t, p, chatID, threadID, 2, tt.mentions)
+			require.NoError(t, p.MuteThread(chatID, threadID, time.Time{}))
+			if tt.replied {
+				_, err = p.db.Exec(`UPDATE user_messages SET replied = 1 WHERE id = 'muted-thread-0'`)
+				require.NoError(t, err)
+			}
+			if tt.sibling {
+				insertSectionCountThread(t, p, chatID, "sibling", 1, 0)
+			}
+
+			counts, err := p.SectionUnreadCounts(context.Background(), true)
+			require.NoError(t, err)
+			require.Equal(t, []SectionUnreadCount{
+				{PersonalSectionID, 0, 0},
+				{communityID, tt.wantUnread, tt.wantMentions},
+			}, counts)
+		})
+	}
+}
+
+func TestSectionUnreadCountsThreadMuteLifecycle(t *testing.T) {
+	const chatID, communityID, threadID = "channel", "0x01", "thread"
+	p := sectionCountsTestDB(t)
+	_, err := p.db.Exec(`INSERT INTO communities_communities(id, description, joined) VALUES (X'01', X'', 1)`)
+	require.NoError(t, err)
+	insertSectionCountChat(t, p, chatID, communityID, ChatTypeCommunityChat, 0, 0)
+	insertSectionCountThread(t, p, chatID, threadID, 1, 0)
+	m := &Messenger{persistence: p, allChats: &chatMap{}}
+	m.featureFlags.Threads = true
+	m.allChats.Store(chatID, &Chat{ID: chatID, CommunityID: communityID, ChatType: ChatTypeCommunityChat, Active: true})
+
+	var unreadSnapshots []uint64
+	signal.SetHandler(func(data []byte) {
+		var event struct {
+			Type  string `json:"type"`
+			Event struct {
+				SectionUnreadCountsChanged bool `json:"sectionUnreadCountsChanged"`
+			} `json:"event"`
+		}
+		require.NoError(t, json.Unmarshal(data, &event))
+		if event.Type == signal.EventNewMessages && event.Event.SectionUnreadCountsChanged {
+			counts, err := m.SectionUnreadCounts(context.Background(), true)
+			require.NoError(t, err)
+			require.Len(t, counts.Sections, 2)
+			require.Equal(t, communityID, counts.Sections[1].SectionID)
+			unreadSnapshots = append(unreadSnapshots, counts.Sections[1].UnviewedMessagesCount)
+		}
+	})
+	t.Cleanup(signal.ResetHandler)
+
+	_, err = m.MuteChat(&requests.MuteChat{ChatID: chatID, ThreadID: threadID, MutedType: MuteTillUnmuted})
+	require.NoError(t, err)
+	require.NoError(t, m.UnmuteThread(chatID, threadID))
+	deadline, err := m.MuteChat(&requests.MuteChat{ChatID: chatID, ThreadID: threadID, MutedType: MuteTill1Min})
+	require.NoError(t, err)
+	response := &MessengerResponse{}
+	require.NoError(t, m.unmuteExpiredThreads(deadline, response))
+	m.signalSession.SendNewMessages(response)
+	require.Equal(t, []uint64{0, 1, 0, 1}, unreadSnapshots)
+}
+
 func TestSectionUnreadCountsThreadEligibilityAndVisibility(t *testing.T) {
 	p := sectionCountsTestDB(t)
 	insertSectionCountChat(t, p, "group", "", ChatTypePrivateGroupChat, 0, 0)
