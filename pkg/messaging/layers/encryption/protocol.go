@@ -25,8 +25,10 @@ import (
 
 const (
 	// Versions 1 and 2 appear in earlier encrypted bundles and pairing records.
-	InstallationMVDSVersion        = 3
-	protocolVersion                = InstallationMVDSVersion
+	InstallationMVDSVersion = 3
+	// Version 3 only understands installation-scoped MVDS within one profile.
+	RemoteInstallationMVDSVersion  = 4
+	protocolVersion                = RemoteInstallationMVDSVersion
 	sharedSecretNegotiationVersion = 1
 	partitionedTopicMinVersion     = 1
 	defaultMinVersion              = 0
@@ -213,11 +215,14 @@ func (p *Protocol) BuildEncryptedMessage(myIdentityKey *ecdsa.PrivateKey, public
 // BuildInstallationMessage uses the existing direct session for an explicit
 // set of devices. In particular it must never fall back to profile-wide DH.
 func (p *Protocol) BuildInstallationMessage(identity *ecdsa.PrivateKey, installations []*multidevice.Installation, payload []byte) (*ProtocolMessageSpec, error) {
+	return p.BuildMessageForInstallations(identity, &identity.PublicKey, installations, payload)
+}
+
+func (p *Protocol) BuildMessageForInstallations(identity *ecdsa.PrivateKey, recipient *ecdsa.PublicKey, installations []*multidevice.Installation, payload []byte) (*ProtocolMessageSpec, error) {
 	if len(installations) == 0 {
 		return nil, ErrDeviceNotFound
 	}
-	// One legacy ACK can mark the message delivered for every target.
-	return p.buildEncryptedMessage(identity, &identity.PublicKey, installations, payload, true)
+	return p.buildEncryptedMessage(identity, recipient, installations, payload, true)
 }
 
 func (p *Protocol) buildEncryptedMessage(myIdentityKey *ecdsa.PrivateKey, publicKey *ecdsa.PublicKey, activeInstallations []*multidevice.Installation, payload []byte, requireAll bool) (*ProtocolMessageSpec, error) {

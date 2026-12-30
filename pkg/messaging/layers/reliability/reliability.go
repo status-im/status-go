@@ -495,7 +495,7 @@ func (r *Reliability) mvdsDispatch(receiver mvdsstate.PeerID, payload *mvdsproto
 	for _, msg := range payload.Messages {
 		messages = append(messages, msg.Body)
 	}
-	if receiver[0] == installationPeerPrefix && r.installationDispatch != nil {
+	if (receiver[0] == installationPeerPrefix || receiver[0] == remoteInstallationPeerPrefix) && r.installationDispatch != nil {
 		return r.installationDispatch(receiver, marshalledPayload, messages)
 	}
 	publicKey, err := datasyncpeer.IDToPublicKey(receiver)
@@ -706,16 +706,23 @@ func (r *Reliability) WrapAndQueueMessageForDispatch(publicKey *ecdsa.PublicKey,
 }
 
 func queueMessage(ds *datasync.DataSync, groupID mvdsstate.GroupID, peerID mvdsstate.PeerID, message []byte) (mvdsstate.MessageID, error) {
+	if err := ensurePeerInGroup(ds, groupID, peerID); err != nil {
+		return mvdsstate.MessageID{}, err
+	}
+	return ds.AppendMessage(groupID, message)
+}
+
+func ensurePeerInGroup(ds *datasync.DataSync, groupID mvdsstate.GroupID, peerID mvdsstate.PeerID) error {
 	exist, err := ds.IsPeerInGroup(groupID, peerID)
 	if err != nil {
-		return mvdsstate.MessageID{}, errors.Wrap(err, "failed to check if peer is in group")
+		return errors.Wrap(err, "failed to check if peer is in group")
 	}
 	if !exist {
 		if err := ds.AddPeer(groupID, peerID); err != nil {
-			return mvdsstate.MessageID{}, errors.Wrap(err, "failed to add peer")
+			return errors.Wrap(err, "failed to add peer")
 		}
 	}
-	return ds.AppendMessage(groupID, message)
+	return nil
 }
 
 // UnwrapAndAcknowledge tries to unwrap received datasync message,

@@ -26,16 +26,17 @@ type SendPublicHashRatchetParams struct {
 }
 
 type SendPrivateParams struct {
-	Sender              *ecdsa.PrivateKey
-	Recipient           *ecdsa.PublicKey
-	Payload             []byte
-	PubsubTopic         string
-	WithReliability     bool
-	TrackSelfDelivery   bool
-	SendWithDH          bool
-	SkipEncryptionLayer bool
-	SendOnPersonalTopic bool
-	HashRatchetGroupID  []byte
+	Sender                      *ecdsa.PrivateKey
+	Recipient                   *ecdsa.PublicKey
+	Payload                     []byte
+	PubsubTopic                 string
+	WithReliability             bool
+	TrackRecipientInstallations bool
+	TrackSelfDelivery           bool
+	SendWithDH                  bool
+	SkipEncryptionLayer         bool
+	SendOnPersonalTopic         bool
+	HashRatchetGroupID          []byte
 }
 
 type MessagePriority = int

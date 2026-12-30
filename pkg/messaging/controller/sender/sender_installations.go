@@ -1,8 +1,11 @@
 package sender
 
 import (
+	"crypto/ecdsa"
+
 	"github.com/golang/protobuf/proto"
 	"github.com/status-im/mvds/state"
+	"go.uber.org/zap"
 
 	"github.com/status-im/status-go/internal/crypto"
 	"github.com/status-im/status-go/pkg/messaging/common"
@@ -61,6 +64,42 @@ func (s *Sender) scheduleInstallationSend(params types.SendPrivateParams, messag
 	return nil
 }
 
+// Keep the profile-wide route for recipients whose bundles are unknown or who
+// still have installations that use the legacy MVDS wire behavior.
+func (s *Sender) scheduleRemoteInstallationSends(params types.SendPrivateParams, messageID []byte) (useLegacy bool, err error) {
+	s.installationSendMu.Lock()
+	defer s.installationSendMu.Unlock()
+
+	devices := s.stack.Encryption.GetMultiDevice()
+	installations, err := devices.GetInstallations(params.Recipient)
+	if err != nil {
+		return false, err
+	}
+	var queued bool
+	for _, installation := range installations {
+		if !installation.Enabled {
+			continue
+		}
+		if installation.Version < encryption.RemoteInstallationMVDSVersion {
+			useLegacy = true
+			continue
+		}
+		id, err := s.stack.Reliability.QueueRemoteInstallationMessage(params.Recipient, devices.InstallationID(), installation.ID, params.Payload)
+		if err != nil {
+			return false, err
+		}
+		peer := reliability.RemoteInstallationPeerID(params.Recipient, installation.ID)
+		err = s.confirmations.InsertPendingConfirmation(&common.MessageConfirmation{
+			MessageID: messageID, DataSyncID: id[:], PublicKey: peer[:],
+		})
+		if err != nil {
+			return false, err
+		}
+		queued = true
+	}
+	return useLegacy || !queued, nil
+}
+
 func (s *Sender) SendInstallationReliability(peer state.PeerID, payload []byte, messages [][]byte) (err error) {
 	defer func() {
 		if err != nil {
@@ -69,6 +108,14 @@ func (s *Sender) SendInstallationReliability(peer state.PeerID, payload []byte, 
 	}()
 	s.installationSendMu.Lock()
 	defer s.installationSendMu.Unlock()
+
+	profile, err := reliability.RemoteInstallationProfile(peer)
+	if err != nil {
+		return err
+	}
+	if profile != nil {
+		return s.sendRemoteInstallationReliability(profile, peer, payload, messages)
+	}
 
 	devices := s.stack.Encryption.GetMultiDevice()
 	local := devices.InstallationID()
@@ -107,6 +154,28 @@ func (s *Sender) SendInstallationReliability(peer state.PeerID, payload []byte, 
 		spec.AgreedSecret = false
 		return s.sendReliableEnvelope(&s.identity.PublicKey, spec, messages)
 	}
+	return nil
+}
+
+func (s *Sender) sendRemoteInstallationReliability(profile *ecdsa.PublicKey, peer state.PeerID, payload []byte, messages [][]byte) error {
+	installations, err := s.stack.Encryption.GetMultiDevice().GetInstallations(profile)
+	if err != nil {
+		return err
+	}
+	for _, installation := range installations {
+		if !installation.Enabled || reliability.RemoteInstallationPeerID(profile, installation.ID) != peer {
+			continue
+		}
+		spec, err := s.stack.Encryption.BuildMessageForInstallations(s.identity, profile, []*multidevice.Installation{installation}, payload)
+		if err != nil {
+			return err
+		}
+		// Use the profile's partitioned topic even when this device has yet to
+		// negotiate or subscribe to the shared topic.
+		spec.AgreedSecret = false
+		return s.sendReliableEnvelope(profile, spec, messages)
+	}
+	s.logger.Debug("remote installation no longer available for MVDS delivery", zap.String("recipient", crypto.PubkeyToHex(profile)))
 	return nil
 }
 

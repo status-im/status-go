@@ -235,6 +235,7 @@ func (s *MessageSender) SendPublic(
 func (s *MessageSender) sendPrivate(
 	ctx context.Context,
 	rawMessage *RawMessage,
+	trackRecipientInstallations bool,
 ) ([]byte, error) {
 	ctx, span := s.tracer.Start(ctx, "MessageSender.sendPrivate")
 	defer span.End()
@@ -283,15 +284,16 @@ func (s *MessageSender) sendPrivate(
 		s.notifyOnScheduledMessage(recipient, rawMessage)
 
 		err = s.messaging.SendPrivate(ctx, messagingtypes.SendPrivateParams{
-			Sender:              rawMessage.Sender,
-			Recipient:           recipient,
-			Payload:             wrappedMessage,
-			PubsubTopic:         rawMessage.PubsubTopic,
-			WithReliability:     rawMessage.ResendType == ResendTypeDataSync,
-			TrackSelfDelivery:   rawMessage.TrackSelfDelivery,
-			SkipEncryptionLayer: rawMessage.SkipEncryptionLayer,
-			SendOnPersonalTopic: rawMessage.SendOnPersonalTopic,
-			HashRatchetGroupID:  hashRatchetGroupID,
+			Sender:                      rawMessage.Sender,
+			Recipient:                   recipient,
+			Payload:                     wrappedMessage,
+			PubsubTopic:                 rawMessage.PubsubTopic,
+			WithReliability:             rawMessage.ResendType == ResendTypeDataSync,
+			TrackRecipientInstallations: trackRecipientInstallations,
+			TrackSelfDelivery:           rawMessage.TrackSelfDelivery,
+			SkipEncryptionLayer:         rawMessage.SkipEncryptionLayer,
+			SendOnPersonalTopic:         rawMessage.SendOnPersonalTopic,
+			HashRatchetGroupID:          hashRatchetGroupID,
 		})
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to send private message")
@@ -325,7 +327,7 @@ func (s *MessageSender) SendPrivate(
 	}
 
 	rawMessage.Recipients = []*ecdsa.PublicKey{recipient}
-	return s.sendPrivate(ctx, rawMessage)
+	return s.sendPrivate(ctx, rawMessage, false)
 }
 
 func (s *MessageSender) SendGroup(
@@ -334,7 +336,7 @@ func (s *MessageSender) SendGroup(
 	rawMessage *RawMessage,
 ) ([]byte, error) {
 	rawMessage.Recipients = recipients
-	return s.sendPrivate(ctx, rawMessage)
+	return s.sendPrivate(ctx, rawMessage, true)
 }
 
 func shouldCommunityMessageBeEncrypted(msgType protobuf.ApplicationMetadataMessage_Type) bool {
