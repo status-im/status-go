@@ -185,6 +185,7 @@ type Messenger struct {
 	lastCommunitySDSSyncs []communitySDSSyncRecord
 
 	connectionState       connection.State
+	connectionStateMu     sync.RWMutex
 	contractMaker         *contracts.ContractMaker
 	verificationDatabase  *verification.Persistence
 	savedAddressesManager *wallet.SavedAddressesManager
