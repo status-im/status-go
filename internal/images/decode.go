@@ -29,11 +29,12 @@ var (
 
 // IsSVG returns true if the given buffer is a valid SVG image.
 func IsSVG(buf []byte) bool {
-	var isBinary bool
-	if len(buf) < 24 {
-		isBinary = false
+	const prefixLength = 14
+	if len(buf) < prefixLength {
+		return false
 	}
-	for i := 0; i < 14; i++ {
+	var isBinary bool
+	for i := 0; i < prefixLength; i++ {
 		charCode, _ := utf8.DecodeRuneInString(string(buf[i]))
 		if charCode == 65533 || charCode <= 8 {
 			isBinary = true
@@ -196,7 +197,7 @@ func IsWebp(buf []byte) bool {
 
 func IsIco(buf []byte) bool {
 	return len(buf) > 4 &&
-		buf[0] == 0 && buf[1] == 0 && buf[2] == 1 || buf[2] == 2 &&
+		buf[0] == 0 && buf[1] == 0 && (buf[2] == 1 || buf[2] == 2) &&
 		buf[4] > 0
 }
 
