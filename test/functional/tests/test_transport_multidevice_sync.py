@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from clients.api import ApiResponseError
 from clients.async_status_backend import AsyncStatusBackend
 from clients.signals import LocalPairingEventAction, LocalPairingEventType, SignalType
 from resources.enums import MessageContentType
@@ -60,6 +61,7 @@ class TestMultiDeviceSync:
     across devices too.
     """
 
+    @pytest.mark.spec("SC-SELF-06")
     async def test_message_and_edit_sync_across_devices(self, async_backend_new_profile, async_backend_factory):
         alice, bob, bob_second_device = await asyncio.gather(
             async_backend_new_profile("alice"),
@@ -99,13 +101,20 @@ class TestMultiDeviceSync:
         response = bob.wakuext_service.send_chat_message(bob.public_key, self_text)
         self_message = async_messenger.get_message_by_content_type(response, content_type=MessageContentType.TEXT_PLAIN.value)[0]
 
-        await self._wait_for_text_on_device(bob_second_device, bob.public_key, self_message["id"], self_text, timeout=120)
+        await self._wait_for_text_on_device(bob_second_device, bob.public_key, self_message["id"], self_text, timeout=120, allow_missing_chat=True)
 
-    async def _wait_for_text_on_device(self, device, chat_id, message_id, expected_text, timeout=90):
+    async def _wait_for_text_on_device(self, device, chat_id, message_id, expected_text, timeout=90, allow_missing_chat=False):
         deadline = time.monotonic() + timeout
         last_text = None
         while time.monotonic() < deadline:
-            response = device.wakuext_service.chat_messages(chat_id, limit=20)
+            try:
+                response = device.wakuext_service.chat_messages(chat_id, limit=20)
+            except ApiResponseError as error:
+                # A self chat is not synced when it is created: it reaches the paired device with its first message.
+                if not (allow_missing_chat and "can't find chat" in str(error)):
+                    raise
+                await asyncio.sleep(2)
+                continue
             messages = response.get("messages", []) or []
             for message in messages:
                 if message.get("id") == message_id:

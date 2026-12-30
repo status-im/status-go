@@ -102,6 +102,7 @@ class TestLocalBackup:
             assert reply_id not in parent_by_id
 
     @pytest.mark.init
+    @pytest.mark.spec("SC-SELF-08")
     def test_local_backup(self, tmp_path, backend_factory):
         backend_client = backend_factory()
         backend_client.init_status_backend()
