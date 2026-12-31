@@ -861,6 +861,68 @@ class TestWakuextThreadSectionUnread:
         assert _personal_mentions(receiver, include_threads=True) == baseline + 2
         assert _personal_mentions(receiver, include_threads=False) == baseline
 
+    @pytest.mark.spec("SC-THRD-34")
+    @pytest.mark.parametrize("chat_kind", [ChatKind.PRIVATE_GROUP, ChatKind.COMMUNITY], ids=lambda kind: kind.value)
+    async def test_muted_thread_ordinary_messages_do_not_raise_section_unread(self, sender, receiver, chat_kind):
+        sender_chat_id, receiver_chat_id, community_id = await _open_shared_chat(sender, receiver, chat_kind)
+        section_id = _section_id(chat_kind, community_id)
+
+        if chat_kind == ChatKind.COMMUNITY:
+            open_chat_text = f"open-chat-{uuid4()}"
+            sender.wakuext_service.send_chat_message(sender_chat_id, open_chat_text)
+            await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=open_chat_text, timeout=60, check_buffer=True)
+
+        # Receiver writes the parent so the thread is followed; sender messages are not replies.
+        parent_text = f"parent-{uuid4()}"
+        parent_id = _message_by_text(
+            receiver.wakuext_service.send_chat_message(receiver_chat_id, parent_text),
+            parent_text,
+        )["id"]
+        await sender.wait_for_signal(SignalType.MESSAGES_NEW, pattern=parent_id, timeout=60, check_buffer=True)
+
+        sender.wakuext_service.create_thread(sender_chat_id, parent_id)
+        await _wait_for_thread(receiver, parent_id)
+        assert _thread(receiver.wakuext_service.chat_threads(receiver_chat_id), parent_id)["followed"] is True
+
+        if chat_kind == ChatKind.COMMUNITY:
+            receiver.wakuext_service.mark_all_read_in_community(community_id)
+        else:
+            receiver.wakuext_service.mark_all_read(receiver_chat_id)
+        receiver.wakuext_service.mark_thread_read(receiver_chat_id, parent_id)
+
+        unread_before, mentions_before = _section_counts(receiver, section_id)
+        unread_without_threads, mentions_without_threads = _section_counts(receiver, section_id, include_threads=False)
+
+        receiver.wakuext_service.mute_thread(receiver_chat_id, parent_id, MuteType.MUTE_TILL_UNMUTED.value)
+        assert _thread(receiver.wakuext_service.chat_threads(receiver_chat_id), parent_id)["muted"] is True
+        assert receiver.wakuext_service.chat(receiver_chat_id).get("muted", False) is False
+        assert _section_counts(receiver, section_id) == (unread_before, mentions_before)
+
+        ordinary = f"ordinary-{uuid4()}"
+        ordinary_id = _message_by_text(
+            sender.wakuext_service.send_chat_message(sender_chat_id, ordinary, thread_id=parent_id),
+            ordinary,
+        )["id"]
+        await receiver.wait_for_signal(SignalType.MESSAGES_NEW, pattern=ordinary_id, timeout=60, check_buffer=True)
+        muted_thread = _thread(receiver.wakuext_service.chat_threads(receiver_chat_id), parent_id)
+        assert muted_thread["unviewedMessagesCount"] == 1
+        assert muted_thread["unviewedMentionsCount"] == 0
+        assert _section_counts(receiver, section_id) == (unread_before, mentions_before)
+        assert _section_counts(receiver, section_id, include_threads=False) == (
+            unread_without_threads,
+            mentions_without_threads,
+        )
+
+        await _post_thread_mention(sender, receiver, sender_chat_id, parent_id, receiver.public_key)
+        mentioned_thread = _thread(receiver.wakuext_service.chat_threads(receiver_chat_id), parent_id)
+        assert mentioned_thread["unviewedMessagesCount"] == 2
+        assert mentioned_thread["unviewedMentionsCount"] == 1
+        assert _section_counts(receiver, section_id) == (unread_before + 2, mentions_before + 1)
+        assert _section_counts(receiver, section_id, include_threads=False) == (
+            unread_without_threads,
+            mentions_without_threads,
+        )
+
 
 @pytest.mark.rpc
 @pytest.mark.asyncio
