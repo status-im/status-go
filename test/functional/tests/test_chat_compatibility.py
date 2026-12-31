@@ -136,6 +136,7 @@ class TestChatCompatibility:
             # The receiver can ACK before the message signal has been checked.
             with sender.expect_signal(SignalType.MESSAGE_DELIVERED, pattern=message_id, start="beginning", timeout=60):
                 pass
+            messenger.assert_outgoing_status(sender, message_id, "delivered")
 
     def test_community_compatibility(self, vut, peer, third):
         community_id = messenger.create_community(vut)
