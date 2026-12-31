@@ -5,14 +5,17 @@ import (
 	"crypto/ecdsa"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/status-im/status-go/internal/crypto"
+	cryptotypes "github.com/status-im/status-go/internal/crypto/types"
 	multiaccountscommon "github.com/status-im/status-go/internal/db/multiaccounts/common"
 	"github.com/status-im/status-go/internal/db/multiaccounts/settings"
 	"github.com/status-im/status-go/internal/images"
+	"github.com/status-im/status-go/internal/protocol/common"
 	"github.com/status-im/status-go/internal/protocol/contacts"
 
 	"github.com/status-im/status-go/internal/protocol/protobuf"
@@ -24,6 +27,72 @@ func TestGroupChatSuite(t *testing.T) {
 
 type MessengerGroupChatSuite struct {
 	MessengerBaseTestSuite
+}
+
+func (s *MessengerGroupChatSuite) TestGroupMessageRetriesAfterOtherInstallationAcknowledges() {
+	creator, online := s.m, s.newMessenger()
+	offline, err := newRunningTestMessenger(s.T(), s.messagingEnv, testMessengerConfig{privateKey: online.identity})
+	s.Require().NoError(err)
+	s.makeMutualContacts(creator, online)
+	s.makeMutualContacts(creator, offline)
+	chat := s.createGroupChat(creator, "group", []string{online.myHexIdentity()})
+	s.verifyGroupChatCreated(online, true)
+	s.verifyGroupChatCreated(offline, true)
+
+	send := func(sender *Messenger, text string) string {
+		message := common.NewMessage()
+		message.ChatId = chat.ID
+		message.ContentType = protobuf.ChatMessage_TEXT_PLAIN
+		message.Text = text
+		response, err := sender.SendChatMessage(context.Background(), message)
+		s.Require().NoError(err)
+		s.Require().Len(response.Messages(), 1)
+		return response.Messages()[0].ID
+	}
+	receive := func(receiver *Messenger, id string) {
+		_, err := WaitOnMessengerResponse(receiver, func(response *MessengerResponse) bool {
+			for _, message := range response.Messages() {
+				if message.ID == id {
+					return true
+				}
+			}
+			return false
+		}, "group message not received")
+		s.Require().NoError(err)
+	}
+
+	// The creator learns both devices' bundles before one stops listening.
+	receive(creator, send(online, "online installation"))
+	receive(creator, send(offline, "offline installation"))
+	s.Require().NoError(offline.messaging.RemoveFilters(offline.messaging.ChatFilters()))
+
+	id := send(creator, "deliver to both installations")
+	messageID := cryptotypes.FromHex(id)
+	receive(online, id)
+	s.Require().Eventually(func() bool {
+		_, err := creator.RetrieveAll()
+		s.Require().NoError(err)
+		confirmed, err := creator.messaging.IsMessageConfirmed(messageID)
+		s.Require().NoError(err)
+		return confirmed
+	}, 15*time.Second, 100*time.Millisecond)
+
+	// The ACK from the online device must leave a retry for the offline device.
+	_, queued, err := creator.messaging.SendAttempts(messageID)
+	s.Require().NoError(err)
+	s.Require().True(queued, "the online device's ACK cleared the offline device's retry")
+	s.Require().NoError(offline.InitFilters())
+	retried, err := creator.messaging.RetryNow(messageID)
+	s.Require().NoError(err)
+	s.Require().True(retried)
+	receive(offline, id)
+	s.Require().Eventually(func() bool {
+		_, err := creator.RetrieveAll()
+		s.Require().NoError(err)
+		_, queued, err := creator.messaging.SendAttempts(messageID)
+		s.Require().NoError(err)
+		return !queued
+	}, 15*time.Second, 100*time.Millisecond)
 }
 
 func (s *MessengerGroupChatSuite) createGroupChat(creator *Messenger, name string, members []string) *Chat {

@@ -119,6 +119,25 @@ class TestChatCompatibility:
 
         messenger.leave_group(peer, group_id, observers=[vut])
 
+    def test_group_chat_delivery_acknowledgements(self, vut, peer):
+        messenger.make_contacts(vut, peer)
+        group_id = messenger.join_private_group(admin=vut, member=peer)
+
+        # Exchange traffic first so each sender knows the recipient's bundle.
+        messenger.private_group_message(1, group_id, sender=vut, receiver=peer)
+        messenger.private_group_message(1, group_id, sender=peer, receiver=vut)
+
+        for sender, receiver in ((vut, peer), (peer, vut)):
+            text = f"private-group-ack-{uuid4()}"
+            with receiver.expect_signal(SignalType.MESSAGES_NEW, pattern=text, timeout=60):
+                response = sender.wakuext_service.send_group_chat_message(group_id, text)
+                message_id = next(message["id"] for message in response["messages"] if message.get("text") == text)
+
+            # The receiver can ACK before the message signal has been checked.
+            with sender.expect_signal(SignalType.MESSAGE_DELIVERED, pattern=message_id, start="beginning", timeout=60):
+                pass
+            messenger.assert_outgoing_status(sender, message_id, "delivered")
+
     def test_community_compatibility(self, vut, peer, third):
         community_id = messenger.create_community(vut)
 

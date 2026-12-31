@@ -579,6 +579,15 @@ func (r *Processor) unwrapMVDSMessage(m *messagingtypes.Message) ([]mvdsDelivery
 	local := devices.InstallationID()
 	payload := m.EncryptionLayer.Payload
 
+	if sender != "" && key != nil && !crypto.IsPubKeyEqual(key, &r.identity.PublicKey) {
+		scoped, legacy, err := r.stack.Reliability.ProcessRemoteInstallationPayload(key, local, sender, payload)
+		if err != nil {
+			return nil, err
+		}
+		peer := reliability.RemoteInstallationPeerID(key, sender)
+		return []mvdsDelivery{{legacy, crypto.CompressPubkey(key)}, {scoped, peer[:]}}, nil
+	}
+
 	if sender != "" && sender != local && key != nil && crypto.IsPubKeyEqual(key, &r.identity.PublicKey) {
 		installations, err := devices.GetOurInstallations(key)
 		if err != nil {

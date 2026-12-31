@@ -20,7 +20,11 @@ import (
 
 // Uncompressed public-key peer IDs start with 4. Installation IDs belong to a
 // separate namespace in the same MVDS engine and SQLite stores.
-const installationPeerPrefix = 1
+const (
+	installationPeerPrefix       = 1
+	remoteInstallationPeerPrefix = 2
+	compressedProfileKeySize     = 33
+)
 
 type InstallationDispatcher func(state.PeerID, []byte, [][]byte) error
 
@@ -29,6 +33,30 @@ func InstallationPeerID(profile *ecdsa.PublicKey, installation string) state.Pee
 	peer[0] = installationPeerPrefix
 	copy(peer[1:], crypto.Keccak256(crypto.CompressPubkey(profile), []byte(installation)))
 	return peer
+}
+
+// Remote installation peers carry the profile key so queued deliveries and
+// ACKs can be dispatched after a restart without a separate routing table.
+func RemoteInstallationPeerID(profile *ecdsa.PublicKey, installation string) state.PeerID {
+	var peer state.PeerID
+	peer[0] = remoteInstallationPeerPrefix
+	copy(peer[1:], crypto.CompressPubkey(profile))
+	copy(peer[1+compressedProfileKeySize:], crypto.Keccak256([]byte(installation)))
+	return peer
+}
+
+func RemoteInstallationProfile(peer state.PeerID) (*ecdsa.PublicKey, error) {
+	if peer[0] != remoteInstallationPeerPrefix {
+		return nil, nil
+	}
+	return crypto.DecompressPubkey(peer[1 : 1+compressedProfileKeySize])
+}
+
+func remoteInstallationGroup(first, second state.PeerID) state.GroupID {
+	if bytes.Compare(first[:], second[:]) > 0 {
+		first, second = second, first
+	}
+	return datasync.ToGroupID(crypto.Keccak256([]byte("status-remote-installation-mvds"), first[:], second[:]))
 }
 
 func installationGroup(profile *ecdsa.PublicKey, first, second string) state.GroupID {
@@ -41,27 +69,23 @@ func installationGroup(profile *ecdsa.PublicKey, first, second string) state.Gro
 	return datasync.ToGroupID(crypto.Keccak256([]byte("status-installation-mvds"), key, firstPeer[:], secondPeer[:]))
 }
 
-func (r *Reliability) installationPeer(ds *datasync.DataSync, local, remote string) (state.GroupID, state.PeerID, error) {
-	group := installationGroup(&r.identity.PublicKey, local, remote)
-	peer := InstallationPeerID(&r.identity.PublicKey, remote)
-	exists, err := ds.IsPeerInGroup(group, peer)
-	if err == nil && !exists {
-		err = ds.AddPeer(group, peer)
-	}
-	return group, peer, err
-}
-
 func (r *Reliability) QueueInstallationMessage(local, remote string, message []byte) (state.MessageID, error) {
 	group := installationGroup(&r.identity.PublicKey, local, remote)
-	return r.queueSelfMessage(group, InstallationPeerID(&r.identity.PublicKey, remote), message)
+	return r.queuePersistentMessage(group, InstallationPeerID(&r.identity.PublicKey, remote), message)
+}
+
+func (r *Reliability) QueueRemoteInstallationMessage(profile *ecdsa.PublicKey, local, remote string, message []byte) (state.MessageID, error) {
+	localPeer := RemoteInstallationPeerID(&r.identity.PublicKey, local)
+	remotePeer := RemoteInstallationPeerID(profile, remote)
+	return r.queuePersistentMessage(remoteInstallationGroup(localPeer, remotePeer), remotePeer, message)
 }
 
 func (r *Reliability) QueueLegacySelfMessage(message []byte) (state.MessageID, error) {
 	key := &r.identity.PublicKey
-	return r.queueSelfMessage(datasync.ToOneToOneGroupID(key, key), datasyncpeer.PublicKeyToPeerID(*key), message)
+	return r.queuePersistentMessage(datasync.ToOneToOneGroupID(key, key), datasyncpeer.PublicKeyToPeerID(*key), message)
 }
 
-func (r *Reliability) queueSelfMessage(group state.GroupID, peer state.PeerID, message []byte) (state.MessageID, error) {
+func (r *Reliability) queuePersistentMessage(group state.GroupID, peer state.PeerID, message []byte) (state.MessageID, error) {
 	ds := r.datasync.Load()
 	if ds == nil {
 		// The persistent queue is available while the outbound loop is offline.
@@ -79,6 +103,18 @@ func (r *Reliability) queueSelfMessage(group state.GroupID, peer state.PeerID, m
 // A direct encryption session identifies the installation, while the group
 // distinguishes a delivery queued by installation from a profile-wide send.
 func (r *Reliability) ProcessInstallationPayload(local, remote string, encoded []byte, enabled bool) (scoped, legacy *mvdsproto.Payload, err error) {
+	key := &r.identity.PublicKey
+	group := installationGroup(key, local, remote)
+	return r.processInstallationPayload(key, group, InstallationPeerID(key, remote), encoded, enabled)
+}
+
+func (r *Reliability) ProcessRemoteInstallationPayload(profile *ecdsa.PublicKey, local, remote string, encoded []byte) (scoped, legacy *mvdsproto.Payload, err error) {
+	localPeer := RemoteInstallationPeerID(&r.identity.PublicKey, local)
+	remotePeer := RemoteInstallationPeerID(profile, remote)
+	return r.processInstallationPayload(profile, remoteInstallationGroup(localPeer, remotePeer), remotePeer, encoded, true)
+}
+
+func (r *Reliability) processInstallationPayload(profile *ecdsa.PublicKey, scopedGroup state.GroupID, scopedPeer state.PeerID, encoded []byte, enabled bool) (scoped, legacy *mvdsproto.Payload, err error) {
 	ds := r.datasync.Load()
 	if ds == nil {
 		return nil, nil, errNotStarted
@@ -91,9 +127,8 @@ func (r *Reliability) ProcessInstallationPayload(local, remote string, encoded [
 		return nil, nil, errors.New("invalid MVDS payload")
 	}
 
-	key := &r.identity.PublicKey
-	scopedGroup := installationGroup(key, local, remote)
-	legacyGroup := datasync.ToOneToOneGroupID(key, key)
+	legacyPeer := datasyncpeer.PublicKeyToPeerID(*profile)
+	legacyGroup := datasync.ToOneToOneGroupID(&r.identity.PublicKey, profile)
 	scoped = &mvdsproto.Payload{}
 	legacy = &mvdsproto.Payload{
 		Offers: payload.Offers, Requests: payload.Requests, GroupOffers: payload.GroupOffers,
@@ -135,18 +170,20 @@ func (r *Reliability) ProcessInstallationPayload(local, remote string, encoded [
 	}
 
 	if scoped.IsValid() {
-		_, peer, err := r.installationPeer(ds, local, remote)
+		err := ensurePeerInGroup(ds, scopedGroup, scopedPeer)
 		if err != nil {
 			return nil, nil, err
 		}
-		if _, err = ds.ProcessPayload(peer, scoped); err != nil {
+		if _, err = ds.ProcessPayload(scopedPeer, scoped); err != nil {
 			return nil, nil, err
 		}
+		r.peerActivity.record(scopedPeer, time.Now())
 	}
 	if legacy.IsValid() {
-		if _, err = ds.ProcessPayload(datasyncpeer.PublicKeyToPeerID(*key), legacy); err != nil {
+		if _, err = ds.ProcessPayload(legacyPeer, legacy); err != nil {
 			return nil, nil, err
 		}
+		r.peerActivity.record(legacyPeer, time.Now())
 	}
 	return scoped, legacy, nil
 }

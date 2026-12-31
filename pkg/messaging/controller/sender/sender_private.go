@@ -28,9 +28,16 @@ func (s *Sender) SendPrivate(ctx context.Context, params messagingtypes.SendPriv
 	)
 
 	if params.WithReliability && crypto.IsPubKeyEqual(&params.Sender.PublicKey, &s.identity.PublicKey) &&
-		crypto.IsPubKeyEqual(params.Recipient, &s.identity.PublicKey) && !params.SendWithDH &&
-		!params.SkipEncryptionLayer && len(params.HashRatchetGroupID) == 0 {
-		return s.scheduleInstallationSend(params, messageID)
+		!params.SendWithDH && !params.SkipEncryptionLayer && len(params.HashRatchetGroupID) == 0 {
+		if crypto.IsPubKeyEqual(params.Recipient, &s.identity.PublicKey) {
+			return s.scheduleInstallationSend(params, messageID)
+		}
+		if params.TrackRecipientInstallations {
+			useLegacy, err := s.scheduleRemoteInstallationSends(params, messageID)
+			if err != nil || !useLegacy {
+				return err
+			}
+		}
 	}
 
 	if params.WithReliability {

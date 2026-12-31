@@ -61,6 +61,10 @@ func (s *Multidevice) GetActiveInstallations(identity *ecdsa.PublicKey) ([]*Inst
 	return s.persistence.GetActiveInstallations(s.config.MaxInstallations, identityC)
 }
 
+func (s *Multidevice) GetInstallations(identity *ecdsa.PublicKey) ([]*Installation, error) {
+	return s.persistence.GetInstallations(crypto.CompressPubkey(identity))
+}
+
 func (s *Multidevice) GetOurActiveInstallations(identity *ecdsa.PublicKey) ([]*Installation, error) {
 	identityC := crypto.CompressPubkey(identity)
 	installations, err := s.persistence.GetActiveInstallations(s.config.MaxInstallations-1, identityC)
@@ -78,8 +82,7 @@ func (s *Multidevice) GetOurActiveInstallations(identity *ecdsa.PublicKey) ([]*I
 
 func (s *Multidevice) GetOurInstallations(identity *ecdsa.PublicKey) ([]*Installation, error) {
 	var found bool
-	identityC := crypto.CompressPubkey(identity)
-	installations, err := s.persistence.GetInstallations(identityC)
+	installations, err := s.GetInstallations(identity)
 	if err != nil {
 		return nil, err
 	}
